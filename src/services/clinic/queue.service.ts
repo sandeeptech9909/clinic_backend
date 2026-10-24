@@ -1,0 +1,920 @@
+import { transaction } from "../../db/database.ts";
+import {
+  PLAN_LIMITS,
+  isDeskModeAllowed,
+  type ApptPriority,
+  type ApptStatus,
+  type ClinicCountry,
+  type ClinicPlan,
+  type DigitalRx,
+  type PatientVitals,
+  type PaymentMode,
+  type PaymentStatus,
+  type PrescriptionItem,
+  type StaffRecord,
+} from "../../domain.ts";
+import { clinicOf } from "../../lib/access.ts";
+import { AppError } from "../../lib/errors.ts";
+import { assertActiveSubscription } from "../../lib/subscription.ts";
+import { addDays, getClinicToday, isValidIsoDate } from "../../lib/dates.ts";
+import { assertRateLimit } from "../../lib/rate-limit.ts";
+import { createTtlCache } from "../../lib/ttl-cache.ts";
+import { maskPhone, toE164 } from "../../lib/phone.ts";
+import {
+  autoClosePastAppointments,
+  findAppointment,
+  insertAppointment,
+  listClinicAppointments,
+  listDayAppointments,
+  listPatientVisits,
+  nextToken,
+  recordFollowUp,
+  savePrescription,
+  updateHold,
+  updatePayment,
+  updatePriority,
+  updateStatus,
+  updateVitals,
+} from "../../repositories/appointment.repository.ts";
+import { writeAudit } from "../../repositories/audit.repository.ts";
+import { findClinicById, findClinicBySlug } from "../../repositories/clinic.repository.ts";
+import { findDoctor, listDoctors, setDelay } from "../../repositories/doctor.repository.ts";
+import {
+  findPatient,
+  findPatientByPhoneAndName,
+  insertPatient,
+  searchPatients,
+  softDeletePatient,
+  updatePatientDetails,
+} from "../../repositories/patient.repository.ts";
+import { listMessages } from "../../repositories/message.repository.ts";
+import { describeDay, orderedActive, queueTurnAlerts, type createBookingService } from "./booking.service.ts";
+import type { NotificationService } from "../whatsapp/notification.service.ts";
+
+type BookingService = ReturnType<typeof createBookingService>;
+
+const transitions: Record<string, ApptStatus[]> = {
+  booked: ["arrived", "in_consultation", "no_show", "cancelled"],
+  arrived: ["in_consultation", "no_show", "cancelled"],
+  in_consultation: ["done", "arrived", "no_show", "cancelled"],
+};
+
+type PublicSnapshot = {
+  base: {
+    clinicName: string;
+    clinicLogoUrl: string | null;
+    country: string;
+    currency: string;
+    currencySymbol: string;
+    dateFormat: string;
+    timezone: string;
+    doctorName: string;
+    doctorSpecialty: string | null;
+    doctorPhotoUrl: string | null;
+    nowServing: number | null;
+    nowServingPatientName: string | null;
+    waitingTokens: number[];
+    waitingList: Array<{ tokenNo: number; patientName: string; gender: string | null; age: number | null }>;
+  };
+  rows: Array<{ id: string; tokenNo: number; status: string; activeIndex: number }>;
+};
+
+/** "Ravi Kumar Sharma" becomes "R. K. S." so a public screen never shows a full patient name. */
+function initialsOf(name: string) {
+  const letters = name
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((part) => `${part.charAt(0).toUpperCase()}.`);
+  return letters.length > 0 ? letters.join(" ") : "Patient";
+}
+
+// Closing past visits writes to the database. Doing it on every 2 second poll is wasteful,
+// so each clinic runs it at most once a minute per clinic day.
+const AUTO_CLOSE_INTERVAL_MS = 60_000;
+const lastAutoClose = new Map<string, number>();
+
+async function autoCloseThrottled(clinicId: string, today: string) {
+  const key = `${clinicId}:${today}`;
+  const now = Date.now();
+  const last = lastAutoClose.get(key);
+  if (last !== undefined && now - last < AUTO_CLOSE_INTERVAL_MS) return;
+  if (lastAutoClose.size > 5_000) lastAutoClose.clear();
+  lastAutoClose.set(key, now);
+  await autoClosePastAppointments(clinicId, today);
+}
+
+export type QueueServiceOptions = {
+  /** Show full patient names, ages, and genders on the public queue page. Off by default. */
+  publicQueueExposeNames?: boolean;
+};
+
+export function createQueueService(
+  booking: BookingService,
+  notifications: NotificationService,
+  options: QueueServiceOptions = {},
+) {
+  const publicSnapshots = createTtlCache<PublicSnapshot>(2_000);
+  return {
+    async queue(staff: StaffRecord, doctorId: string, visitDate: string) {
+      const clinicId = clinicOf(staff);
+      const clinic = await findClinicById(clinicId);
+      const today = getClinicToday(clinic?.timezone || "Asia/Kolkata");
+      if (visitDate >= today) {
+        await autoCloseThrottled(clinicId, today);
+      }
+      const scopedDoctor = await doctorForStaff(staff, doctorId);
+      const day = await describeDay(clinicId, scopedDoctor, visitDate);
+      const active = orderedActive(day.rows);
+      return {
+        doctor: { id: day.doctor.id, name: day.doctor.name },
+        delayMinutes: day.delay,
+        nowServing: day.serving ? toCard(day.serving, active, day.delay) : null,
+        waiting: active
+          .filter((row) => row.status === "booked" || row.status === "arrived")
+          .map((row) => toCard(row, active, day.delay)),
+        done: day.rows
+          .filter((row) => row.status === "done" || row.status === "no_show" || row.status === "cancelled")
+          .map((row) => toCard(row, active, day.delay)),
+      };
+    },
+
+    async dashboardOverview(staff: StaffRecord, targetDate?: string) {
+      const clinicId = clinicOf(staff);
+      const clinic = await findClinicById(clinicId);
+      const today = getClinicToday(clinic?.timezone || "Asia/Kolkata");
+      await autoCloseThrottled(clinicId, today);
+      const date = targetDate || today;
+      const allDoctors = await listDoctors(clinicId);
+      const scopedDoctors = allDoctors.filter(
+        (doc) => doc.isActive && (staff.role !== "doctor" || !staff.doctorId || doc.id === staff.doctorId),
+      );
+
+      const lanes = [];
+      const servingList = [];
+      const waitingCards = [];
+      let doneCount = 0;
+      let delayedCount = 0;
+      let totalConsultMinutes = 0;
+
+      const days = await Promise.all(scopedDoctors.map((doctor) => describeDay(clinicId, doctor.id, date)));
+      for (const [index, doctor] of scopedDoctors.entries()) {
+        const day = days[index];
+        if (!day) continue;
+        const active = orderedActive(day.rows);
+        const nowServingCard = day.serving ? toCard(day.serving, active, day.delay) : null;
+        const waiting = active
+          .filter((row) => row.status === "booked" || row.status === "arrived")
+          .map((row) => toCard(row, active, day.delay));
+        const done = day.rows
+          .filter((row) => row.status === "done" || row.status === "no_show" || row.status === "cancelled")
+          .map((row) => toCard(row, active, day.delay));
+
+        const docSummary = {
+          id: doctor.id,
+          name: doctor.name,
+          specialty: doctor.specialty ?? null,
+          avgConsultMinutes: doctor.avgConsultMinutes || 8,
+          roomNumber: doctor.roomNumber ?? null,
+          qualification: doctor.qualification ?? null,
+          experienceYears: doctor.experienceYears ?? null,
+          photoUrl: doctor.photoUrl ?? null,
+        };
+
+        if (day.delay > 0) delayedCount++;
+        doneCount += done.length;
+        totalConsultMinutes += doctor.avgConsultMinutes || 8;
+
+        if (nowServingCard) {
+          servingList.push({ doctor: docSummary, card: nowServingCard });
+        }
+
+        for (const card of waiting) {
+          waitingCards.push({ doctor: docSummary, card });
+        }
+
+        lanes.push({
+          doctor: docSummary,
+          delayMinutes: day.delay,
+          nowServing: nowServingCard,
+          waiting,
+          done,
+        });
+      }
+
+      const waitingCount = waitingCards.length;
+      const servingCount = servingList.length;
+      const totalToday = waitingCount + servingCount + doneCount;
+      const completionRate = totalToday > 0 ? Math.round((doneCount / totalToday) * 100) : 0;
+      const whatsappWaiting = waitingCards.filter((c) => c.card.source === "whatsapp").length;
+      const walkinWaiting = waitingCards.filter((c) => c.card.source === "walkin").length;
+      const webWaiting = waitingCards.filter((c) => c.card.source === "web").length;
+      const avgConsultMinutes =
+        scopedDoctors.length > 0 ? Math.round(totalConsultMinutes / scopedDoctors.length) : 8;
+
+      const nextUp = waitingCards.slice(0, 6);
+
+      return {
+        date,
+        summary: {
+          waiting: waitingCount,
+          serving: servingCount,
+          done: doneCount,
+          delayedLanes: delayedCount,
+          whatsappWaiting,
+          walkinWaiting,
+          webWaiting,
+          totalToday,
+          completionRate,
+          avgConsultMinutes,
+        },
+        serving: servingList,
+        nextUp,
+        lanes,
+      };
+    },
+
+    async walkIn(
+      staff: StaffRecord,
+      input: {
+        doctorId: string;
+        name?: string;
+        firstName?: string;
+        lastName?: string;
+        gender?: "male" | "female" | "other" | null;
+        phone: string;
+        age?: number | null;
+        guardianName?: string | null;
+        consent: boolean;
+        priority?: ApptPriority;
+        consultationFee?: number | null;
+        paymentStatus?: PaymentStatus;
+        paymentMode?: PaymentMode | null;
+        vitals?: PatientVitals | null;
+      },
+    ) {
+      assertDesk(staff);
+      const clinicId = clinicOf(staff);
+      const clinic = await findClinicById(clinicId);
+      assertDeskPaymentMode(clinic?.plan, clinic?.country, input.paymentStatus, input.paymentMode);
+      const today = getClinicToday(clinic?.timezone || "Asia/Kolkata");
+      const computedName =
+        input.name?.trim() ||
+        `${input.firstName || ""} ${input.lastName || ""}`.trim() ||
+        "Patient";
+      const appointment = await booking.bookAndNotify({
+        clinicId,
+        doctorId: await doctorForStaff(staff, input.doctorId),
+        visitDate: today,
+        name: computedName,
+        firstName: input.firstName,
+        lastName: input.lastName,
+        gender: input.gender,
+        phone: input.phone,
+        age: input.age ?? null,
+        guardianName: input.guardianName ?? null,
+        source: "walkin",
+        consent: input.consent,
+        priority: input.priority,
+        consultationFee: input.consultationFee,
+        paymentStatus: input.paymentStatus,
+        paymentMode: input.paymentMode,
+        vitals: input.vitals,
+      });
+      return { id: appointment.id, tokenNo: appointment.tokenNo };
+    },
+
+    async bookAppointment(
+      staff: StaffRecord,
+      input: {
+        doctorId: string;
+        visitDate: string;
+        name?: string;
+        firstName?: string;
+        lastName?: string;
+        gender?: "male" | "female" | "other" | null;
+        phone: string;
+        age?: number | null;
+        guardianName?: string | null;
+        source?: "whatsapp" | "walkin" | "web";
+        consent?: boolean;
+        timeSlot?: string | null;
+        priority?: ApptPriority;
+        consultationFee?: number | null;
+        paymentStatus?: PaymentStatus;
+        paymentMode?: PaymentMode | null;
+        vitals?: PatientVitals | null;
+      },
+    ) {
+      assertDesk(staff);
+      const clinic = await findClinicById(clinicOf(staff));
+      assertDeskPaymentMode(clinic?.plan, clinic?.country, input.paymentStatus, input.paymentMode);
+      const computedName =
+        input.name?.trim() ||
+        `${input.firstName || ""} ${input.lastName || ""}`.trim() ||
+        "Patient";
+      const scopedDoctor = await doctorForStaff(staff, input.doctorId);
+      const appointment = await booking.bookAndNotify({
+        clinicId: clinicOf(staff),
+        doctorId: scopedDoctor,
+        visitDate: input.visitDate,
+        name: computedName,
+        firstName: input.firstName,
+        lastName: input.lastName,
+        gender: input.gender,
+        phone: input.phone,
+        age: input.age ?? null,
+        guardianName: input.guardianName ?? null,
+        source: input.source || "web",
+        consent: input.consent ?? true,
+        timeSlot: input.timeSlot ?? null,
+        priority: input.priority,
+        consultationFee: input.consultationFee,
+        paymentStatus: input.paymentStatus,
+        paymentMode: input.paymentMode,
+        vitals: input.vitals,
+      });
+      const approxWait = Math.max(0, (appointment.tokenNo - 1) * (appointment.avgConsultMinutes || 8));
+      return {
+        id: appointment.id,
+        tokenNo: appointment.tokenNo,
+        visitDate: appointment.visitDate,
+        doctorName: appointment.doctorName,
+        patientName: appointment.patientName,
+        estWaitMinutes: approxWait,
+      };
+    },
+
+    async listAppointments(
+      staff: StaffRecord,
+      filter: { doctorId?: string; visitDate?: string; fromDate?: string; toDate?: string },
+    ) {
+      assertDesk(staff);
+      const clinicId = clinicOf(staff);
+      const rows = await listClinicAppointments(clinicId, filter);
+      return rows.map((r) => {
+        const estWaitMinutes = Math.max(0, (r.tokenNo - 1) * (r.avgConsultMinutes || 8));
+        return {
+          id: r.id,
+          tokenNo: r.tokenNo,
+          doctorId: r.doctorId,
+          doctorName: r.doctorName,
+          patientId: r.patientId,
+          patientName: r.patientName,
+          patientFirstName: r.patientFirstName ?? null,
+          patientLastName: r.patientLastName ?? null,
+          patientGender: r.patientGender ?? null,
+          patientAge: r.patientAge,
+          patientPhoneMasked: maskPhone(r.patientPhone),
+          source: r.source,
+          status: r.status,
+          visitDate: r.visitDate,
+          estWaitMinutes,
+          avgConsultMinutes: r.avgConsultMinutes || 8,
+          followUpDate: r.followUpDate ?? null,
+          priority: r.priority ?? "normal",
+          isHold: r.isHold ?? false,
+          holdReason: r.holdReason ?? null,
+          consultationFee: r.consultationFee ?? null,
+          paymentStatus: r.paymentStatus ?? "pending",
+          paymentMode: r.paymentMode ?? null,
+          vitals: r.vitals ?? null,
+          digitalRx: r.digitalRx ?? null,
+        };
+      });
+    },
+
+    async availableDoctorDays(staff: StaffRecord, doctorId: string) {
+      assertDesk(staff);
+      const scopedDoctor = await doctorForStaff(staff, doctorId);
+      return booking.getAvailableDays(clinicOf(staff), scopedDoctor);
+    },
+
+    async setStatus(staff: StaffRecord, appointmentId: string, status: ApptStatus) {
+      const clinic = await findClinicById(clinicOf(staff));
+      if (clinic) assertActiveSubscription(clinic);
+      const appointment = await findAppointment(clinicOf(staff), appointmentId);
+      if (!appointment) throw new AppError(404, "Visit not found");
+      await doctorForStaff(staff, appointment.doctorId);
+      const allowed = transitions[appointment.status] ?? [];
+      if (!allowed.includes(status)) throw new AppError(400, "That status change is not allowed");
+      if (status === "in_consultation") {
+        const serving = (await listDayAppointments(appointment.doctorId, appointment.visitDate)).find(
+          (row) => row.status === "in_consultation",
+        );
+        if (serving) throw new AppError(409, "Finish the current consultation first");
+      }
+      const now = new Date().toISOString();
+      await transaction(async () => {
+        // Only change the row if nobody else moved it since we read it.
+        const changed = await updateStatus(
+          appointment.id,
+          status,
+          {
+            arrivedAt: status === "arrived" ? now : null,
+            startedAt: status === "in_consultation" ? now : null,
+            completedAt: status === "done" || status === "no_show" || status === "cancelled" ? now : null,
+          },
+          appointment.status,
+        );
+        if (!changed) throw new AppError(409, "This visit was just updated by someone else. Refresh and try again.");
+        if (status === "arrived") {
+          const { pushClinicInbox } = await import("../inbox.notify.ts");
+          await pushClinicInbox({
+            clinicId: clinicOf(staff),
+            type: "arrival",
+            title: "Patient arrived",
+            body: `Token ${appointment.tokenNo} · ${appointment.patientName}`,
+            href: "/app/queue",
+          });
+        }
+        if (status === "done" || status === "no_show" || status === "cancelled") {
+          await queueTurnAlerts(notifications, clinicOf(staff), appointment.doctorId, appointment.visitDate);
+        }
+        if (status === "done" && appointment.patientPhone) {
+          const doctor = await findDoctor(clinicOf(staff), appointment.doctorId);
+          const docName = doctor?.name ?? "Doctor";
+          const clinic = await findClinicById(clinicOf(staff));
+          const planLimits = PLAN_LIMITS[clinic?.plan || "starter"];
+          // Review / CSAT ping is Pro+ (allowGoogleReview).
+          if (planLimits.allowGoogleReview && clinic?.googleReviewUrl) {
+            await notifications.queueTemplate({
+              clinicId: clinicOf(staff),
+              appointmentId: appointment.id,
+              template: "nps_feedback",
+              to: appointment.patientPhone,
+              params: [appointment.patientName, docName, clinic.googleReviewUrl],
+            });
+          }
+        }
+      });
+      await notifications.deliverQueued(clinicOf(staff));
+      return { ok: true as const };
+    },
+
+    async finishWithFollowUp(
+      staff: StaffRecord,
+      appointmentId: string,
+      followUp: { followUpDays?: number; followUpDate?: string; notes?: string },
+    ) {
+      const appointment = await findAppointment(clinicOf(staff), appointmentId);
+      if (!appointment) throw new AppError(404, "Visit not found");
+      await doctorForStaff(staff, appointment.doctorId);
+
+      const clinicNow = await findClinicById(clinicOf(staff));
+      const today = getClinicToday(clinicNow?.timezone || "Asia/Kolkata");
+      let computedDate: string | null = null;
+      if (followUp.followUpDate) {
+        if (!isValidIsoDate(followUp.followUpDate)) throw new AppError(400, "Enter a valid follow-up date");
+        if (followUp.followUpDate < today) throw new AppError(400, "Follow-up date cannot be in the past");
+        computedDate = followUp.followUpDate;
+      } else if (followUp.followUpDays && followUp.followUpDays > 0) {
+        computedDate = addDays(today, followUp.followUpDays);
+      }
+
+      await this.setStatus(staff, appointmentId, "done");
+      if (computedDate || followUp.notes) {
+        await recordFollowUp(appointmentId, computedDate, followUp.notes ?? null);
+      }
+      return { ok: true as const, appointmentId, followUpDate: computedDate };
+    },
+
+    async handoff(
+      staff: StaffRecord,
+      appointmentId: string,
+      input: { targetDoctorId: string; notes?: string },
+    ) {
+      const clinic = await findClinicById(clinicOf(staff));
+      if (clinic) assertActiveSubscription(clinic);
+      const sourceAppt = await findAppointment(clinicOf(staff), appointmentId);
+      if (!sourceAppt) throw new AppError(404, "Source visit not found");
+      await doctorForStaff(staff, sourceAppt.doctorId);
+      if (!["booked", "arrived", "in_consultation"].includes(sourceAppt.status)) {
+        throw new AppError(400, "Only a visit that is still open can be handed off");
+      }
+
+      const targetDoctor = await findDoctor(clinicOf(staff), input.targetDoctorId);
+      if (!targetDoctor) throw new AppError(404, "Destination doctor not found");
+      if (!targetDoctor.isActive) throw new AppError(400, "Destination doctor is not active");
+      if (targetDoctor.id === sourceAppt.doctorId) throw new AppError(400, "Choose a different doctor");
+
+      const today = getClinicToday(clinic?.timezone || "Asia/Kolkata");
+      const token = await nextToken(targetDoctor.id, today);
+      const newId = crypto.randomUUID();
+      const now = new Date().toISOString();
+
+      await transaction(async () => {
+        const closed = await updateStatus(sourceAppt.id, "done", { completedAt: now }, sourceAppt.status);
+        if (!closed) throw new AppError(409, "This visit was just updated by someone else. Refresh and try again.");
+        await insertAppointment({
+          id: newId,
+          clinicId: clinicOf(staff),
+          doctorId: targetDoctor.id,
+          patientId: sourceAppt.patientId,
+          visitDate: today,
+          tokenNo: token,
+          priority: "high",
+          source: "walkin",
+          createdAt: now,
+          followUpNotes: input.notes ? `Referred from Dr. ${sourceAppt.doctorName}: ${input.notes}` : null,
+        });
+
+        await notifications.queueTemplate({
+          clinicId: clinicOf(staff),
+          appointmentId: newId,
+          template: "chamber_handoff",
+          to: sourceAppt.patientPhone,
+          params: [sourceAppt.patientName, sourceAppt.doctorName, targetDoctor.name, String(token)],
+        });
+      });
+
+      await notifications.deliverQueued(clinicOf(staff));
+      return { ok: true as const, targetDoctorName: targetDoctor.name, tokenNo: token, appointmentId: newId };
+    },
+
+    async nextPatient(staff: StaffRecord, doctorId: string) {
+      const clinic = await findClinicById(clinicOf(staff));
+      if (clinic) assertActiveSubscription(clinic);
+      const scoped = await doctorForStaff(staff, doctorId);
+      const today = getClinicToday(clinic?.timezone || "Asia/Kolkata");
+      const rows = orderedActive(await listDayAppointments(scoped, today));
+      const current = rows.find((row) => row.status === "in_consultation");
+      if (current) await this.setStatus(staff, current.id, "done");
+      const next = orderedActive(await listDayAppointments(scoped, today)).find(
+        (row) => (row.status === "arrived" || row.status === "booked") && !row.isHold,
+      );
+      if (!next) return { ok: true as const, appointmentId: null };
+      await this.setStatus(staff, next.id, next.status === "booked" ? "arrived" : "in_consultation");
+      if (next.status === "booked") await this.setStatus(staff, next.id, "in_consultation");
+      return { ok: true as const, appointmentId: next.id };
+    },
+
+    async setPriority(staff: StaffRecord, appointmentId: string, priority: ApptPriority) {
+      const appointment = await findAppointment(clinicOf(staff), appointmentId);
+      if (!appointment) throw new AppError(404, "Visit not found");
+      await doctorForStaff(staff, appointment.doctorId);
+      await updatePriority(appointment.id, priority);
+      return { ok: true as const, appointmentId, priority };
+    },
+
+    async setHold(staff: StaffRecord, appointmentId: string, isHold: boolean, holdReason?: string | null) {
+      const appointment = await findAppointment(clinicOf(staff), appointmentId);
+      if (!appointment) throw new AppError(404, "Visit not found");
+      await doctorForStaff(staff, appointment.doctorId);
+      await updateHold(appointment.id, isHold, holdReason);
+      return { ok: true as const, appointmentId, isHold, holdReason: holdReason ?? null };
+    },
+
+    async setVitals(staff: StaffRecord, appointmentId: string, vitals: PatientVitals) {
+      const appointment = await findAppointment(clinicOf(staff), appointmentId);
+      if (!appointment) throw new AppError(404, "Visit not found");
+      await doctorForStaff(staff, appointment.doctorId);
+      await updateVitals(appointment.id, vitals);
+      return { ok: true as const, appointmentId, vitals };
+    },
+
+    async setPayment(
+      staff: StaffRecord,
+      appointmentId: string,
+      payment: { consultationFee?: number | null; paymentStatus: PaymentStatus; paymentMode?: PaymentMode | null },
+    ) {
+      const appointment = await findAppointment(clinicOf(staff), appointmentId);
+      if (!appointment) throw new AppError(404, "Visit not found");
+      await doctorForStaff(staff, appointment.doctorId);
+      const payClinic = await findClinicById(clinicOf(staff));
+      assertDeskPaymentMode(payClinic?.plan, payClinic?.country, payment.paymentStatus, payment.paymentMode);
+      await updatePayment(appointment.id, payment);
+      return { ok: true as const, appointmentId, payment };
+    },
+
+    async savePrescription(
+      staff: StaffRecord,
+      appointmentId: string,
+      rxInput: {
+        diagnosis?: string;
+        advice?: string;
+        followUpDays?: number;
+        medicines: PrescriptionItem[];
+      },
+    ) {
+      const appointment = await findAppointment(clinicOf(staff), appointmentId);
+      if (!appointment) throw new AppError(404, "Visit not found");
+      await doctorForStaff(staff, appointment.doctorId);
+      const rxClinic = await findClinicById(clinicOf(staff));
+      if (rxClinic && !PLAN_LIMITS[rxClinic.plan || "starter"].allowDigitalRx) {
+        throw new AppError(403, "Digital prescriptions are not included in this clinic's plan.");
+      }
+
+      const doctor = await findDoctor(clinicOf(staff), appointment.doctorId);
+      const rx: DigitalRx = {
+        rxId: crypto.randomUUID(),
+        doctorId: appointment.doctorId,
+        doctorName: doctor?.name ?? appointment.doctorName,
+        createdAt: new Date().toISOString(),
+        diagnosis: rxInput.diagnosis,
+        advice: rxInput.advice,
+        followUpDays: rxInput.followUpDays,
+        medicines: rxInput.medicines,
+      };
+
+      await savePrescription(appointment.id, rx);
+
+      if (rxInput.followUpDays && rxInput.followUpDays > 0) {
+        const computedDate = addDays(getClinicToday(rxClinic?.timezone || "Asia/Kolkata"), rxInput.followUpDays);
+        await recordFollowUp(appointment.id, computedDate, rxInput.advice ?? null);
+      }
+
+      // Prescriptions stay on the clinic record. Visit reason, diagnosis, and medicines are not
+      // sent on WhatsApp (SPEC: do not put a visit reason in a WhatsApp message).
+
+      return { ok: true as const, appointmentId, rx };
+    },
+
+    async delay(staff: StaffRecord, doctorId: string, minutes: number) {
+      const scoped = await doctorForStaff(staff, doctorId);
+      if (minutes < 5 || minutes > 180) throw new AppError(400, "Delay must be between 5 and 180 minutes");
+      const clinic = await findClinicById(clinicOf(staff));
+      const today = getClinicToday(clinic?.timezone || "Asia/Kolkata");
+      const doctor = await findDoctor(clinicOf(staff), scoped);
+      if (!doctor) throw new AppError(404, "Doctor not found");
+      const active = orderedActive(await listDayAppointments(scoped, today));
+      await transaction(async () => {
+        await setDelay(scoped, today, minutes);
+        for (const appointment of active) {
+          await notifications.queueTemplate({
+            clinicId: clinicOf(staff),
+            appointmentId: appointment.id,
+            template: "delay_notice",
+            to: appointment.patientPhone,
+            params: [doctor.name, String(minutes), String(appointment.tokenNo)],
+          });
+        }
+      });
+      await notifications.deliverQueued(clinicOf(staff));
+      return { sent: active.length };
+    },
+
+    async patients(staff: StaffRecord, query: string) {
+      assertDesk(staff);
+      return (await searchPatients(clinicOf(staff), query)).map((patient) => ({
+        id: patient.id,
+        name: patient.name,
+        firstName: patient.firstName ?? null,
+        lastName: patient.lastName ?? null,
+        gender: patient.gender ?? null,
+        age: patient.age,
+        phoneMasked: maskPhone(patient.phoneE164),
+      }));
+    },
+
+    async patientDetail(staff: StaffRecord, patientId: string) {
+      assertDesk(staff);
+      const patient = await findPatient(clinicOf(staff), patientId);
+      if (!patient) throw new AppError(404, "Patient not found");
+      return {
+        id: patient.id,
+        name: patient.name,
+        firstName: patient.firstName ?? null,
+        lastName: patient.lastName ?? null,
+        gender: patient.gender ?? null,
+        age: patient.age,
+        phoneMasked: maskPhone(patient.phoneE164),
+        visits: await listPatientVisits(clinicOf(staff), patient.id),
+      };
+    },
+
+    async createPatient(
+      staff: StaffRecord,
+      input: {
+        firstName?: string;
+        lastName?: string;
+        name?: string;
+        gender?: "male" | "female" | "other" | null;
+        phone: string;
+        age?: number | null;
+        guardianName?: string | null;
+      },
+    ) {
+      assertDesk(staff);
+      const clinic = await findClinicById(clinicOf(staff));
+      const phone = toE164(input.phone, clinic?.country || "IN");
+      const firstName = input.firstName?.trim() || (input.name ? input.name.trim().split(" ")[0] : "") || "";
+      const lastName = input.lastName?.trim() || (input.name ? input.name.trim().split(" ").slice(1).join(" ") : "") || "";
+      const fullName = (input.name?.trim() || `${firstName} ${lastName}`).trim();
+      if (fullName.length < 2) throw new AppError(400, "Patient name must be at least 2 characters");
+
+      const existing = await findPatientByPhoneAndName(clinicOf(staff), phone, fullName);
+      if (existing) {
+        await updatePatientDetails(clinicOf(staff), existing.id, {
+          firstName,
+          lastName,
+          gender: input.gender !== undefined ? input.gender : existing.gender,
+          age: input.age !== undefined ? input.age : existing.age,
+        });
+        return { id: existing.id, name: fullName, ok: true as const };
+      }
+
+      const patientId = crypto.randomUUID();
+      const now = new Date().toISOString();
+      await insertPatient({
+        id: patientId,
+        clinicId: clinicOf(staff),
+        firstName,
+        lastName,
+        name: fullName,
+        gender: input.gender ?? null,
+        phoneE164: phone,
+        age: input.age ?? null,
+        consentAt: now,
+        consentVersion: "2026-10-19",
+        guardianName: input.guardianName?.trim() || null,
+      });
+
+      return { id: patientId, name: fullName, ok: true as const };
+    },
+
+    async revealPhone(staff: StaffRecord, patientId: string) {
+      // Every reveal is audited. The cap stops one account from harvesting the whole phone book.
+      assertRateLimit(`reveal:${staff.id}`, 60, 60 * 60_000);
+      const patient = await findPatient(clinicOf(staff), patientId);
+      if (!patient) throw new AppError(404, "Patient not found");
+      await writeAudit({
+        clinicId: clinicOf(staff),
+        actor: staff.id,
+        action: "reveal_phone",
+        entity: "patient",
+        entityId: patient.id,
+      });
+      return { phone: patient.phoneE164 };
+    },
+
+    async removePatient(staff: StaffRecord, patientId: string) {
+      if (staff.role !== "owner") throw new AppError(403, "Only the owner can delete a patient");
+      const patient = await findPatient(clinicOf(staff), patientId);
+      if (!patient) throw new AppError(404, "Patient not found");
+      await softDeletePatient(clinicOf(staff), patient.id, new Date().toISOString());
+      await writeAudit({
+        clinicId: clinicOf(staff),
+        actor: staff.id,
+        action: "delete_patient",
+        entity: "patient",
+        entityId: patient.id,
+      });
+      return { ok: true as const };
+    },
+
+    async messages(staff: StaffRecord) {
+      assertDesk(staff);
+      const clinic = await findClinicById(clinicOf(staff));
+      if (!clinic || !PLAN_LIMITS[clinic.plan || "starter"].allowDedicatedWhatsApp) {
+        throw new AppError(403, "WhatsApp message log is included on Pro and Enterprise plans.");
+      }
+      const rows = await listMessages(clinic.id);
+      // Phone numbers are masked in every staff-facing response; revealing one is audited.
+      return rows.map((row) => ({ ...row, to: row.to ? maskPhone(row.to) : row.to }));
+    },
+
+    async publicTv(slug: string, doctorId: string | undefined) {
+      const clinic = await findClinicBySlugSafe(slug);
+      if (!PLAN_LIMITS[clinic.plan || "starter"].allowTvDisplay) {
+        throw new AppError(403, "Waiting-room TV is included on Pro and Enterprise plans.");
+      }
+      return this.publicQueue(slug, doctorId, undefined);
+    },
+
+    async publicQueue(slug: string, doctorId: string | undefined, token: number | undefined) {
+      const snapshot = await publicSnapshots.get(`${slug}|${doctorId ?? ""}`, () => buildPublicSnapshot(slug, doctorId));
+      const yours =
+        token === undefined
+          ? undefined
+          : (snapshot.rows.find((row) => row.tokenNo === token && row.activeIndex >= 0) ??
+            snapshot.rows.find((row) => row.tokenNo === token));
+      return {
+        ...snapshot.base,
+        yourToken: yours
+          ? { tokenNo: yours.tokenNo, status: yours.status, position: Math.max(0, yours.activeIndex) }
+          : null,
+      };
+    },
+  };
+
+  async function buildPublicSnapshot(slug: string, doctorId: string | undefined): Promise<PublicSnapshot> {
+    const clinic = await findClinicBySlugSafe(slug);
+    let targetDoctorId = doctorId;
+    if (!targetDoctorId || targetDoctorId === "default") {
+      const doctors = await listDoctors(clinic.id);
+      const activeDoctor = doctors.find((d) => d.isActive) ?? doctors[0];
+      if (!activeDoctor) throw new AppError(404, "No active doctors found for this clinic");
+      targetDoctorId = activeDoctor.id;
+    }
+    const today = getClinicToday(clinic.timezone);
+    const day = await describeDay(clinic.id, targetDoctorId, today);
+    const active = orderedActive(day.rows);
+    const waitingRows = active.filter((row) => row.status !== "in_consultation");
+    const expose = options.publicQueueExposeNames === true;
+    return {
+      base: {
+        clinicName: clinic.name,
+        clinicLogoUrl: clinic.logoUrl ?? null,
+        country: clinic.country,
+        currency: clinic.currency,
+        currencySymbol: clinic.currencySymbol,
+        dateFormat: clinic.dateFormat,
+        timezone: clinic.timezone,
+        doctorName: day.doctor.name,
+        doctorSpecialty: day.doctor.specialty ?? null,
+        doctorPhotoUrl: day.doctor.photoUrl ?? null,
+        nowServing: day.serving?.tokenNo ?? null,
+        // This endpoint has no login. Show initials only, and no age or gender, unless the
+        // operator explicitly turned names on with PUBLIC_QUEUE_EXPOSE_NAMES.
+        nowServingPatientName: day.serving ? (expose ? day.serving.patientName : initialsOf(day.serving.patientName)) : null,
+        waitingTokens: waitingRows.map((row) => row.tokenNo),
+        waitingList: waitingRows.map((row) => ({
+          tokenNo: row.tokenNo,
+          patientName: expose ? row.patientName : initialsOf(row.patientName),
+          gender: expose ? (row.patientGender ?? null) : null,
+          age: expose ? (row.patientAge ?? null) : null,
+        })),
+      },
+      rows: day.rows.map((row) => ({
+        id: row.id,
+        tokenNo: row.tokenNo,
+        status: row.status,
+        activeIndex: active.findIndex((item) => item.id === row.id),
+      })),
+    };
+  }
+}
+
+function toCard(row: ReturnType<typeof orderedActive>[number], active: ReturnType<typeof orderedActive>, delay: number) {
+  const position = Math.max(0, active.findIndex((item) => item.id === row.id));
+  const minutes = position * row.avgConsultMinutes + delay;
+  let waitLabel = position === 0 ? "Now" : `${Math.max(0, Math.round(minutes * 0.7))}–${Math.round(minutes * 1.3)} min`;
+  if (row.isHold) {
+    waitLabel = "On Hold";
+  } else if (row.priority === "emergency") {
+    waitLabel = "⚡ Emergency";
+  }
+  return {
+    id: row.id,
+    tokenNo: row.tokenNo,
+    patientName: row.patientName,
+    firstName: row.patientFirstName ?? null,
+    lastName: row.patientLastName ?? null,
+    gender: row.patientGender ?? null,
+    age: row.patientAge,
+    source: row.source,
+    status: row.status,
+    phoneMasked: maskPhone(row.patientPhone),
+    patientId: row.patientId,
+    position,
+    waitLabel,
+    followUpDate: row.followUpDate ?? null,
+    followUpNotes: row.followUpNotes ?? null,
+    followUpStatus: row.followUpStatus ?? null,
+    timeSlot: row.timeSlot ?? null,
+    priority: row.priority ?? "normal",
+    isHold: row.isHold ?? false,
+    holdReason: row.holdReason ?? null,
+    consultationFee: row.consultationFee ?? null,
+    paymentStatus: row.paymentStatus ?? "pending",
+    paymentMode: row.paymentMode ?? null,
+    vitals: row.vitals ?? null,
+    digitalRx: row.digitalRx ?? null,
+  };
+}
+
+async function doctorForStaff(staff: StaffRecord, doctorId: string) {
+  if (staff.role === "doctor") {
+    if (!staff.doctorId || staff.doctorId !== doctorId) throw new AppError(403, "You can only open your own queue");
+    return staff.doctorId;
+  }
+  if (!(await findDoctor(clinicOf(staff), doctorId))) throw new AppError(404, "Doctor not found");
+  return doctorId;
+}
+
+function assertDesk(staff: StaffRecord) {
+  if (staff.role === "doctor") throw new AppError(403, "Reception or the owner can do that");
+}
+
+function assertDeskPaymentMode(
+  plan: ClinicPlan | undefined,
+  country: ClinicCountry | undefined,
+  paymentStatus?: PaymentStatus,
+  paymentMode?: PaymentMode | null,
+) {
+  if (paymentStatus !== "paid" || !paymentMode) return;
+  if (!isDeskModeAllowed(plan || "starter", country || "IN", paymentMode)) {
+    throw new AppError(403, "That payment mode is not included in this clinic's plan.");
+  }
+}
+
+async function findClinicBySlugSafe(slug: string) {
+  const clinic = await findClinicBySlug(slug);
+  if (!clinic) throw new AppError(404, "Clinic not found");
+  if (clinic.status && clinic.status !== "active") {
+    const reason = clinic.statusReason ? ` (${clinic.statusReason})` : "";
+    throw new AppError(403, `This clinic is currently ${clinic.status}${reason}. Live queue tracker is temporarily unavailable.`);
+  }
+  return clinic;
+}

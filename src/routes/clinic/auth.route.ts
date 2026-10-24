@@ -1,0 +1,119 @@
+import { z } from "zod/v4";
+import type { FastifyRequest } from "fastify";
+import type { AppInstance } from "../types.ts";
+import { assertRateLimit, resetRateLimit } from "../../lib/rate-limit.ts";
+import { emailField, passwordField } from "../../lib/validation.ts";
+import { okResponseSchema } from "../../schemas/common.schema.ts";
+import {
+  changePasswordBodySchema,
+  loginResponseSchema,
+  registerClinicBodySchema,
+  registerClinicResponseSchema,
+  settingsResponseSchema,
+} from "../../schemas/clinic/auth.schema.ts";
+import type { createAuthController } from "../../controllers/clinic/auth.controller.ts";
+
+type AuthController = ReturnType<typeof createAuthController>;
+
+const SESSION_SECONDS = 7 * 24 * 60 * 60; // matches the token lifetime in lib/token.ts
+
+function sessionCookie(token: string, request: FastifyRequest) {
+  const secure = request.protocol === "https" ? "; Secure" : "";
+  return `clinic-token=${encodeURIComponent(token)}; Path=/; Max-Age=${SESSION_SECONDS}; SameSite=Lax${secure}`;
+}
+
+export function registerAuthRoutes(app: AppInstance, controller: AuthController) {
+  app.post(
+    "/auth/login",
+    {
+      schema: {
+        body: z.object({ email: emailField, password: z.string().min(1).max(128) }),
+        response: { 200: loginResponseSchema },
+      },
+    },
+    async (request, reply) => {
+      // Throttle by address and by account, so one address cannot spray many accounts and
+      // many addresses cannot grind one account.
+      const accountKey = `login:acct:${request.body.email.trim().toLowerCase()}`;
+      assertRateLimit(`login:ip:${request.ip}`, 30, 10 * 60_000);
+      assertRateLimit(accountKey, 8, 10 * 60_000);
+      const result = await controller.login(request.body.email, request.body.password);
+      resetRateLimit(accountKey);
+      reply.header("Set-Cookie", sessionCookie(result.token, request));
+      return result;
+    },
+  );
+
+  app.post(
+    "/auth/register",
+    {
+      schema: {
+        body: registerClinicBodySchema,
+        response: { 200: registerClinicResponseSchema },
+      },
+    },
+    async (request, reply) => {
+      assertRateLimit(`register:ip:${request.ip}`, 10, 60 * 60_000);
+      const result = await controller.register(request.body);
+      reply.header("Set-Cookie", sessionCookie(result.token, request));
+      return result;
+    },
+  );
+
+  app.get(
+    "/auth/me",
+    { schema: { response: { 200: settingsResponseSchema } } },
+    async (request) => controller.me(request.headers.authorization || request.headers.cookie),
+  );
+
+  app.post(
+    "/auth/password",
+    {
+      schema: {
+        body: changePasswordBodySchema,
+        response: { 200: loginResponseSchema },
+      },
+    },
+    async (request, reply) => {
+      assertRateLimit(`password:ip:${request.ip}`, 10, 60 * 60_000);
+      const result = await controller.changePassword(
+        request.headers.authorization || request.headers.cookie,
+        request.body.currentPassword,
+        request.body.nextPassword,
+      );
+      reply.header("Set-Cookie", sessionCookie(result.token, request));
+      return result;
+    },
+  );
+
+  app.post(
+    "/auth/forgot-password",
+    {
+      schema: {
+        body: z.object({ email: emailField }),
+        response: { 200: okResponseSchema },
+      },
+    },
+    async (request) => {
+      assertRateLimit(`forgot:ip:${request.ip}`, 8, 60 * 60_000);
+      assertRateLimit(`forgot:acct:${request.body.email.trim().toLowerCase()}`, 5, 60 * 60_000);
+      return controller.requestPasswordReset(request.body.email);
+    },
+  );
+
+  app.post(
+    "/auth/reset-password",
+    {
+      schema: {
+        body: z.object({ token: z.string().min(20).max(200), nextPassword: passwordField }),
+        response: { 200: loginResponseSchema },
+      },
+    },
+    async (request, reply) => {
+      assertRateLimit(`reset:ip:${request.ip}`, 10, 60 * 60_000);
+      const result = await controller.resetPassword(request.body.token, request.body.nextPassword);
+      reply.header("Set-Cookie", sessionCookie(result.token, request));
+      return result;
+    },
+  );
+}

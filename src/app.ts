@@ -1,0 +1,156 @@
+import cors from "@fastify/cors";
+import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "@fastify/type-provider-zod";
+import Fastify from "fastify";
+import type { Env } from "./config/env.ts";
+import { openDatabase, seedIfEmpty } from "./db/database.ts";
+import { AppError } from "./lib/errors.ts";
+import { registerApiRoutes } from "./routes/api.route.ts";
+import { createAuthService } from "./services/auth.service.ts";
+import { createBookingService } from "./services/booking.service.ts";
+import { createBotService } from "./services/bot.service.ts";
+import { createCronService } from "./services/cron.service.ts";
+import { createDoctorService } from "./services/doctor.service.ts";
+import { createWhatsAppQueue, startWhatsAppWorker } from "./queue/whatsapp.queue.ts";
+import { createHealthService } from "./services/health.service.ts";
+import { createNotificationService } from "./services/notification.service.ts";
+import { createQueueService } from "./services/queue.service.ts";
+import { createWhatsAppProvider } from "./whatsapp/create-provider.ts";
+import { createStorageService } from "./services/storage/r2-storage.service.ts";
+import { ensureLocalRedis, stopLocalRedis } from "./infra/ensure-infra.ts";
+import { createReadStream, existsSync, statSync } from "node:fs";
+import { resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+import { contentTypeForExtension } from "./lib/image.ts";
+import { startInterval } from "./lib/scheduler.ts";
+import { registerRawJsonBody } from "./lib/raw-body.ts";
+import { isDuplicateKey } from "./db/database.ts";
+
+export async function buildApp(env: Env) {
+  await openDatabase(env.MONGODB_URI ? { uri: env.MONGODB_URI } : {});
+  await seedIfEmpty({
+    // Demo clinic and demo logins exist for local development only.
+    demo: env.NODE_ENV !== "production",
+    admin:
+      env.BOOTSTRAP_ADMIN_EMAIL && env.BOOTSTRAP_ADMIN_PASSWORD
+        ? { email: env.BOOTSTRAP_ADMIN_EMAIL, password: env.BOOTSTRAP_ADMIN_PASSWORD }
+        : undefined,
+  });
+
+  const app = Fastify({
+    // Needed so rate limits see the real client IP behind a load balancer. Off unless configured,
+    // because trusting X-Forwarded-For without a proxy lets clients spoof their address.
+    trustProxy: env.TRUST_PROXY,
+    logger: {
+      serializers: {
+        req(request) {
+          const path = request.url.split("?")[0] ?? request.url;
+          return { method: request.method, url: path };
+        },
+      },
+    },
+  });
+  app.setValidatorCompiler(validatorCompiler);
+  app.setSerializerCompiler(serializerCompiler);
+
+  registerRawJsonBody(app);
+
+  app.addHook("onSend", async (_request, reply) => {
+    reply.header("X-Content-Type-Options", "nosniff");
+    reply.header("Referrer-Policy", "no-referrer");
+    reply.header("X-Frame-Options", "DENY");
+    reply.header("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+    if (env.NODE_ENV === "production") {
+      reply.header("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+    }
+    // API responses carry patient and staff data. Do not let shared caches keep them.
+    if (!reply.hasHeader("Cache-Control")) reply.header("Cache-Control", "no-store");
+  });
+
+  app.setErrorHandler((error, request, reply) => {
+    if (error instanceof AppError) {
+      return reply.status(error.statusCode).send({ error: error.message });
+    }
+    // A unique index rejected a concurrent duplicate (for example two bookings for the same slot).
+    if (isDuplicateKey(error)) {
+      return reply.status(409).send({ error: "That change conflicts with an existing record. Refresh and try again." });
+    }
+    if (typeof error === "object" && error !== null && "statusCode" in error && error.statusCode === 413) {
+      return reply.status(413).send({ error: "Request is too large" });
+    }
+    const statusCode =
+      typeof error === "object" && error !== null && "statusCode" in error && typeof error.statusCode === "number"
+        ? error.statusCode
+        : 500;
+    if (statusCode < 500) return reply.status(statusCode).send({ error: "Invalid request" });
+    request.log.error({ statusCode, message: error instanceof Error ? error.message : "request failed" });
+    return reply.status(500).send({ error: "Something went wrong" });
+  });
+
+  await app.register(cors, {
+    origin: env.WEB_ORIGINS,
+    credentials: true,
+    methods: ["GET", "HEAD", "POST", "PATCH", "PUT", "DELETE"],
+    allowedHeaders: ["Content-Type", "Authorization", "Cookie"],
+    exposedHeaders: ["Set-Cookie"],
+  });
+
+  // Local static file serving for image uploads when R2 is not enabled.
+  const uploadsRoot = resolve(fileURLToPath(new URL("../data/uploads", import.meta.url)));
+  app.get("/uploads/*", async (request, reply) => {
+    const fileRelPath = (request.params as { "*": string })["*"];
+    const fullPath = resolve(uploadsRoot, fileRelPath);
+    // Resolve first, then require the result to stay inside the uploads folder.
+    const inside = fullPath.startsWith(uploadsRoot + sep);
+    const type = contentTypeForExtension(fullPath.split(".").pop() ?? "");
+    if (!inside || !type || !existsSync(fullPath) || !statSync(fullPath).isFile()) {
+      return reply.status(404).send({ error: "File not found" });
+    }
+    reply.header("Content-Type", type);
+    reply.header("Content-Security-Policy", "default-src 'none'; sandbox");
+    reply.header("Cross-Origin-Resource-Policy", "cross-origin");
+    reply.header("Cache-Control", "public, max-age=86400");
+    return reply.send(createReadStream(fullPath));
+  });
+
+  await ensureLocalRedis(env.REDIS_URL);
+  const jobs = createWhatsAppQueue(env.REDIS_URL);
+  const notifications = createNotificationService(createWhatsAppProvider(env), env.APP_BASE_URL, jobs);
+  const worker = startWhatsAppWorker(env.REDIS_URL, (messageId) => notifications.sendOne(messageId));
+  app.addHook("onClose", async () => {
+    await worker.close();
+    await jobs.close();
+    await stopLocalRedis();
+  });
+  const booking = createBookingService(notifications);
+  const doctors = createDoctorService(notifications);
+  const queue = createQueueService(booking, notifications, {
+    publicQueueExposeNames: env.PUBLIC_QUEUE_EXPOSE_NAMES,
+  });
+  const bot = createBotService(booking, notifications);
+  const storage = createStorageService(env);
+
+  const cron = createCronService(notifications);
+  // Reminders only go out if something runs them. Repeat runs are safe: a reminder that is already
+  // in the message log is not queued again, so several API instances or an external caller can overlap.
+  if (env.NODE_ENV !== "test" && env.CRON_INTERVAL_MINUTES > 0) {
+    const stop = startInterval(() => cron.run(), env.CRON_INTERVAL_MINUTES * 60_000, (message) =>
+      app.log.error({ message }, "scheduled reminders failed"),
+    );
+    app.addHook("onClose", async () => stop());
+  }
+
+  registerApiRoutes(app.withTypeProvider<ZodTypeProvider>(), {
+    env,
+    health: createHealthService(env.REDIS_URL),
+    auth: createAuthService(env.SESSION_SECRET),
+    doctors,
+    booking,
+    queue,
+    bot,
+    cron,
+    notifications,
+    storage,
+  });
+
+  return app;
+}

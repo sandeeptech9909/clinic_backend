@@ -1,0 +1,353 @@
+import { collection, mongoOptions } from "../db/database.ts";
+import type {
+  ClinicCountry,
+  ClinicCurrency,
+  ClinicDateFormat,
+  ClinicPlan,
+  ClinicStatus,
+  ClinicSubscriptionStatus,
+} from "../domain.ts";
+
+export type { ClinicPlan, ClinicStatus, ClinicCountry, ClinicCurrency, ClinicDateFormat, ClinicSubscriptionStatus };
+export type WhatsAppChannelType = "shared" | "dedicated";
+
+export type PlanRequest = {
+  plan: ClinicPlan;
+  requestedAt: string;
+  requestedByName: string;
+};
+
+export type ClinicRecord = {
+  id: string;
+  slug: string;
+  name: string;
+  address: string | null;
+  phone: string | null;
+  timezone: string;
+  defaultLanguage: string;
+  turnAlertAhead: number;
+  retentionDays: number;
+  plan: ClinicPlan;
+  status: ClinicStatus;
+  statusReason: string | null;
+  subscriptionStatus: ClinicSubscriptionStatus;
+  trialEndsAt: string | null;
+  trialDays: number;
+  createdAt: string | null;
+  googleMapsUrl: string | null;
+  googleReviewUrl: string | null;
+  operatingHours: string | null;
+  facilities: string | null;
+  emergencyPhone: string | null;
+  whatsappChannelType: WhatsAppChannelType;
+  whatsappPhoneNumberId: string | null;
+  whatsappBusinessAccountId: string | null;
+  whatsappDisplayPhone: string | null;
+  logoUrl: string | null;
+  bannerUrl: string | null;
+  country: ClinicCountry;
+  currency: ClinicCurrency;
+  currencySymbol: string;
+  dateFormat: ClinicDateFormat;
+  phoneCountryCode: string;
+  planRequest: PlanRequest | null;
+  lastPaymentAt: string | null;
+  lastPaymentPlan: ClinicPlan | null;
+  lastPaymentAmount: number | null;
+  lastPaymentCurrency: ClinicCurrency | null;
+  lastPaymentRef: string | null;
+};
+
+type ClinicDoc = {
+  _id: string;
+  slug: string;
+  name: string;
+  address: string | null;
+  phone: string | null;
+  timezone: string;
+  defaultLanguage: string;
+  turnAlertAhead: number;
+  retentionDays: number;
+  plan?: ClinicPlan;
+  status?: ClinicStatus;
+  statusReason?: string | null;
+  subscriptionStatus?: ClinicSubscriptionStatus;
+  trialEndsAt?: string | null;
+  trialDays?: number;
+  createdAt?: string;
+  googleMapsUrl?: string | null;
+  googleReviewUrl?: string | null;
+  operatingHours?: string | null;
+  facilities?: string | null;
+  emergencyPhone?: string | null;
+  whatsappChannelType?: WhatsAppChannelType;
+  whatsappPhoneNumberId?: string | null;
+  whatsappBusinessAccountId?: string | null;
+  whatsappDisplayPhone?: string | null;
+  logoUrl?: string | null;
+  bannerUrl?: string | null;
+  country?: ClinicCountry;
+  currency?: ClinicCurrency;
+  currencySymbol?: string;
+  dateFormat?: ClinicDateFormat;
+  phoneCountryCode?: string;
+  planRequest?: PlanRequest | null;
+  lastPaymentAt?: string | null;
+  lastPaymentPlan?: ClinicPlan | null;
+  lastPaymentAmount?: number | null;
+  lastPaymentCurrency?: ClinicCurrency | null;
+  lastPaymentRef?: string | null;
+};
+
+function mapClinic(row: ClinicDoc): ClinicRecord {
+  const country = (row.country === "US" ? "US" : "IN") as ClinicCountry;
+  const currency = (row.currency || (country === "US" ? "USD" : "INR")) as ClinicCurrency;
+  const currencySymbol = row.currencySymbol || (currency === "USD" ? "$" : "₹");
+  const dateFormat = (row.dateFormat || (country === "US" ? "MM/DD/YYYY" : "DD/MM/YYYY")) as ClinicDateFormat;
+  const phoneCountryCode = row.phoneCountryCode || (country === "US" ? "+1" : "+91");
+  const defaultTimezone = country === "US" ? "America/New_York" : "Asia/Kolkata";
+
+  return {
+    id: row._id,
+    slug: row.slug,
+    name: row.name,
+    address: row.address,
+    phone: row.phone,
+    timezone: row.timezone || defaultTimezone,
+    defaultLanguage: row.defaultLanguage,
+    turnAlertAhead: row.turnAlertAhead,
+    retentionDays: row.retentionDays,
+    plan: row.plan || "starter",
+    status: row.status || "active",
+    statusReason: row.statusReason ?? null,
+    subscriptionStatus: (row.subscriptionStatus || "trialing") as ClinicSubscriptionStatus,
+    trialEndsAt: row.trialEndsAt ?? null,
+    trialDays: row.trialDays ?? 30,
+    createdAt: row.createdAt ?? null,
+    googleMapsUrl: row.googleMapsUrl ?? null,
+    googleReviewUrl: row.googleReviewUrl ?? null,
+    operatingHours: row.operatingHours ?? null,
+    facilities: row.facilities ?? null,
+    emergencyPhone: row.emergencyPhone ?? null,
+    whatsappChannelType: row.whatsappChannelType || "shared",
+    whatsappPhoneNumberId: row.whatsappPhoneNumberId ?? null,
+    whatsappBusinessAccountId: row.whatsappBusinessAccountId ?? null,
+    whatsappDisplayPhone: row.whatsappDisplayPhone ?? null,
+    logoUrl: row.logoUrl ?? null,
+    bannerUrl: row.bannerUrl ?? null,
+    country,
+    currency,
+    currencySymbol,
+    dateFormat,
+    phoneCountryCode,
+    planRequest: row.planRequest ?? null,
+    lastPaymentAt: row.lastPaymentAt ?? null,
+    lastPaymentPlan: row.lastPaymentPlan ?? null,
+    lastPaymentAmount: row.lastPaymentAmount ?? null,
+    lastPaymentCurrency: row.lastPaymentCurrency ?? null,
+    lastPaymentRef: row.lastPaymentRef ?? null,
+  };
+}
+
+export async function findClinicById(id: string): Promise<ClinicRecord | undefined> {
+  const row = await collection<ClinicDoc>("clinics").findOne({ _id: id }, mongoOptions());
+  return row ? mapClinic(row) : undefined;
+}
+
+export async function findClinicBySlug(slug: string): Promise<ClinicRecord | undefined> {
+  const row = await collection<ClinicDoc>("clinics").findOne({ slug }, mongoOptions());
+  return row ? mapClinic(row) : undefined;
+}
+
+export async function findClinicByWhatsappPhoneNumberId(phoneNumberId: string): Promise<ClinicRecord | undefined> {
+  const row = await collection<ClinicDoc>("clinics").findOne({ whatsappPhoneNumberId: phoneNumberId }, mongoOptions());
+  return row ? mapClinic(row) : undefined;
+}
+
+export async function findClinicByPhone(phone: string): Promise<ClinicRecord | undefined> {
+  const clean = phone.replace(/\D/g, "");
+  const row = await collection<ClinicDoc>("clinics").findOne(
+    {
+      $or: [
+        { phone },
+        { phone: `+${clean}` },
+        { whatsappDisplayPhone: phone },
+        { whatsappDisplayPhone: `+${clean}` },
+      ],
+    },
+    mongoOptions(),
+  );
+  return row ? mapClinic(row) : undefined;
+}
+
+export async function listClinics(): Promise<ClinicRecord[]> {
+  const rows = await collection<ClinicDoc>("clinics").find({}, mongoOptions()).sort({ name: 1 }).toArray();
+  return rows.map(mapClinic);
+}
+
+export async function insertClinic(input: {
+  id: string;
+  slug: string;
+  name: string;
+  address: string | null;
+  phone: string | null;
+  timezone?: string;
+  plan?: ClinicPlan;
+  status?: ClinicStatus;
+  statusReason?: string | null;
+  googleMapsUrl?: string | null;
+  googleReviewUrl?: string | null;
+  operatingHours?: string | null;
+  facilities?: string | null;
+  emergencyPhone?: string | null;
+  whatsappChannelType?: WhatsAppChannelType;
+  whatsappPhoneNumberId?: string | null;
+  whatsappBusinessAccountId?: string | null;
+  whatsappDisplayPhone?: string | null;
+  logoUrl?: string | null;
+  bannerUrl?: string | null;
+  country?: ClinicCountry;
+  currency?: ClinicCurrency;
+  currencySymbol?: string;
+  dateFormat?: ClinicDateFormat;
+  phoneCountryCode?: string;
+  subscriptionStatus?: ClinicSubscriptionStatus;
+  trialEndsAt?: string | null;
+  trialDays?: number;
+}) {
+  const now = new Date().toISOString();
+  const country = (input.country === "US" ? "US" : "IN") as ClinicCountry;
+  const currency = (input.currency || (country === "US" ? "USD" : "INR")) as ClinicCurrency;
+  const currencySymbol = input.currencySymbol || (currency === "USD" ? "$" : "₹");
+  const dateFormat = (input.dateFormat || (country === "US" ? "MM/DD/YYYY" : "DD/MM/YYYY")) as ClinicDateFormat;
+  const phoneCountryCode = input.phoneCountryCode || (country === "US" ? "+1" : "+91");
+  const timezone = input.timezone || (country === "US" ? "America/New_York" : "Asia/Kolkata");
+  const trialDays = input.trialDays ?? 30;
+  const defaultTrialEndsAt = new Date(Date.now() + trialDays * 24 * 60 * 60 * 1000).toISOString();
+  const trialEndsAt = input.trialEndsAt !== undefined ? input.trialEndsAt : defaultTrialEndsAt;
+  const subscriptionStatus = input.subscriptionStatus || "trialing";
+
+  await collection<ClinicDoc & { createdAt: string }>("clinics").insertOne(
+    {
+      _id: input.id,
+      slug: input.slug,
+      name: input.name,
+      address: input.address,
+      phone: input.phone,
+      timezone,
+      defaultLanguage: "en",
+      turnAlertAhead: 2,
+      retentionDays: 365,
+      plan: input.plan || "starter",
+      status: input.status || "active",
+      statusReason: input.statusReason ?? null,
+      subscriptionStatus,
+      trialEndsAt,
+      trialDays,
+      googleMapsUrl: input.googleMapsUrl ?? null,
+      googleReviewUrl: input.googleReviewUrl ?? null,
+      operatingHours: input.operatingHours ?? null,
+      facilities: input.facilities ?? null,
+      emergencyPhone: input.emergencyPhone ?? null,
+      whatsappChannelType: input.whatsappChannelType || "shared",
+      whatsappPhoneNumberId: input.whatsappPhoneNumberId ?? null,
+      whatsappBusinessAccountId: input.whatsappBusinessAccountId ?? null,
+      whatsappDisplayPhone: input.whatsappDisplayPhone ?? null,
+      logoUrl: input.logoUrl ?? null,
+      bannerUrl: input.bannerUrl ?? null,
+      country,
+      currency,
+      currencySymbol,
+      dateFormat,
+      phoneCountryCode,
+      createdAt: now,
+    },
+    mongoOptions(),
+  );
+}
+
+export async function listClinicIds(): Promise<string[]> {
+  const rows = await collection<ClinicDoc>("clinics").find({}, mongoOptions()).toArray();
+  return rows.map((row) => row._id);
+}
+
+export async function updateClinic(
+  id: string,
+  input: {
+    name?: string;
+    address?: string | null;
+    phone?: string | null;
+    timezone?: string;
+    turnAlertAhead?: number;
+    plan?: ClinicPlan;
+    status?: ClinicStatus;
+    statusReason?: string | null;
+    subscriptionStatus?: ClinicSubscriptionStatus;
+    trialEndsAt?: string | null;
+    trialDays?: number;
+    googleMapsUrl?: string | null;
+    googleReviewUrl?: string | null;
+    operatingHours?: string | null;
+    facilities?: string | null;
+    emergencyPhone?: string | null;
+    whatsappChannelType?: WhatsAppChannelType;
+    whatsappPhoneNumberId?: string | null;
+    whatsappBusinessAccountId?: string | null;
+    whatsappDisplayPhone?: string | null;
+    logoUrl?: string | null;
+    bannerUrl?: string | null;
+    country?: ClinicCountry;
+    currency?: ClinicCurrency;
+    currencySymbol?: string;
+    dateFormat?: ClinicDateFormat;
+    phoneCountryCode?: string;
+    planRequest?: PlanRequest | null;
+    lastPaymentAt?: string | null;
+    lastPaymentPlan?: ClinicPlan | null;
+    lastPaymentAmount?: number | null;
+    lastPaymentCurrency?: ClinicCurrency | null;
+    lastPaymentRef?: string | null;
+  },
+) {
+  const updateFields: Record<string, unknown> = {};
+  if (input.name !== undefined) updateFields.name = input.name;
+  if (input.address !== undefined) updateFields.address = input.address;
+  if (input.phone !== undefined) updateFields.phone = input.phone;
+  if (input.timezone !== undefined) updateFields.timezone = input.timezone;
+  if (input.turnAlertAhead !== undefined) updateFields.turnAlertAhead = input.turnAlertAhead;
+  if (input.plan !== undefined) updateFields.plan = input.plan;
+  if (input.status !== undefined) updateFields.status = input.status;
+  if (input.statusReason !== undefined) updateFields.statusReason = input.statusReason;
+  if (input.subscriptionStatus !== undefined) updateFields.subscriptionStatus = input.subscriptionStatus;
+  if (input.trialEndsAt !== undefined) updateFields.trialEndsAt = input.trialEndsAt;
+  if (input.trialDays !== undefined) updateFields.trialDays = input.trialDays;
+  if (input.googleMapsUrl !== undefined) updateFields.googleMapsUrl = input.googleMapsUrl;
+  if (input.googleReviewUrl !== undefined) updateFields.googleReviewUrl = input.googleReviewUrl;
+  if (input.operatingHours !== undefined) updateFields.operatingHours = input.operatingHours;
+  if (input.facilities !== undefined) updateFields.facilities = input.facilities;
+  if (input.emergencyPhone !== undefined) updateFields.emergencyPhone = input.emergencyPhone;
+  if (input.whatsappChannelType !== undefined) updateFields.whatsappChannelType = input.whatsappChannelType;
+  if (input.whatsappPhoneNumberId !== undefined) updateFields.whatsappPhoneNumberId = input.whatsappPhoneNumberId;
+  if (input.whatsappBusinessAccountId !== undefined) updateFields.whatsappBusinessAccountId = input.whatsappBusinessAccountId;
+  if (input.whatsappDisplayPhone !== undefined) updateFields.whatsappDisplayPhone = input.whatsappDisplayPhone;
+  if (input.logoUrl !== undefined) updateFields.logoUrl = input.logoUrl;
+  if (input.bannerUrl !== undefined) updateFields.bannerUrl = input.bannerUrl;
+  if (input.country !== undefined) updateFields.country = input.country;
+  if (input.currency !== undefined) updateFields.currency = input.currency;
+  if (input.currencySymbol !== undefined) updateFields.currencySymbol = input.currencySymbol;
+  if (input.dateFormat !== undefined) updateFields.dateFormat = input.dateFormat;
+  if (input.phoneCountryCode !== undefined) updateFields.phoneCountryCode = input.phoneCountryCode;
+  if (input.planRequest !== undefined) updateFields.planRequest = input.planRequest;
+  if (input.plan !== undefined) updateFields.planRequest = null;
+  if (input.lastPaymentAt !== undefined) updateFields.lastPaymentAt = input.lastPaymentAt;
+  if (input.lastPaymentPlan !== undefined) updateFields.lastPaymentPlan = input.lastPaymentPlan;
+  if (input.lastPaymentAmount !== undefined) updateFields.lastPaymentAmount = input.lastPaymentAmount;
+  if (input.lastPaymentCurrency !== undefined) updateFields.lastPaymentCurrency = input.lastPaymentCurrency;
+  if (input.lastPaymentRef !== undefined) updateFields.lastPaymentRef = input.lastPaymentRef;
+
+  await collection<ClinicDoc>("clinics").updateOne(
+    { _id: id },
+    { $set: updateFields },
+    mongoOptions(),
+  );
+}

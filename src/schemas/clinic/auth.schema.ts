@@ -1,0 +1,124 @@
+import { z } from "zod/v4";
+import { emailField, passwordField, timeZoneField } from "../../lib/validation.ts";
+
+export const staffSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  role: z.enum(["owner", "receptionist", "doctor", "superadmin"]),
+  clinicId: z.string().nullable(),
+  doctorId: z.string().nullable(),
+});
+
+export const loginResponseSchema = z.object({
+  token: z.string(),
+  staff: staffSchema,
+});
+
+export const settingsResponseSchema = staffSchema.extend({
+  clinic: z
+    .object({
+      id: z.string(),
+      slug: z.string(),
+      name: z.string(),
+      address: z.string().nullable(),
+      phone: z.string().nullable(),
+      turnAlertAhead: z.number(),
+      bookingLink: z.string(),
+      plan: z.enum(["starter", "pro", "enterprise"]).default("starter"),
+      status: z.enum(["active", "inactive", "suspended"]).default("active"),
+      statusReason: z.string().nullable().optional(),
+      maxDoctors: z.number().default(1),
+      activeDoctorCount: z.number().default(1),
+      isDowngradedExceeded: z.boolean().default(false),
+      whatsappChannelType: z.enum(["shared", "dedicated"]).default("shared"),
+      whatsappPhoneNumberId: z.string().nullable().optional(),
+      whatsappBusinessAccountId: z.string().nullable().optional(),
+      whatsappDisplayPhone: z.string().nullable().optional(),
+      googleMapsUrl: z.string().nullable().optional(),
+      googleReviewUrl: z.string().nullable().optional(),
+      operatingHours: z.string().nullable().optional(),
+      facilities: z.string().nullable().optional(),
+      emergencyPhone: z.string().nullable().optional(),
+      logoUrl: z.string().nullable().optional(),
+      bannerUrl: z.string().nullable().optional(),
+      country: z.enum(["IN", "US"]).default("IN"),
+      currency: z.enum(["INR", "USD"]).default("INR"),
+      currencySymbol: z.string().default("₹"),
+      dateFormat: z.enum(["DD/MM/YYYY", "MM/DD/YYYY"]).default("DD/MM/YYYY"),
+      timezone: z.string().default("Asia/Kolkata"),
+      phoneCountryCode: z.string().default("+91"),
+      subscriptionStatus: z.enum(["trialing", "active", "past_due", "cancelled"]).default("trialing"),
+      trialEndsAt: z.string().nullable().optional(),
+      trialDays: z.number().default(30),
+      isTrialExpired: z.boolean().default(false),
+      trialDaysRemaining: z.number().default(0),
+      allowDedicatedWhatsApp: z.boolean().default(false),
+      allowTvDisplay: z.boolean().default(false),
+      allowGoogleReview: z.boolean().default(false),
+      allowDigitalRx: z.boolean().default(true),
+      allowDeskUpi: z.boolean().default(false),
+      allowDeskCard: z.boolean().default(false),
+      allowPrioritySupport: z.boolean().default(false),
+      allowStaffInbox: z.boolean().default(false),
+      monthlyPrice: z.number().default(1999),
+      planPrices: z
+        .object({
+          starter: z.number(),
+          pro: z.number(),
+          enterprise: z.number(),
+        })
+        .optional(),
+      lastPaymentAt: z.string().nullable().optional(),
+      lastPaymentPlan: z.enum(["starter", "pro", "enterprise"]).nullable().optional(),
+      lastPaymentAmount: z.number().nullable().optional(),
+      lastPaymentRef: z.string().nullable().optional(),
+      planRequest: z
+        .object({
+          plan: z.enum(["starter", "pro", "enterprise"]),
+          requestedAt: z.string(),
+          requestedByName: z.string(),
+        })
+        .nullable()
+        .optional(),
+    })
+    .nullable(),
+});
+
+export const changePasswordBodySchema = z.object({
+  currentPassword: z.string().min(1).max(128),
+  nextPassword: passwordField,
+});
+
+export const registerClinicBodySchema = z.object({
+  clinicName: z.string().trim().min(2).max(120),
+  slug: z.string().trim().min(2).max(40),
+  ownerName: z.string().trim().min(2).max(120),
+  ownerEmail: emailField,
+  ownerPassword: passwordField,
+  phone: z.string().min(8).max(32),
+  specialty: z.string().max(120).nullable().optional(),
+  address: z.string().max(300).nullable().optional(),
+  country: z.enum(["IN", "US"]).optional(),
+  currency: z.enum(["INR", "USD"]).optional(),
+  currencySymbol: z.string().max(4).optional(),
+  dateFormat: z.enum(["DD/MM/YYYY", "MM/DD/YYYY"]).optional(),
+  timezone: timeZoneField.optional(),
+  phoneCountryCode: z.string().regex(/^\+\d{1,4}$/).optional(),
+});
+
+export const registerClinicResponseSchema = z.object({
+  token: z.string(),
+  staff: staffSchema,
+  clinic: z.object({
+    id: z.string(),
+    slug: z.string(),
+    name: z.string(),
+    plan: z.string(),
+    bookingLink: z.string(),
+    subscriptionStatus: z.string(),
+    trialEndsAt: z.string().nullable(),
+    trialDays: z.number(),
+    isTrialExpired: z.boolean().default(false),
+  }),
+  welcomeEmailSent: z.boolean(),
+});

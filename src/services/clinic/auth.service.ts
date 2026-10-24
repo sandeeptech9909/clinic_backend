@@ -1,0 +1,467 @@
+import { randomUUID } from "node:crypto";
+import { PLAN_LIMITS, monthlyPlanPrice, type ClinicPlan, type StaffRecord } from "../../domain.ts";
+import { transaction } from "../../db/database.ts";
+import { clinicOf } from "../../lib/access.ts";
+import { AppError } from "../../lib/errors.ts";
+import { hashPassword, verifyDecoyPassword, verifyPasswordAsync } from "../../lib/password.ts";
+import { readToken, signToken } from "../../lib/token.ts";
+import { detectCountryFromPhone, getCountryDefaults, toE164 } from "../../lib/phone.ts";
+import { isValidTimeZone } from "../../lib/dates.ts";
+import { findClinicById, findClinicBySlug, insertClinic, updateClinic } from "../../repositories/clinic.repository.ts";
+import { insertDoctor, listDoctors, replaceSchedules } from "../../repositories/doctor.repository.ts";
+import { consumePasswordReset, issuePasswordReset } from "../../repositories/password-reset.repository.ts";
+import { findStaffByEmail, findStaffById, insertStaff, listDirectory, rotatePassword } from "../../repositories/staff.repository.ts";
+import { sendClinicWelcomeEmail, sendPasswordResetEmail, sendPlanRequestEmail } from "../email/mail.service.ts";
+import {
+  getEffectiveSubscriptionStatus,
+  getTrialDaysRemaining,
+  isTrialExpired,
+} from "../../lib/subscription.ts";
+
+export function createAuthService(secret: string) {
+  return {
+    async login(email: string, password: string) {
+      const staff = await findStaffByEmail(email.trim());
+      const passwordOk = staff
+        ? await verifyPasswordAsync(password, staff.passwordHash)
+        : await verifyDecoyPassword(password);
+      if (!staff || !passwordOk) {
+        throw new AppError(401, "Email or password is wrong");
+      }
+      if (staff.role !== "superadmin" && staff.clinicId) {
+        const clinic = await findClinicById(staff.clinicId);
+        if (clinic && clinic.status !== "active") {
+          const statusWord = clinic.status === "suspended" ? "suspended" : "inactive";
+          const reason = clinic.statusReason ? `: ${clinic.statusReason}` : ". Please contact your administrator.";
+          throw new AppError(403, `This clinic account is currently ${statusWord}${reason}`);
+        }
+      }
+      return { token: signToken(staff.id, secret, staff.tokenVersion), staff: publicStaff(staff) };
+    },
+    async requireStaff(header: string | undefined): Promise<StaffRecord> {
+      let token = "";
+      if (header?.startsWith("Bearer ")) {
+        token = header.slice(7).trim();
+      } else if (header) {
+        const match = header.match(/(?:^|;\s*)clinic-token=([^;]+)/);
+        if (match) {
+          try {
+            token = decodeURIComponent(match[1]);
+          } catch {
+            token = match[1];
+          }
+        } else if (!header.includes(" ") && !header.includes("=")) {
+          token = header.trim();
+        }
+      }
+      if (!token) throw new AppError(401, "Sign in again");
+      const payload = readToken(token, secret);
+      const staff = await findStaffById(payload.staffId);
+      if (!staff) throw new AppError(401, "Sign in again");
+      if ((payload.v ?? 0) !== staff.tokenVersion) throw new AppError(401, "Sign in again");
+      // A suspended or deactivated clinic must lose access to tokens it already holds,
+      // not only the ability to sign in again.
+      if (staff.role !== "superadmin" && staff.clinicId) {
+        const clinic = await findClinicById(staff.clinicId);
+        if (!clinic) throw new AppError(401, "Sign in again");
+        if (clinic.status !== "active") {
+          const statusWord = clinic.status === "suspended" ? "suspended" : "inactive";
+          throw new AppError(403, `This clinic account is currently ${statusWord}. Please contact your administrator.`);
+        }
+      }
+      return staff;
+    },
+    publicStaff,
+    async changePassword(staff: StaffRecord, currentPassword: string, nextPassword: string) {
+      if (currentPassword === nextPassword) {
+        throw new AppError(400, "Choose a password that is different from the current one");
+      }
+      const latest = await findStaffById(staff.id);
+      if (!latest) throw new AppError(401, "Sign in again");
+      const currentOk = await verifyPasswordAsync(currentPassword, latest.passwordHash);
+      if (!currentOk) throw new AppError(401, "Current password is wrong");
+      const tokenVersion = await rotatePassword(latest.id, hashPassword(nextPassword));
+      return { token: signToken(latest.id, secret, tokenVersion), staff: publicStaff(latest) };
+    },
+    async requestPasswordReset(email: string) {
+      const staff = await findStaffByEmail(email.trim());
+      if (!staff) {
+        await verifyDecoyPassword(email);
+        return { ok: true as const };
+      }
+      const token = await issuePasswordReset(staff.id);
+      const appBase =
+        staff.role === "superadmin"
+          ? process.env.ADMIN_APP_URL || "http://localhost:3003"
+          : process.env.CLINIC_APP_URL || "http://localhost:3002";
+      await sendPasswordResetEmail({
+        to: staff.email,
+        name: staff.name,
+        resetUrl: `${appBase.replace(/\/$/, "")}/reset-password?token=${encodeURIComponent(token)}`,
+      });
+      return { ok: true as const };
+    },
+    async resetPassword(token: string, nextPassword: string) {
+      const staffId = await consumePasswordReset(token);
+      if (!staffId) throw new AppError(400, "This reset link is invalid or has expired");
+      const staff = await findStaffById(staffId);
+      if (!staff) throw new AppError(400, "This reset link is invalid or has expired");
+      const tokenVersion = await rotatePassword(staff.id, hashPassword(nextPassword));
+      return { token: signToken(staff.id, secret, tokenVersion), staff: publicStaff(staff) };
+    },
+    async requestPlanChange(staff: StaffRecord, plan: ClinicPlan) {
+      if (staff.role !== "owner") throw new AppError(403, "Only the owner can request a plan change");
+      const clinic = await findClinicById(clinicOf(staff));
+      if (!clinic) throw new AppError(404, "Clinic not found");
+      if (clinic.plan === plan) throw new AppError(400, "The clinic is already on that plan");
+      if (clinic.planRequest?.plan === plan) {
+        return this.settings(staff);
+      }
+      await updateClinic(clinic.id, {
+        planRequest: { plan, requestedAt: new Date().toISOString(), requestedByName: staff.name },
+      });
+      const admins = (await listDirectory()).filter((row) => row.role === "superadmin" && row.email);
+      const adminUrl = (process.env.ADMIN_APP_URL || "http://localhost:3003").replace(/\/$/, "");
+      await Promise.all(
+        admins.map((admin) =>
+          sendPlanRequestEmail({
+            to: admin.email,
+            clinicName: clinic.name,
+            clinicSlug: clinic.slug,
+            requestedPlan: plan,
+            requestedByName: staff.name,
+            adminUrl: `${adminUrl}/clinics/${clinic.id}`,
+          }),
+        ),
+      );
+      return this.settings(staff);
+    },
+    async updateSettings(
+      staff: StaffRecord,
+      input: {
+        name: string;
+        address: string | null;
+        phone: string | null;
+        turnAlertAhead: number;
+        googleMapsUrl?: string | null;
+        googleReviewUrl?: string | null;
+        operatingHours?: string | null;
+        facilities?: string | null;
+        emergencyPhone?: string | null;
+        whatsappDisplayPhone?: string | null;
+        whatsappPhoneNumberId?: string | null;
+        logoUrl?: string | null;
+        bannerUrl?: string | null;
+        country?: "IN" | "US";
+        currency?: "INR" | "USD";
+        currencySymbol?: string;
+        dateFormat?: "DD/MM/YYYY" | "MM/DD/YYYY";
+        timezone?: string;
+        phoneCountryCode?: string;
+      },
+    ) {
+      if (staff.role !== "owner") throw new AppError(403, "Only the owner can change clinic settings");
+      if (input.turnAlertAhead < 1 || input.turnAlertAhead > 5) {
+        throw new AppError(400, "Turn alert must be between 1 and 5");
+      }
+      const clinicId = clinicOf(staff);
+      const existing = await findClinicById(clinicId);
+      if (!existing) throw new AppError(404, "Clinic not found");
+      const targetCountry = input.country || existing.country || "IN";
+      if (input.timezone !== undefined && !isValidTimeZone(input.timezone)) {
+        throw new AppError(400, "Unknown time zone");
+      }
+
+      const limits = PLAN_LIMITS[existing.plan || "starter"];
+      const updates: Parameters<typeof updateClinic>[1] = {
+        name: input.name.trim(),
+        turnAlertAhead: input.turnAlertAhead,
+        address: input.address?.trim() || null,
+        phone: input.phone?.trim() ? toE164(input.phone, targetCountry) : null,
+      };
+      // Optional fields: omitted means "keep what is stored"; null or empty means "clear".
+      const text = (value: string | null | undefined) => value?.trim() || null;
+      if (input.googleMapsUrl !== undefined) updates.googleMapsUrl = text(input.googleMapsUrl);
+      if (input.googleReviewUrl !== undefined) {
+        updates.googleReviewUrl = limits.allowGoogleReview ? text(input.googleReviewUrl) : null;
+      } else if (!limits.allowGoogleReview) {
+        updates.googleReviewUrl = null;
+      }
+      if (input.operatingHours !== undefined) updates.operatingHours = text(input.operatingHours);
+      if (input.facilities !== undefined) updates.facilities = text(input.facilities);
+      if (input.emergencyPhone !== undefined) updates.emergencyPhone = text(input.emergencyPhone);
+
+      if (input.logoUrl !== undefined) updates.logoUrl = text(input.logoUrl);
+      if (input.bannerUrl !== undefined) updates.bannerUrl = text(input.bannerUrl);
+      if (input.country !== undefined) updates.country = input.country;
+      if (input.currency !== undefined) updates.currency = input.currency;
+      if (input.currencySymbol !== undefined) updates.currencySymbol = input.currencySymbol;
+      if (input.dateFormat !== undefined) updates.dateFormat = input.dateFormat;
+      if (input.timezone !== undefined) updates.timezone = input.timezone;
+      if (input.phoneCountryCode !== undefined) updates.phoneCountryCode = input.phoneCountryCode;
+
+      // Dedicated WhatsApp trunk only on Pro / Enterprise.
+      if (limits.allowDedicatedWhatsApp) {
+        if (input.whatsappDisplayPhone !== undefined) {
+          updates.whatsappDisplayPhone = input.whatsappDisplayPhone?.trim()
+            ? toE164(input.whatsappDisplayPhone, targetCountry)
+            : null;
+        }
+        if (input.whatsappPhoneNumberId !== undefined) {
+          updates.whatsappPhoneNumberId = text(input.whatsappPhoneNumberId);
+        }
+        const finalPhoneId =
+          input.whatsappPhoneNumberId !== undefined ? text(input.whatsappPhoneNumberId) : existing.whatsappPhoneNumberId;
+        const finalDisplay =
+          updates.whatsappDisplayPhone !== undefined ? updates.whatsappDisplayPhone : existing.whatsappDisplayPhone;
+        updates.whatsappChannelType = finalPhoneId && finalDisplay ? "dedicated" : "shared";
+      } else {
+        updates.whatsappChannelType = "shared";
+        updates.whatsappPhoneNumberId = null;
+        updates.whatsappBusinessAccountId = null;
+        updates.whatsappDisplayPhone = null;
+      }
+
+      await updateClinic(clinicId, updates);
+      return this.settings(staff);
+    },
+    async settings(staff: StaffRecord) {
+      if (staff.role === "superadmin") {
+        return { ...publicStaff(staff), clinic: null };
+      }
+      const clinic = await findClinicById(clinicOf(staff));
+      if (!clinic) throw new AppError(404, "Clinic not found");
+      const rawDoctors = await listDoctors(clinic.id);
+      const activeDoctorCount = rawDoctors.filter((d) => d.isActive).length;
+      const limits = PLAN_LIMITS[clinic.plan || "starter"];
+      const maxDoctors = limits.maxDoctors;
+      const isDowngradedExceeded = activeDoctorCount > maxDoctors;
+
+      const effectiveSubscriptionStatus = getEffectiveSubscriptionStatus(clinic);
+      const trialExpired = isTrialExpired(clinic);
+      const trialDaysRemaining = getTrialDaysRemaining(clinic);
+
+      return {
+        ...publicStaff(staff),
+        clinic: {
+          id: clinic.id,
+          slug: clinic.slug,
+          name: clinic.name,
+          address: clinic.address,
+          phone: clinic.phone,
+          turnAlertAhead: clinic.turnAlertAhead,
+          plan: clinic.plan || "starter",
+          status: clinic.status || "active",
+          statusReason: clinic.statusReason ?? null,
+          maxDoctors,
+          activeDoctorCount,
+          isDowngradedExceeded,
+          logoUrl: clinic.logoUrl ?? null,
+          bannerUrl: clinic.bannerUrl ?? null,
+          bookingLink:
+            clinic.whatsappChannelType === "dedicated" && clinic.whatsappDisplayPhone
+              ? `https://wa.me/${clinic.whatsappDisplayPhone.replace(/\D/g, "")}?text=${encodeURIComponent("Hi")}`
+              : `https://wa.me/${(process.env.WHATSAPP_SHARED_PHONE || clinic.phone || "").replace(/\D/g, "")}?text=${encodeURIComponent(`BOOK ${clinic.slug}`)}`,
+          whatsappChannelType: clinic.whatsappChannelType ?? "shared",
+          whatsappPhoneNumberId: clinic.whatsappPhoneNumberId ?? null,
+          whatsappBusinessAccountId: clinic.whatsappBusinessAccountId ?? null,
+          whatsappDisplayPhone: clinic.whatsappDisplayPhone ?? null,
+          googleMapsUrl: clinic.googleMapsUrl ?? null,
+          googleReviewUrl: clinic.googleReviewUrl ?? null,
+          operatingHours: clinic.operatingHours ?? null,
+          facilities: clinic.facilities ?? null,
+          emergencyPhone: clinic.emergencyPhone ?? null,
+          country: clinic.country,
+          currency: clinic.currency,
+          currencySymbol: clinic.currencySymbol,
+          dateFormat: clinic.dateFormat,
+          timezone: clinic.timezone,
+          phoneCountryCode: clinic.phoneCountryCode,
+          subscriptionStatus: effectiveSubscriptionStatus,
+          trialEndsAt: clinic.trialEndsAt,
+          trialDays: clinic.trialDays,
+          isTrialExpired: trialExpired,
+          trialDaysRemaining,
+          allowDedicatedWhatsApp: limits.allowDedicatedWhatsApp,
+          allowTvDisplay: limits.allowTvDisplay,
+          allowGoogleReview: limits.allowGoogleReview,
+          allowDigitalRx: limits.allowDigitalRx,
+          allowDeskUpi: limits.allowDeskUpi,
+          allowDeskCard: limits.allowDeskCard,
+          allowPrioritySupport: limits.allowPrioritySupport,
+          allowStaffInbox: limits.allowStaffInbox,
+          monthlyPrice: monthlyPlanPrice(clinic.plan || "starter", clinic.currency),
+          planPrices: {
+            starter: monthlyPlanPrice("starter", clinic.currency),
+            pro: monthlyPlanPrice("pro", clinic.currency),
+            enterprise: monthlyPlanPrice("enterprise", clinic.currency),
+          },
+          lastPaymentAt: clinic.lastPaymentAt,
+          lastPaymentPlan: clinic.lastPaymentPlan,
+          lastPaymentAmount: clinic.lastPaymentAmount,
+          lastPaymentRef: clinic.lastPaymentRef,
+          planRequest: clinic.planRequest,
+        },
+      };
+    },
+    async registerClinic(input: {
+      clinicName: string;
+      slug: string;
+      ownerName: string;
+      ownerEmail: string;
+      ownerPassword: string;
+      phone: string;
+      specialty?: string | null;
+      address?: string | null;
+      country?: "IN" | "US";
+      currency?: "INR" | "USD";
+      currencySymbol?: string;
+      dateFormat?: "DD/MM/YYYY" | "MM/DD/YYYY";
+      timezone?: string;
+      phoneCountryCode?: string;
+    }) {
+      const slug = input.slug.trim().toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-|-$/g, "");
+      if (slug.length < 2) {
+        throw new AppError(400, "Clinic WhatsApp slug must be at least 2 characters");
+      }
+      if (await findClinicBySlug(slug)) {
+        throw new AppError(409, `The WhatsApp code "${slug}" is already taken. Please choose another.`);
+      }
+
+      const email = input.ownerEmail.trim().toLowerCase();
+      if (await findStaffByEmail(email)) {
+        throw new AppError(409, "An account with this email address already exists. Please log in.");
+      }
+      if (input.ownerPassword.length < 8) {
+        throw new AppError(400, "Password must be at least 8 characters");
+      }
+
+      const detectedCountry = detectCountryFromPhone(input.phone);
+      const country = input.country || detectedCountry;
+      const defaults = getCountryDefaults(country);
+      const normalizedPhone = toE164(input.phone, country);
+      const currency = input.currency || defaults.currency;
+      const currencySymbol = input.currencySymbol || defaults.currencySymbol;
+      const dateFormat = input.dateFormat || defaults.dateFormat;
+      const timezone = input.timezone || defaults.timezone;
+      const phoneCountryCode = input.phoneCountryCode || defaults.phoneCountryCode;
+
+      const clinicId = randomUUID();
+      const ownerId = randomUUID();
+      const doctorId = randomUUID();
+      const trialDays = 30;
+      const trialEndsAt = new Date(Date.now() + trialDays * 24 * 60 * 60 * 1000).toISOString();
+
+      await transaction(async () => {
+        // 1. Provision Medical Clinic Tenant with 30-Day Free Trial on Pro Plan
+        await insertClinic({
+          id: clinicId,
+          slug,
+          name: input.clinicName.trim(),
+          address: input.address?.trim() || null,
+          phone: normalizedPhone,
+          plan: "pro",
+          status: "active",
+          subscriptionStatus: "trialing",
+          trialEndsAt,
+          trialDays,
+          country,
+          currency,
+          currencySymbol,
+          dateFormat,
+          timezone,
+          phoneCountryCode,
+        });
+
+        // 2. Create Owner Staff Record
+        await insertStaff({
+          id: ownerId,
+          clinicId,
+          role: "owner",
+          name: input.ownerName.trim(),
+          email,
+          passwordHash: hashPassword(input.ownerPassword),
+        });
+
+        // 3. Provision Initial Primary Consulting Doctor & Weekly Schedules
+        await insertDoctor({
+          id: doctorId,
+          clinicId,
+          name: input.ownerName.trim(),
+          specialty: input.specialty?.trim() || "General Physician",
+          avgConsultMinutes: 10,
+          whatsappPhone: normalizedPhone,
+          consultationFee: country === "US" ? 50 : 500,
+        });
+
+        // Standard Mon-Sat morning & evening clinic shifts
+        await replaceSchedules(
+          doctorId,
+          [1, 2, 3, 4, 5, 6].map((weekday) => ({
+            weekday,
+            startTime: "09:00",
+            endTime: "13:00",
+            maxTokens: 30,
+          })),
+        );
+      });
+
+      const clinic = await findClinicById(clinicId);
+      if (!clinic) throw new AppError(500, "Clinic creation could not be verified");
+
+      // 4. Send Welcome Registration Email with Trial Information
+      let welcomeEmailSent = false;
+      try {
+        await sendClinicWelcomeEmail({
+          clinic,
+          ownerName: input.ownerName.trim(),
+          ownerEmail: email,
+          phone: normalizedPhone,
+          trialEndsAt,
+        });
+        welcomeEmailSent = true;
+      } catch (err) {
+        console.error("[AUTH SERVICE] Could not dispatch welcome email:", err);
+      }
+
+      // 5. Sign JWT Auth Token for Seamless Instant Login
+      const token = signToken(ownerId, secret, 0);
+
+      return {
+        token,
+        staff: {
+          id: ownerId,
+          name: input.ownerName.trim(),
+          role: "owner" as const,
+          clinicId,
+          doctorId,
+        },
+        clinic: {
+          id: clinic.id,
+          slug: clinic.slug,
+          name: clinic.name,
+          plan: clinic.plan || "pro",
+          bookingLink:
+            clinic.whatsappChannelType === "dedicated" && clinic.whatsappDisplayPhone
+              ? `https://wa.me/${clinic.whatsappDisplayPhone.replace(/\D/g, "")}?text=${encodeURIComponent("Hi")}`
+              : `https://wa.me/${(process.env.WHATSAPP_SHARED_PHONE || clinic.phone || "").replace(/\D/g, "")}?text=${encodeURIComponent(`BOOK ${clinic.slug}`)}`,
+          subscriptionStatus: clinic.subscriptionStatus,
+          trialEndsAt: clinic.trialEndsAt,
+          trialDays: clinic.trialDays,
+          isTrialExpired: false,
+        },
+        welcomeEmailSent,
+      };
+    },
+  };
+}
+
+export function publicStaff(staff: StaffRecord) {
+  return {
+    id: staff.id,
+    name: staff.name,
+    role: staff.role,
+    clinicId: staff.clinicId,
+    doctorId: staff.doctorId,
+  };
+}

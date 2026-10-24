@@ -1,0 +1,141 @@
+import { z } from "zod/v4";
+
+export const adminClinicSchema = z.object({
+  id: z.string(),
+  slug: z.string(),
+  name: z.string(),
+  address: z.string().nullable(),
+  phone: z.string().nullable(),
+  turnAlertAhead: z.number(),
+  plan: z.enum(["starter", "pro", "enterprise"]).default("starter"),
+  status: z.enum(["active", "inactive", "suspended"]).default("active"),
+  statusReason: z.string().nullable().optional(),
+  whatsappChannelType: z.enum(["shared", "dedicated"]).default("shared"),
+  whatsappPhoneNumberId: z.string().nullable().optional(),
+  whatsappBusinessAccountId: z.string().nullable().optional(),
+  whatsappDisplayPhone: z.string().nullable().optional(),
+  ownerName: z.string().nullable(),
+  ownerEmail: z.string().nullable(),
+  staffCount: z.number(),
+  doctorCount: z.number(),
+  googleMapsUrl: z.string().nullable().optional(),
+  googleReviewUrl: z.string().nullable().optional(),
+  operatingHours: z.string().nullable().optional(),
+  facilities: z.string().nullable().optional(),
+  emergencyPhone: z.string().nullable().optional(),
+  country: z.enum(["IN", "US"]).default("IN"),
+  currency: z.enum(["INR", "USD"]).default("INR"),
+  currencySymbol: z.string().default("₹"),
+  dateFormat: z.enum(["DD/MM/YYYY", "MM/DD/YYYY"]).default("DD/MM/YYYY"),
+  timezone: z.string().default("Asia/Kolkata"),
+  phoneCountryCode: z.string().default("+91"),
+  logoUrl: z.string().nullable().optional(),
+  bannerUrl: z.string().nullable().optional(),
+  subscriptionStatus: z.enum(["trialing", "active", "past_due", "cancelled"]).default("trialing"),
+  trialEndsAt: z.string().nullable().optional(),
+  trialDaysRemaining: z.number().default(0),
+  isTrialExpired: z.boolean().default(false),
+  planRequest: z
+    .object({
+      plan: z.enum(["starter", "pro", "enterprise"]),
+      requestedAt: z.string(),
+      requestedByName: z.string(),
+    })
+    .nullable()
+    .optional(),
+});
+
+export const adminClinicsResponseSchema = z.object({
+  clinics: z.array(adminClinicSchema),
+});
+
+export const adminClinicResponseSchema = z.object({
+  clinic: adminClinicSchema,
+  staff: z.array(
+    z.object({
+      id: z.string(),
+      name: z.string(),
+      email: z.string(),
+      role: z.enum(["owner", "receptionist", "doctor"]),
+    }),
+  ),
+  doctors: z.array(
+    z.object({
+      id: z.string(),
+      name: z.string(),
+      specialty: z.string().nullable(),
+      isActive: z.boolean(),
+      whatsappPhone: z.string().nullable().optional(),
+      qualification: z.string().nullable().optional(),
+      experienceYears: z.number().nullable().optional(),
+      registrationNumber: z.string().nullable().optional(),
+      consultationFee: z.number().nullable().optional(),
+      followUpFee: z.number().nullable().optional(),
+      roomNumber: z.string().nullable().optional(),
+      bio: z.string().nullable().optional(),
+      schedules: z.array(
+        z.object({
+          id: z.string(),
+          doctorId: z.string(),
+          weekday: z.number(),
+          startTime: z.string(),
+          endTime: z.string(),
+          maxTokens: z.number(),
+        }),
+      ).optional(),
+      leaves: z.array(
+        z.object({
+          id: z.string(),
+          doctorId: z.string(),
+          leaveDate: z.string(),
+          reason: z.string().nullable(),
+        }),
+      ).optional(),
+    }),
+  ),
+});
+
+export const adminDoctorListItemSchema = z.object({
+  id: z.string(),
+  clinicId: z.string(),
+  clinicName: z.string(),
+  clinicSlug: z.string(),
+  clinicPlan: z.enum(["starter", "pro", "enterprise"]).default("starter"),
+  clinicCountry: z.enum(["IN", "US"]).default("IN"),
+  clinicCurrencySymbol: z.string().default("₹"),
+  name: z.string(),
+  specialty: z.string().nullable(),
+  isActive: z.boolean(),
+  avgConsultMinutes: z.number().default(8),
+  whatsappPhone: z.string().nullable().optional(),
+  qualification: z.string().nullable().optional(),
+  experienceYears: z.number().nullable().optional(),
+  registrationNumber: z.string().nullable().optional(),
+  consultationFee: z.number().nullable().optional(),
+  followUpFee: z.number().nullable().optional(),
+  roomNumber: z.string().nullable().optional(),
+  bio: z.string().nullable().optional(),
+  schedules: z.array(
+    z.object({
+      id: z.string(),
+      doctorId: z.string(),
+      weekday: z.number(),
+      startTime: z.string(),
+      endTime: z.string(),
+      maxTokens: z.number(),
+    }),
+  ).optional(),
+  leaves: z.array(
+    z.object({
+      id: z.string(),
+      doctorId: z.string(),
+      leaveDate: z.string(),
+      reason: z.string().nullable(),
+    }),
+  ).optional(),
+});
+
+export const adminDoctorsResponseSchema = z.object({
+  doctors: z.array(adminDoctorListItemSchema),
+});
+

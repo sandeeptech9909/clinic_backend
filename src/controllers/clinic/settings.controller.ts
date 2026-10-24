@@ -1,0 +1,36 @@
+import type { StaffRecord } from "../../domain.ts";
+import type { createAuthService } from "../../services/clinic/auth.service.ts";
+
+type AuthService = ReturnType<typeof createAuthService>;
+type ActorFn = (header: string | undefined) => Promise<StaffRecord>;
+
+export function createSettingsController(auth: AuthService, actor: ActorFn) {
+  return {
+    updateSettings: async (
+      header: string | undefined,
+      body: {
+        name: string;
+        address: string | null;
+        phone: string | null;
+        turnAlertAhead: number;
+        googleMapsUrl?: string | null;
+        googleReviewUrl?: string | null;
+        operatingHours?: string | null;
+        facilities?: string | null;
+        emergencyPhone?: string | null;
+        whatsappDisplayPhone?: string | null;
+        whatsappPhoneNumberId?: string | null;
+        logoUrl?: string | null;
+        bannerUrl?: string | null;
+        country?: "IN" | "US";
+        currency?: "INR" | "USD";
+        currencySymbol?: string;
+        dateFormat?: "DD/MM/YYYY" | "MM/DD/YYYY";
+        timezone?: string;
+        phoneCountryCode?: string;
+      },
+    ) => auth.updateSettings(await actor(header), body),
+    requestPlanChange: async (header: string | undefined, plan: "starter" | "pro" | "enterprise") =>
+      auth.requestPlanChange(await actor(header), plan),
+  };
+}

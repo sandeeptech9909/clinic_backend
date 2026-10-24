@@ -1,0 +1,581 @@
+import { randomUUID } from "node:crypto";
+import { PLAN_LIMITS, type ClinicStatus, type StaffRecord } from "../../domain.ts";
+import { isDuplicateKey, transaction } from "../../db/database.ts";
+import { AppError } from "../../lib/errors.ts";
+import { applyPlanCompliance } from "../../lib/plan-compliance.ts";
+import { hashPassword } from "../../lib/password.ts";
+import { toE164 } from "../../lib/phone.ts";
+import { isValidIsoDate, isValidTimeZone, timeToMinutes } from "../../lib/dates.ts";
+import {
+  findClinicById,
+  findClinicBySlug,
+  findClinicByWhatsappPhoneNumberId,
+  insertClinic,
+  listClinics,
+  updateClinic,
+} from "../../repositories/clinic.repository.ts";
+import {
+  deleteLeave,
+  findDoctor,
+  insertDoctor,
+  insertDoctorForStaff,
+  insertLeave,
+  listAllDoctors,
+  listDoctors,
+  listLeaves,
+  listSchedules,
+  replaceSchedules,
+  updateDoctor,
+} from "../../repositories/doctor.repository.ts";
+import { findStaffByEmail, insertStaff, listDirectory } from "../../repositories/staff.repository.ts";
+
+const slugPattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
+export function requireSuperadmin(staff: StaffRecord) {
+  if (staff.role !== "superadmin") throw new AppError(403, "Only a superadmin can do that");
+}
+
+export function createAdminClinicService() {
+  return {
+    async clinics(staff: StaffRecord) {
+      requireSuperadmin(staff);
+      return { clinics: await clinicRows() };
+    },
+    async doctors(staff: StaffRecord) {
+      requireSuperadmin(staff);
+      const [allDoctors, clinics] = await Promise.all([listAllDoctors(), listClinics()]);
+      const clinicMap = new Map(clinics.map((c) => [c.id, c]));
+      const enrichedDoctors = await Promise.all(
+        allDoctors.map(async (doc) => {
+          const clinic = clinicMap.get(doc.clinicId);
+          const [schedules, leaves] = await Promise.all([
+            listSchedules(doc.id),
+            listLeaves(doc.id),
+          ]);
+          return {
+            id: doc.id,
+            clinicId: doc.clinicId,
+            clinicName: clinic?.name ?? "Unknown Clinic",
+            clinicSlug: clinic?.slug ?? "unknown",
+            clinicPlan: clinic?.plan ?? "starter",
+            clinicCountry: clinic?.country ?? "IN",
+            clinicCurrencySymbol: clinic?.currencySymbol ?? "₹",
+            name: doc.name,
+            specialty: doc.specialty,
+            isActive: doc.isActive,
+            avgConsultMinutes: doc.avgConsultMinutes ?? 8,
+            whatsappPhone: doc.whatsappPhone ?? null,
+            qualification: doc.qualification ?? null,
+            experienceYears: doc.experienceYears ?? null,
+            registrationNumber: doc.registrationNumber ?? null,
+            consultationFee: doc.consultationFee ?? null,
+            followUpFee: doc.followUpFee ?? null,
+            roomNumber: doc.roomNumber ?? null,
+            bio: doc.bio ?? null,
+            photoUrl: doc.photoUrl ?? null,
+            schedules,
+            leaves,
+          };
+        }),
+      );
+      return { doctors: enrichedDoctors };
+    },
+    async createDoctor(
+      staff: StaffRecord,
+      clinicId: string,
+      input: {
+        name: string;
+        specialty: string | null;
+        avgConsultMinutes: number;
+        whatsappPhone?: string | null;
+        qualification?: string | null;
+        experienceYears?: number | null;
+        registrationNumber?: string | null;
+        consultationFee?: number | null;
+        followUpFee?: number | null;
+        roomNumber?: string | null;
+        bio?: string | null;
+        photoUrl?: string | null;
+      },
+    ) {
+      requireSuperadmin(staff);
+      const clinic = await findClinicById(clinicId);
+      if (!clinic) throw new AppError(404, "Clinic not found");
+      const currentDoctors = await listDoctors(clinicId);
+      const plan = clinic.plan || "starter";
+      const limits = PLAN_LIMITS[plan];
+      if (currentDoctors.length >= limits.maxDoctors) {
+        throw new AppError(
+          400,
+          `The ${limits.label} plan allows max ${limits.maxDoctors} doctor seat(s). Upgrade clinic plan to Pro or Enterprise.`,
+        );
+      }
+      const id = randomUUID();
+      const phone = input.whatsappPhone?.trim() ? toE164(input.whatsappPhone, clinic.country || "IN") : null;
+      await insertDoctor({
+        id,
+        clinicId,
+        name: input.name.trim(),
+        specialty: input.specialty,
+        avgConsultMinutes: input.avgConsultMinutes || 8,
+        whatsappPhone: phone,
+        qualification: input.qualification?.trim() || null,
+        experienceYears: input.experienceYears ?? null,
+        registrationNumber: input.registrationNumber?.trim() || null,
+        consultationFee: input.consultationFee ?? null,
+        followUpFee: input.followUpFee ?? null,
+        roomNumber: input.roomNumber?.trim() || null,
+        bio: input.bio?.trim() || null,
+        photoUrl: input.photoUrl?.trim() || null,
+      });
+      return { id };
+    },
+    async saveDoctorSchedule(
+      staff: StaffRecord,
+      clinicId: string,
+      doctorId: string,
+      rows: Array<{ weekday: number; startTime: string; endTime: string; maxTokens: number }>,
+    ) {
+      requireSuperadmin(staff);
+      const doctor = await findDoctor(clinicId, doctorId);
+      if (!doctor) throw new AppError(404, "Doctor not found in clinic");
+      for (const row of rows) {
+        if (row.weekday < 0 || row.weekday > 6) throw new AppError(400, "Weekday must be 0 (Sunday) through 6");
+        if (row.maxTokens < 1) throw new AppError(400, "Max tokens must be at least 1");
+        if (timeToMinutes(row.endTime) <= timeToMinutes(row.startTime)) {
+          throw new AppError(400, "A shift must end after it starts");
+        }
+      }
+      // Delete-then-insert must be all or nothing, otherwise a failure leaves the doctor with no schedule.
+      await transaction(() => replaceSchedules(doctorId, rows));
+      return { ok: true as const };
+    },
+    async addDoctorLeave(staff: StaffRecord, clinicId: string, doctorId: string, leaveDate: string, reason: string | null) {
+      requireSuperadmin(staff);
+      const doctor = await findDoctor(clinicId, doctorId);
+      if (!doctor) throw new AppError(404, "Doctor not found in clinic");
+      if (!isValidIsoDate(leaveDate)) throw new AppError(400, "Enter a valid date");
+      const id = await insertLeave(doctorId, leaveDate, reason);
+      return { id };
+    },
+    async deleteDoctorLeave(staff: StaffRecord, clinicId: string, doctorId: string, leaveDate: string) {
+      requireSuperadmin(staff);
+      const doctor = await findDoctor(clinicId, doctorId);
+      if (!doctor) throw new AppError(404, "Doctor not found in clinic");
+      await deleteLeave(doctorId, leaveDate);
+      return { ok: true as const };
+    },
+    async clinic(staff: StaffRecord, clinicId: string) {
+      requireSuperadmin(staff);
+      const clinic = (await clinicRows()).find((row) => row.id === clinicId);
+      if (!clinic) throw new AppError(404, "Clinic not found");
+      const directory = await listDirectory();
+      const rawDoctors = await listDoctors(clinicId);
+      const doctors = await Promise.all(
+        rawDoctors.map(async (doctor) => {
+          const [schedules, leaves] = await Promise.all([
+            listSchedules(doctor.id),
+            listLeaves(doctor.id),
+          ]);
+          return {
+            id: doctor.id,
+            name: doctor.name,
+            specialty: doctor.specialty,
+            isActive: doctor.isActive,
+            whatsappPhone: doctor.whatsappPhone ?? null,
+            qualification: doctor.qualification ?? null,
+            experienceYears: doctor.experienceYears ?? null,
+            registrationNumber: doctor.registrationNumber ?? null,
+            consultationFee: doctor.consultationFee ?? null,
+            followUpFee: doctor.followUpFee ?? null,
+            roomNumber: doctor.roomNumber ?? null,
+            bio: doctor.bio ?? null,
+            photoUrl: doctor.photoUrl ?? null,
+            schedules,
+            leaves,
+          };
+        }),
+      );
+      return {
+        clinic,
+        staff: directory
+          .filter((row) => row.clinicId === clinicId && row.role !== "superadmin")
+          .map((row) => ({ id: row.id, name: row.name, email: row.email, role: row.role as "owner" | "receptionist" | "doctor" })),
+        doctors,
+      };
+    },
+    async updateClinic(
+      staff: StaffRecord,
+      clinicId: string,
+      input: {
+        name: string;
+        address: string | null;
+        phone: string | null;
+        turnAlertAhead: number;
+        plan?: "starter" | "pro" | "enterprise";
+        status?: ClinicStatus;
+        statusReason?: string | null;
+        googleMapsUrl?: string | null;
+        googleReviewUrl?: string | null;
+        operatingHours?: string | null;
+        facilities?: string | null;
+        emergencyPhone?: string | null;
+        whatsappChannelType?: "shared" | "dedicated";
+        whatsappPhoneNumberId?: string | null;
+        whatsappBusinessAccountId?: string | null;
+        whatsappDisplayPhone?: string | null;
+        logoUrl?: string | null;
+        bannerUrl?: string | null;
+        country?: "IN" | "US";
+        currency?: "INR" | "USD";
+        currencySymbol?: string;
+        dateFormat?: "DD/MM/YYYY" | "MM/DD/YYYY";
+        timezone?: string;
+        phoneCountryCode?: string;
+      },
+    ) {
+      requireSuperadmin(staff);
+      const existingClinic = await findClinicById(clinicId);
+      if (!existingClinic) throw new AppError(404, "Clinic not found");
+      if (input.turnAlertAhead < 1 || input.turnAlertAhead > 5) throw new AppError(400, "Turn alert must be between 1 and 5");
+      if (input.whatsappPhoneNumberId?.trim()) {
+        const existing = await findClinicByWhatsappPhoneNumberId(input.whatsappPhoneNumberId.trim());
+        if (existing && existing.id !== clinicId) {
+          throw new AppError(409, "That WhatsApp Phone Number ID is already assigned to another clinic");
+        }
+      }
+      if (input.timezone !== undefined && !isValidTimeZone(input.timezone)) throw new AppError(400, "Unknown time zone");
+      const targetCountry = input.country || existingClinic.country || "IN";
+      const phone = input.phone?.trim() ? toE164(input.phone, targetCountry) : null;
+      const emergencyPhone = input.emergencyPhone?.trim() ? toE164(input.emergencyPhone, targetCountry) : null;
+      const whatsappDisplayPhone = input.whatsappDisplayPhone?.trim() ? toE164(input.whatsappDisplayPhone, targetCountry) : null;
+
+      // Plan downgrade: force shared WA channel when dedicated is not allowed.
+      const targetPlan = input.plan || existingClinic.plan || "starter";
+      const planLimits = PLAN_LIMITS[targetPlan];
+      let finalWaChannel = input.whatsappChannelType;
+      if (!planLimits.allowDedicatedWhatsApp) {
+        finalWaChannel = "shared";
+      }
+
+      await updateClinic(clinicId, {
+        name: input.name.trim(),
+        address: input.address?.trim() || null,
+        phone,
+        turnAlertAhead: input.turnAlertAhead,
+        plan: input.plan,
+        status: input.status,
+        statusReason: input.statusReason !== undefined ? (input.statusReason?.trim() || null) : undefined,
+        // Omitted means "keep"; null or empty means "clear".
+        googleMapsUrl: input.googleMapsUrl !== undefined ? input.googleMapsUrl?.trim() || null : undefined,
+        googleReviewUrl: !planLimits.allowGoogleReview
+          ? null
+          : input.googleReviewUrl !== undefined
+            ? input.googleReviewUrl?.trim() || null
+            : undefined,
+        operatingHours: input.operatingHours !== undefined ? input.operatingHours?.trim() || null : undefined,
+        facilities: input.facilities !== undefined ? input.facilities?.trim() || null : undefined,
+        emergencyPhone: input.emergencyPhone !== undefined ? emergencyPhone : undefined,
+        whatsappChannelType: finalWaChannel,
+        whatsappPhoneNumberId: !planLimits.allowDedicatedWhatsApp
+          ? null
+          : input.whatsappPhoneNumberId !== undefined
+            ? input.whatsappPhoneNumberId?.trim() || null
+            : undefined,
+        whatsappBusinessAccountId: !planLimits.allowDedicatedWhatsApp
+          ? null
+          : input.whatsappBusinessAccountId !== undefined
+            ? input.whatsappBusinessAccountId?.trim() || null
+            : undefined,
+        whatsappDisplayPhone: !planLimits.allowDedicatedWhatsApp
+          ? null
+          : input.whatsappDisplayPhone !== undefined
+            ? whatsappDisplayPhone
+            : undefined,
+        logoUrl: input.logoUrl !== undefined ? (input.logoUrl?.trim() || null) : undefined,
+        bannerUrl: input.bannerUrl !== undefined ? (input.bannerUrl?.trim() || null) : undefined,
+        country: input.country,
+        currency: input.currency,
+        currencySymbol: input.currencySymbol,
+        dateFormat: input.dateFormat,
+        timezone: input.timezone,
+        phoneCountryCode: input.phoneCountryCode,
+      });
+
+      // Strip Pro/Enterprise-only setup so the clinic engine matches the new plan.
+      await applyPlanCompliance(clinicId);
+
+      return this.clinic(staff, clinicId);
+    },
+    async updateDoctor(
+      staff: StaffRecord,
+      clinicId: string,
+      doctorId: string,
+      input: {
+        name: string;
+        specialty: string | null;
+        avgConsultMinutes: number;
+        isActive: boolean;
+        whatsappPhone?: string | null;
+        qualification?: string | null;
+        experienceYears?: number | null;
+        registrationNumber?: string | null;
+        consultationFee?: number | null;
+        followUpFee?: number | null;
+        roomNumber?: string | null;
+        bio?: string | null;
+        photoUrl?: string | null;
+      },
+    ) {
+      requireSuperadmin(staff);
+      const doc = await findDoctor(clinicId, doctorId);
+      if (!doc) throw new AppError(404, "Doctor not found");
+      if (input.isActive && !doc.isActive) {
+        const clinic = await findClinicById(clinicId);
+        const limits = PLAN_LIMITS[clinic?.plan || "starter"];
+        const currentDoctors = await listDoctors(clinicId);
+        const activeCount = currentDoctors.filter((d) => d.isActive).length;
+        if (activeCount >= limits.maxDoctors) {
+          throw new AppError(
+            400,
+            `Cannot activate doctor: The ${limits.label} plan allows a maximum of ${limits.maxDoctors} active doctor(s). Currently ${activeCount} are active.`,
+          );
+        }
+      }
+      await updateDoctor({
+        clinicId,
+        doctorId,
+        name: input.name.trim(),
+        specialty: input.specialty?.trim() || null,
+        avgConsultMinutes: input.avgConsultMinutes,
+        isActive: input.isActive,
+        whatsappPhone: input.whatsappPhone?.trim() || null,
+        qualification: input.qualification?.trim() || null,
+        experienceYears: input.experienceYears ?? null,
+        registrationNumber: input.registrationNumber?.trim() || null,
+        consultationFee: input.consultationFee ?? null,
+        followUpFee: input.followUpFee ?? null,
+        roomNumber: input.roomNumber?.trim() || null,
+        bio: input.bio?.trim() || null,
+        photoUrl: input.photoUrl !== undefined ? (input.photoUrl?.trim() || null) : undefined,
+      });
+      return { ok: true as const };
+    },
+    async createStaff(
+      staff: StaffRecord,
+      clinicId: string,
+      input: {
+        name: string;
+        email: string;
+        password: string;
+        role: "owner" | "receptionist" | "doctor";
+        specialty: string | null;
+        whatsappPhone?: string | null;
+        qualification?: string | null;
+        experienceYears?: number | null;
+        registrationNumber?: string | null;
+        consultationFee?: number | null;
+        followUpFee?: number | null;
+        roomNumber?: string | null;
+        bio?: string | null;
+      },
+    ) {
+      requireSuperadmin(staff);
+      if (!(await findClinicById(clinicId))) throw new AppError(404, "Clinic not found");
+      if (input.password.length < 8) throw new AppError(400, "Password needs at least 8 characters");
+      const email = input.email.trim().toLowerCase();
+      if (await findStaffByEmail(email)) throw new AppError(409, "That email is already used");
+      const staffId = randomUUID();
+      try {
+        await transaction(async () => {
+          let doctorId: string | null = null;
+          if (input.role === "doctor") {
+            const clinic = await findClinicById(clinicId);
+            const limits = PLAN_LIMITS[clinic?.plan || "starter"];
+            const currentDoctors = await listDoctors(clinicId);
+            if (currentDoctors.length >= limits.maxDoctors) {
+              throw new AppError(
+                400,
+                `The ${limits.label} plan allows max ${limits.maxDoctors} doctor seat(s). Upgrade clinic plan to add more doctors.`,
+              );
+            }
+            doctorId = randomUUID();
+            await insertDoctorForStaff({
+              id: doctorId,
+              clinicId,
+              name: input.name.trim(),
+              specialty: input.specialty?.trim() || null,
+              avgConsultMinutes: 15,
+              isActive: true,
+              staffId,
+              whatsappPhone: input.whatsappPhone?.trim() || null,
+              qualification: input.qualification?.trim() || null,
+              experienceYears: input.experienceYears ?? null,
+              registrationNumber: input.registrationNumber?.trim() || null,
+              consultationFee: input.consultationFee ?? null,
+              followUpFee: input.followUpFee ?? null,
+              roomNumber: input.roomNumber?.trim() || null,
+              bio: input.bio?.trim() || null,
+            });
+            await replaceSchedules(
+              doctorId,
+              [1, 2, 3, 4, 5, 6].map((weekday) => ({
+                weekday,
+                startTime: "09:00",
+                endTime: "13:00",
+                maxTokens: 25,
+              })),
+            );
+          }
+          await insertStaff({
+            id: staffId,
+            clinicId,
+            role: input.role,
+            name: input.name.trim(),
+            email,
+            passwordHash: hashPassword(input.password),
+          });
+        });
+      } catch (error) {
+        if (isDuplicateKey(error)) throw new AppError(409, "That email is already used");
+        throw error;
+      }
+      return { id: staffId, email };
+    },
+    async createClinic(
+      staff: StaffRecord,
+      input: {
+        clinicName: string;
+        slug: string;
+        address: string | null;
+        phone: string | null;
+        plan?: "starter" | "pro" | "enterprise";
+        ownerName: string;
+        ownerEmail: string;
+        ownerPassword: string;
+        googleMapsUrl?: string | null;
+        googleReviewUrl?: string | null;
+        operatingHours?: string | null;
+        facilities?: string | null;
+        emergencyPhone?: string | null;
+        whatsappChannelType?: "shared" | "dedicated";
+        whatsappPhoneNumberId?: string | null;
+        whatsappBusinessAccountId?: string | null;
+        whatsappDisplayPhone?: string | null;
+        logoUrl?: string | null;
+        bannerUrl?: string | null;
+        country?: "IN" | "US";
+        currency?: "INR" | "USD";
+        currencySymbol?: string;
+        dateFormat?: "DD/MM/YYYY" | "MM/DD/YYYY";
+        timezone?: string;
+        phoneCountryCode?: string;
+      },
+    ) {
+      requireSuperadmin(staff);
+      const slug = input.slug.trim().toLowerCase();
+      if (!slugPattern.test(slug)) throw new AppError(400, "Clinic code uses lowercase letters, numbers, and hyphens");
+      if (input.ownerPassword.length < 8) throw new AppError(400, "Password needs at least 8 characters");
+      if (await findClinicBySlug(slug)) throw new AppError(409, "That clinic code is already used");
+      const email = input.ownerEmail.trim().toLowerCase();
+      if (await findStaffByEmail(email)) throw new AppError(409, "That email is already used");
+      if (input.whatsappPhoneNumberId?.trim()) {
+        const existing = await findClinicByWhatsappPhoneNumberId(input.whatsappPhoneNumberId.trim());
+        if (existing) {
+          throw new AppError(409, "That WhatsApp Phone Number ID is already assigned to another clinic");
+        }
+      }
+      const clinicId = randomUUID();
+      const ownerId = randomUUID();
+      const targetCountry = input.country || "IN";
+      const phone = input.phone?.trim() ? toE164(input.phone, targetCountry) : null;
+      const emergencyPhone = input.emergencyPhone?.trim() ? toE164(input.emergencyPhone, targetCountry) : null;
+      const whatsappDisplayPhone = input.whatsappDisplayPhone?.trim() ? toE164(input.whatsappDisplayPhone, targetCountry) : null;
+      try {
+        await transaction(async () => {
+          await insertClinic({
+            id: clinicId,
+            slug,
+            name: input.clinicName.trim(),
+            address: input.address?.trim() || null,
+            phone,
+            plan: input.plan || "starter",
+            googleMapsUrl: input.googleMapsUrl?.trim() || null,
+            googleReviewUrl: input.googleReviewUrl?.trim() || null,
+            operatingHours: input.operatingHours?.trim() || null,
+            facilities: input.facilities?.trim() || null,
+            emergencyPhone,
+            whatsappChannelType: input.whatsappChannelType || "shared",
+            whatsappPhoneNumberId: input.whatsappPhoneNumberId?.trim() || null,
+            whatsappBusinessAccountId: input.whatsappBusinessAccountId?.trim() || null,
+            whatsappDisplayPhone,
+            logoUrl: input.logoUrl?.trim() || null,
+            bannerUrl: input.bannerUrl?.trim() || null,
+            country: input.country,
+            currency: input.currency,
+            currencySymbol: input.currencySymbol,
+            dateFormat: input.dateFormat,
+            timezone: input.timezone,
+            phoneCountryCode: input.phoneCountryCode,
+          });
+          await insertStaff({
+            id: ownerId,
+            clinicId,
+            role: "owner",
+            name: input.ownerName,
+            email,
+            passwordHash: hashPassword(input.ownerPassword),
+          });
+        });
+      } catch (error) {
+        if (isDuplicateKey(error)) throw new AppError(409, "That clinic or email is already used");
+        throw error;
+      }
+      return { id: ownerId, email };
+    },
+  };
+}
+
+export async function clinicRows() {
+  const [clinics, directory] = await Promise.all([listClinics(), listDirectory()]);
+  return Promise.all(
+    clinics.map(async (clinic) => {
+      const people = directory.filter((row) => row.clinicId === clinic.id);
+      const owner = people.find((row) => row.role === "owner");
+      const doctors = await listDoctors(clinic.id);
+      return {
+        id: clinic.id,
+        slug: clinic.slug,
+        name: clinic.name,
+        address: clinic.address,
+        phone: clinic.phone,
+        turnAlertAhead: clinic.turnAlertAhead,
+        plan: clinic.plan || "starter",
+        status: clinic.status || "active",
+        statusReason: clinic.statusReason ?? null,
+        googleMapsUrl: clinic.googleMapsUrl ?? null,
+        googleReviewUrl: clinic.googleReviewUrl ?? null,
+        operatingHours: clinic.operatingHours ?? null,
+        facilities: clinic.facilities ?? null,
+        emergencyPhone: clinic.emergencyPhone ?? null,
+        whatsappChannelType: clinic.whatsappChannelType ?? "shared",
+        whatsappPhoneNumberId: clinic.whatsappPhoneNumberId ?? null,
+        whatsappBusinessAccountId: clinic.whatsappBusinessAccountId ?? null,
+        whatsappDisplayPhone: clinic.whatsappDisplayPhone ?? null,
+        logoUrl: clinic.logoUrl ?? null,
+        bannerUrl: clinic.bannerUrl ?? null,
+        ownerName: owner?.name ?? null,
+        ownerEmail: owner?.email ?? null,
+        staffCount: people.length,
+        doctorCount: doctors.length,
+        country: clinic.country || "IN",
+        currency: clinic.currency || "INR",
+        currencySymbol: clinic.currencySymbol || "₹",
+        dateFormat: clinic.dateFormat || "DD/MM/YYYY",
+        timezone: clinic.timezone || "Asia/Kolkata",
+        phoneCountryCode: clinic.phoneCountryCode || "+91",
+        planRequest: clinic.planRequest ?? null,
+      };
+    }),
+  );
+}

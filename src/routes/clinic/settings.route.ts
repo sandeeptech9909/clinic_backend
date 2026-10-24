@@ -1,0 +1,51 @@
+import { z } from "zod/v4";
+import type { AppInstance } from "../types.ts";
+import { optionalHttpUrl, timeZoneField } from "../../lib/validation.ts";
+import { settingsResponseSchema } from "../../schemas/clinic/auth.schema.ts";
+import type { createSettingsController } from "../../controllers/clinic/settings.controller.ts";
+
+type SettingsController = ReturnType<typeof createSettingsController>;
+
+export function registerSettingsRoutes(app: AppInstance, controller: SettingsController) {
+  app.patch(
+    "/settings",
+    {
+      schema: {
+        body: z.object({
+          name: z.string().trim().min(2).max(120),
+          address: z.string().max(300).nullable(),
+          phone: z.string().max(32).nullable(),
+          turnAlertAhead: z.number().int().min(1).max(5),
+          googleMapsUrl: optionalHttpUrl.nullable().optional(),
+          googleReviewUrl: optionalHttpUrl.nullable().optional(),
+          operatingHours: z.string().max(200).nullable().optional(),
+          facilities: z.string().max(500).nullable().optional(),
+          emergencyPhone: z.string().max(32).nullable().optional(),
+          whatsappDisplayPhone: z.string().max(32).nullable().optional(),
+          whatsappPhoneNumberId: z.string().max(64).nullable().optional(),
+          logoUrl: optionalHttpUrl.nullable().optional(),
+          bannerUrl: optionalHttpUrl.nullable().optional(),
+          country: z.enum(["IN", "US"]).optional(),
+          currency: z.enum(["INR", "USD"]).optional(),
+          currencySymbol: z.string().max(4).optional(),
+          dateFormat: z.enum(["DD/MM/YYYY", "MM/DD/YYYY"]).optional(),
+          timezone: timeZoneField.optional(),
+          phoneCountryCode: z.string().regex(/^\+\d{1,4}$/).optional(),
+        }),
+        response: { 200: settingsResponseSchema },
+      },
+    },
+    async (request) => controller.updateSettings(request.headers.authorization, request.body),
+  );
+
+  app.post(
+    "/settings/plan-request",
+    {
+      schema: {
+        body: z.object({ plan: z.enum(["starter", "pro", "enterprise"]) }),
+        response: { 200: settingsResponseSchema },
+      },
+    },
+    async (request) => controller.requestPlanChange(request.headers.authorization, request.body.plan),
+  );
+}

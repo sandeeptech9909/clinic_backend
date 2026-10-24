@@ -1,0 +1,385 @@
+import { transaction } from "../../db/database.ts";
+import {
+  CONSENT_VERSION,
+  isDeskModeAllowed,
+  type ApptPriority,
+  type PatientVitals,
+  type PaymentMode,
+  type PaymentStatus,
+} from "../../domain.ts";
+import { AppError } from "../../lib/errors.ts";
+import { assertActiveSubscription } from "../../lib/subscription.ts";
+import { addDays, getClinicToday, isValidIsoDate, weekdayOf } from "../../lib/dates.ts";
+import { toE164 } from "../../lib/phone.ts";
+import {
+  countActive,
+  findActiveForPatient,
+  findAppointment,
+  insertAppointment,
+  listDayAppointments,
+  nextToken,
+  updateStatus,
+  type AppointmentRecord,
+} from "../../repositories/appointment.repository.ts";
+import { findClinicById } from "../../repositories/clinic.repository.ts";
+import {
+  findDoctor,
+  findLeave,
+  getDelay,
+  listSchedules,
+  type DoctorRecord,
+} from "../../repositories/doctor.repository.ts";
+import { hasTemplate } from "../../repositories/message.repository.ts";
+import { findPatientByPhoneAndName, insertPatient, updatePatientDetails } from "../../repositories/patient.repository.ts";
+import type { NotificationService } from "../whatsapp/notification.service.ts";
+
+const ACTIVE = new Set(["booked", "arrived", "in_consultation"]);
+
+export type BookingInput = {
+  clinicId: string;
+  doctorId: string;
+  visitDate: string;
+  name?: string;
+  firstName?: string | null;
+  lastName?: string | null;
+  gender?: "male" | "female" | "other" | null;
+  phone: string;
+  age?: number | null;
+  guardianName?: string | null;
+  source: "whatsapp" | "walkin" | "web";
+  consent: boolean;
+  timeSlot?: string | null;
+  priority?: ApptPriority;
+  consultationFee?: number | null;
+  paymentStatus?: PaymentStatus;
+  paymentMode?: PaymentMode | null;
+  vitals?: PatientVitals | null;
+};
+
+async function bookInside(notifications: NotificationService, input: BookingInput) {
+  if (!input.consent) throw new AppError(400, "Consent is required before a visit can be saved");
+
+  const clinic = await findClinicById(input.clinicId);
+  if (!clinic) throw new AppError(404, "Clinic not found");
+  if (clinic.status && clinic.status !== "active") {
+    const reason = clinic.statusReason ? ` (${clinic.statusReason})` : "";
+    throw new AppError(403, `This clinic is currently ${clinic.status}${reason}. New appointments cannot be booked.`);
+  }
+  assertActiveSubscription(clinic);
+  if (
+    input.paymentStatus === "paid" &&
+    input.paymentMode &&
+    !isDeskModeAllowed(clinic.plan || "starter", clinic.country || "IN", input.paymentMode)
+  ) {
+    throw new AppError(403, "That payment mode is not included in this clinic's plan.");
+  }
+
+  if (!isValidIsoDate(input.visitDate)) throw new AppError(400, "Choose a valid visit date");
+  if (input.visitDate < getClinicToday(clinic.timezone)) throw new AppError(400, "Visits cannot be booked in the past");
+
+  const phone = toE164(input.phone, clinic.country);
+  const computedFirstName = input.firstName?.trim() || (input.name ? input.name.trim().split(" ")[0] : "") || "";
+  const computedLastName = input.lastName?.trim() || (input.name ? input.name.trim().split(" ").slice(1).join(" ") : "") || "";
+  const name = (input.name?.trim() || `${computedFirstName} ${computedLastName}`).trim();
+  if (name.length < 2) throw new AppError(400, "Enter the patient name");
+  const age = input.age !== undefined ? input.age : null;
+  const existingPatient = await findPatientByPhoneAndName(input.clinicId, phone, name);
+  // A returning minor keeps the guardian already on file (rescheduling does not re-ask for it).
+  const guardianName = input.guardianName?.trim() || existingPatient?.guardianName || null;
+  if (age !== null && (age < 0 || age > 120)) throw new AppError(400, "Enter a valid age");
+  if (age !== null && age < 18 && !guardianName) {
+    throw new AppError(400, "A parent or guardian name is required");
+  }
+
+  const doctor = await requireDoctor(input.clinicId, input.doctorId);
+  if (!doctor.isActive) throw new AppError(400, "That doctor is not available");
+  const allSchedules = await listSchedules(doctor.id);
+  const daySchedules = allSchedules.filter((row) => row.weekday === weekdayOf(input.visitDate));
+  if (daySchedules.length === 0) throw new AppError(400, "The doctor does not work that day");
+  if (await findLeave(doctor.id, input.visitDate)) throw new AppError(400, "The doctor is on leave that day");
+  const totalMaxTokens = daySchedules.reduce((sum, s) => sum + s.maxTokens, 0);
+  if ((await countActive(doctor.id, input.visitDate)) >= totalMaxTokens) {
+    throw new AppError(409, "That day is full");
+  }
+
+  if (input.timeSlot) {
+    const dayAppts = await listDayAppointments(doctor.id, input.visitDate);
+    const existingConflict = dayAppts.find(
+      (row) =>
+        row.timeSlot &&
+        row.status !== "cancelled" &&
+        row.status !== "no_show" &&
+        isSlotConflict(input.timeSlot!, row.timeSlot),
+    );
+    if (existingConflict) {
+      throw new AppError(
+        409,
+        `Time ${input.timeSlot} overlaps with an existing booking (${existingConflict.timeSlot} · ${existingConflict.patientName}). Same date and time cannot be assigned.`,
+      );
+    }
+  }
+
+  const now = new Date().toISOString();
+  const patientId = existingPatient?.id ?? crypto.randomUUID();
+  if (!existingPatient) {
+    await insertPatient({
+      id: patientId,
+      clinicId: input.clinicId,
+      name,
+      firstName: computedFirstName || null,
+      lastName: computedLastName || null,
+      gender: input.gender ?? null,
+      phoneE164: phone,
+      age,
+      guardianName,
+      consentAt: now,
+      consentVersion: CONSENT_VERSION,
+    });
+  } else {
+    await updatePatientDetails(input.clinicId, patientId, {
+      firstName: computedFirstName || existingPatient.firstName,
+      lastName: computedLastName || existingPatient.lastName,
+      gender: input.gender ?? existingPatient.gender,
+      age: age ?? existingPatient.age,
+    });
+  }
+  if (await findActiveForPatient(doctor.id, input.visitDate, patientId)) {
+    throw new AppError(409, "This patient already has a visit that day");
+  }
+
+  const tokenNo = await nextToken(doctor.id, input.visitDate);
+  const appointmentId = crypto.randomUUID();
+  await insertAppointment({
+    id: appointmentId,
+    clinicId: input.clinicId,
+    doctorId: doctor.id,
+    patientId,
+    visitDate: input.visitDate,
+    tokenNo,
+    source: input.source,
+    createdAt: now,
+    timeSlot: input.timeSlot ?? null,
+    priority: input.priority ?? "normal",
+    consultationFee: input.consultationFee ?? null,
+    paymentStatus: input.paymentStatus ?? "pending",
+    paymentMode: input.paymentMode ?? null,
+    vitals: input.vitals ?? null,
+  });
+  await queueTurnAlerts(notifications, input.clinicId, doctor.id, input.visitDate);
+  await queueConfirmation(notifications, input.clinicId, appointmentId);
+  const { pushClinicInbox } = await import("../inbox.notify.ts");
+  await pushClinicInbox({
+    clinicId: input.clinicId,
+    type: "booking",
+    title: "New token",
+    body: `Token ${tokenNo} · ${name} · ${input.source === "walkin" ? "Walk-in" : "WhatsApp"}`,
+    href: "/app/queue",
+  });
+  return appointmentId;
+}
+
+export function createBookingService(notifications: NotificationService) {
+  return {
+    async getAvailableDays(clinicId: string, doctorId: string, from?: string) {
+      const doctor = await requireDoctor(clinicId, doctorId);
+      const clinic = await findClinicById(clinicId);
+      from = from ?? getClinicToday(clinic?.timezone || "Asia/Kolkata");
+      const allSchedules = await listSchedules(doctor.id);
+      const schedulesByWeekday = new Map<number, number>();
+      for (const s of allSchedules) {
+        schedulesByWeekday.set(s.weekday, (schedulesByWeekday.get(s.weekday) ?? 0) + s.maxTokens);
+      }
+      const days: Array<{ date: string; remaining: number }> = [];
+      for (let offset = 0; offset < 14; offset += 1) {
+        const date = addDays(from, offset);
+        const maxTokens = schedulesByWeekday.get(weekdayOf(date));
+        if (maxTokens === undefined || (await findLeave(doctor.id, date))) continue;
+        const remaining = maxTokens - (await countActive(doctor.id, date));
+        if (remaining <= 0) continue;
+        days.push({ date, remaining });
+      }
+      return days;
+    },
+
+    book(input: BookingInput) {
+      return transaction(() => bookInside(notifications, input));
+    },
+
+    async bookAndNotify(input: BookingInput) {
+      const appointmentId = await this.book(input);
+      await notifications.deliverQueued(input.clinicId);
+      const appointment = await findAppointment(input.clinicId, appointmentId);
+      if (!appointment) throw new AppError(500, "Visit was saved but could not be loaded");
+      return appointment;
+    },
+
+    /** `onlyDoctorId` limits a doctor account to its own queue. */
+    cancel(clinicId: string, appointmentId: string, onlyDoctorId?: string) {
+      return transaction(async () => {
+        const appointment = await requireActive(clinicId, appointmentId, onlyDoctorId);
+        const changed = await updateStatus(
+          appointment.id,
+          "cancelled",
+          { completedAt: new Date().toISOString() },
+          appointment.status,
+        );
+        if (!changed) throw new AppError(409, "This visit was just updated by someone else. Refresh and try again.");
+        return queueTurnAlerts(notifications, clinicId, appointment.doctorId, appointment.visitDate);
+      });
+    },
+
+    reschedule(clinicId: string, appointmentId: string, visitDate: string, onlyDoctorId?: string) {
+      return transaction(async () => {
+        const appointment = await requireActive(clinicId, appointmentId, onlyDoctorId);
+        const changed = await updateStatus(
+          appointment.id,
+          "cancelled",
+          { completedAt: new Date().toISOString() },
+          appointment.status,
+        );
+        if (!changed) throw new AppError(409, "This visit was just updated by someone else. Refresh and try again.");
+        return bookInside(notifications, {
+          clinicId,
+          doctorId: appointment.doctorId,
+          visitDate,
+          name: appointment.patientName,
+          firstName: appointment.patientFirstName,
+          lastName: appointment.patientLastName,
+          gender: appointment.patientGender,
+          phone: appointment.patientPhone,
+          age: appointment.patientAge,
+          timeSlot: null,
+          priority: appointment.priority,
+          guardianName: null,
+          source: appointment.source,
+          consent: true,
+        });
+      });
+    },
+    async flush(clinicId: string) {
+      await notifications.deliverQueued(clinicId);
+    },
+  };
+}
+
+async function queueConfirmation(notifications: NotificationService, clinicId: string, appointmentId: string) {
+  const appointment = await findAppointment(clinicId, appointmentId);
+  const clinic = await findClinicById(clinicId);
+  if (!appointment || !clinic) return null;
+  const queued = await notifications.queueTemplate({
+    clinicId,
+    appointmentId,
+    template: "booking_confirmation",
+    to: appointment.patientPhone,
+    params: [appointment.patientName, appointment.doctorName, appointment.visitDate, String(appointment.tokenNo)],
+  });
+  return queued.created ? queued.id : null;
+}
+
+export async function queueTurnAlerts(
+  notifications: NotificationService,
+  clinicId: string,
+  doctorId: string,
+  visitDate: string,
+) {
+  const clinic = await findClinicById(clinicId);
+  const doctor = await findDoctor(clinicId, doctorId);
+  if (!clinic || !doctor) return [];
+  const active = orderedActive(await listDayAppointments(doctorId, visitDate));
+  const ids: string[] = [];
+  for (const [index, appointment] of active.entries()) {
+    const position = index;
+    if (position === 0 || position > clinic.turnAlertAhead) continue;
+    if (await hasTemplate(appointment.id, "turn_alert")) continue;
+    const queued = await notifications.queueTemplate({
+      clinicId,
+      appointmentId: appointment.id,
+      template: "turn_alert",
+      to: appointment.patientPhone,
+      params: [
+        appointment.patientName,
+        String(position),
+        doctor.name,
+        notifications.queueLink(clinic.slug, doctor.id, appointment.tokenNo),
+      ],
+    });
+    if (queued.created) ids.push(queued.id);
+  }
+  return ids;
+}
+
+export function orderedActive(rows: AppointmentRecord[]) {
+  const priorityRank = (p?: string) => {
+    if (p === "emergency") return 0;
+    if (p === "high") return 1;
+    return 2;
+  };
+  return rows
+    .filter((row) => ACTIVE.has(row.status))
+    .sort((a, b) => {
+      if (a.status === "in_consultation" && b.status !== "in_consultation") return -1;
+      if (b.status === "in_consultation" && a.status !== "in_consultation") return 1;
+      const rankDiff = priorityRank(a.priority) - priorityRank(b.priority);
+      if (rankDiff !== 0) return rankDiff;
+      return a.tokenNo - b.tokenNo;
+    });
+}
+
+async function requireDoctor(clinicId: string, doctorId: string): Promise<DoctorRecord> {
+  const doctor = await findDoctor(clinicId, doctorId);
+  if (!doctor) throw new AppError(404, "Doctor not found");
+  return doctor;
+}
+
+async function requireActive(clinicId: string, appointmentId: string, onlyDoctorId?: string) {
+  const appointment = await findAppointment(clinicId, appointmentId);
+  if (!appointment) throw new AppError(404, "Visit not found");
+  if (onlyDoctorId && appointment.doctorId !== onlyDoctorId) {
+    throw new AppError(403, "You can only change visits in your own queue");
+  }
+  if (!ACTIVE.has(appointment.status)) throw new AppError(400, "That visit can no longer be changed");
+  return appointment;
+}
+
+export async function describeDay(clinicId: string, doctorId: string, visitDate: string) {
+  const doctor = await requireDoctor(clinicId, doctorId);
+  const delay = await getDelay(doctor.id, visitDate);
+  const rows = await listDayAppointments(doctor.id, visitDate);
+  const active = orderedActive(rows);
+  const serving = active.find((row) => row.status === "in_consultation") ?? null;
+  return { doctor, delay, rows, serving };
+}
+
+function parseTimeMinutes(str: string): number | null {
+  if (!str) return null;
+  const match = str.trim().match(/^(\d{1,2}):(\d{2})\s*(AM|PM)?$/i);
+  if (!match) return null;
+  let hours = parseInt(match[1], 10);
+  const minutes = parseInt(match[2], 10);
+  const period = match[3]?.toUpperCase();
+  if (period === "PM" && hours < 12) hours += 12;
+  if (period === "AM" && hours === 12) hours = 0;
+  return hours * 60 + minutes;
+}
+
+function parseSlotRange(slotStr: string): [number, number] | null {
+  if (!slotStr) return null;
+  const parts = slotStr.split("-").map((s) => s.trim());
+  if (parts.length >= 2) {
+    const start = parseTimeMinutes(parts[0]);
+    const end = parseTimeMinutes(parts[1]);
+    if (start !== null && end !== null) return [start, end];
+  }
+  const single = parseTimeMinutes(parts[0]);
+  if (single !== null) return [single, single + 15];
+  return null;
+}
+
+function isSlotConflict(slotA: string, slotB: string): boolean {
+  if (slotA.trim().toLowerCase() === slotB.trim().toLowerCase()) return true;
+  const rangeA = parseSlotRange(slotA);
+  const rangeB = parseSlotRange(slotB);
+  if (!rangeA || !rangeB) return false;
+  return Math.max(rangeA[0], rangeB[0]) < Math.min(rangeA[1], rangeB[1]);
+}
+

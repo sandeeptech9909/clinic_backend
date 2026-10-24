@@ -1,0 +1,361 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { mkdirSync } from "node:fs";
+import { dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+import { MongoClient, type ClientSession, type Db, type Document } from "mongodb";
+import { MongoMemoryReplSet } from "mongodb-memory-server";
+import { hashPassword } from "../lib/password.ts";
+import { kolkataToday } from "../lib/dates.ts";
+
+const sessionStore = new AsyncLocalStorage<ClientSession>();
+
+let client: MongoClient | undefined;
+let database: Db | undefined;
+let localServer: MongoMemoryReplSet | undefined;
+
+export function mongoOptions(): { session?: ClientSession } {
+  const session = sessionStore.getStore();
+  return session ? { session } : {};
+}
+
+export function collection<T extends Document>(name: string) {
+  if (!database) throw new Error("Database is not open");
+  return database.collection<T>(name);
+}
+
+export function isDuplicateKey(error: unknown) {
+  return typeof error === "object" && error !== null && "code" in error && error.code === 11000;
+}
+
+export async function transaction<T>(work: () => Promise<T>): Promise<T> {
+  if (!client) throw new Error("Database is not open");
+  const session = client.startSession();
+  try {
+    let result: T | undefined;
+    await session.withTransaction(async () => {
+      result = await sessionStore.run(session, work);
+    });
+    return result as T;
+  } finally {
+    await session.endSession();
+  }
+}
+
+export async function openDatabase(options: { uri?: string; ephemeral?: boolean } = {}) {
+  if (database && !options.ephemeral) return database;
+  await database?.client.close();
+  if (localServer && options.ephemeral) {
+    await localServer.stop();
+    localServer = undefined;
+  }
+
+  if (options.ephemeral) {
+    localServer = await MongoMemoryReplSet.create({
+      replSet: { name: "testset", count: 1, dbName: "clinic_queue", storageEngine: "wiredTiger" },
+    });
+    client = new MongoClient(localServer.getUri("clinic_queue"));
+  } else if (options.uri) {
+    const probe = new MongoClient(options.uri, { serverSelectionTimeoutMS: 1500 });
+    try {
+      await probe.connect();
+      await probe.db("clinic_queue").command({ ping: 1 });
+      client = probe;
+    } catch {
+      await probe.close().catch(() => undefined);
+      if (options.uri.includes("127.0.0.1") || options.uri.includes("localhost")) {
+        console.log("[database] Local MongoDB on 127.0.0.1:27017 not detected. Starting automatic embedded MongoDB replica set...");
+        client = await connectLocal();
+      } else {
+        // Never echo the URI: it normally embeds database credentials.
+        throw new Error("Failed to connect to the configured MongoDB server (check MONGODB_URI)");
+      }
+    }
+  } else {
+    client = await connectLocal();
+  }
+
+  await client.connect();
+  database = client.db("clinic_queue");
+  await ensureIndexes();
+  return database;
+}
+
+async function connectLocal() {
+  const uri = "mongodb://127.0.0.1:27017";
+  const probe = new MongoClient(uri, { serverSelectionTimeoutMS: 800 });
+  try {
+    await probe.connect();
+    await probe.db("clinic_queue").command({ ping: 1 });
+    return probe;
+  } catch {
+    await probe.close().catch(() => undefined);
+  }
+
+  const dbPath = fileURLToPath(new URL("../../data/mongo", import.meta.url));
+  mkdirSync(dbPath, { recursive: true });
+  localServer = await MongoMemoryReplSet.create({
+    replSet: { name: "testset", count: 1, dbName: "clinic_queue", storageEngine: "wiredTiger" },
+    instanceOpts: [{ port: 27017, dbPath, storageEngine: "wiredTiger" }],
+  });
+  return new MongoClient(localServer.getUri("clinic_queue"));
+}
+
+export async function closeDatabase() {
+  await client?.close();
+  client = undefined;
+  database = undefined;
+  if (localServer) {
+    await localServer.stop();
+    localServer = undefined;
+  }
+}
+
+export async function pingDatabase() {
+  if (!database) return false;
+  await database.command({ ping: 1 });
+  return true;
+}
+
+async function ensureIndexes() {
+  const db = collection<Document & { _id: string }>("clinics");
+  await db.createIndex({ slug: 1 }, { unique: true });
+  await collection<Document & { _id: string }>("staff").createIndex({ emailKey: 1 }, { unique: true });
+  await collection<Document & { _id: string }>("doctors").createIndex({ clinicId: 1, name: 1 });
+  try {
+    await collection<Document & { _id: string }>("schedules").dropIndex("doctorId_1_weekday_1");
+  } catch {
+    // ignore if doesn't exist
+  }
+  await collection<Document & { _id: string }>("schedules").createIndex({ doctorId: 1, weekday: 1, startTime: 1 }, { unique: true });
+  await collection<Document & { _id: string }>("leaves").createIndex({ doctorId: 1, leaveDate: 1 }, { unique: true });
+  await collection<Document & { _id: string }>("day_status").createIndex({ doctorId: 1, visitDate: 1 }, { unique: true });
+  await collection<Document & { _id: string }>("patients").createIndex(
+    { clinicId: 1, phoneE164: 1, nameKey: 1 },
+    { unique: true, partialFilterExpression: { deletedAt: null } },
+  );
+  await collection<Document & { _id: string }>("patients").createIndex({ clinicId: 1, phoneE164: 1 });
+  await collection<Document & { _id: string }>("appointments").createIndex({ doctorId: 1, visitDate: 1, tokenNo: 1 }, { unique: true });
+  await collection<Document & { _id: string }>("appointments").createIndex(
+    { doctorId: 1, visitDate: 1, patientId: 1 },
+    {
+      unique: true,
+      partialFilterExpression: { status: { $in: ["booked", "arrived", "in_consultation"] } },
+    },
+  );
+  await collection<Document & { _id: string }>("appointments").createIndex({ clinicId: 1, visitDate: 1, doctorId: 1, status: 1 });
+  await collection<Document & { _id: string }>("appointments").createIndex({ patientId: 1, status: 1 });
+  await collection<Document & { _id: string }>("appointments").createIndex(
+    { followUpStatus: 1, followUpDate: 1 },
+    { partialFilterExpression: { followUpStatus: "pending" } },
+  );
+  // Only one patient may be in consultation per doctor per day. If legacy data already breaks the
+  // rule, keep booting and let the service-level check carry on instead of failing startup.
+  try {
+    await collection<Document & { _id: string }>("appointments").createIndex(
+      { doctorId: 1, visitDate: 1 },
+      { unique: true, partialFilterExpression: { status: "in_consultation" }, name: "one_in_consultation_per_doctor_day" },
+    );
+  } catch (error) {
+    console.warn(
+      `[database] Could not create the one-in-consultation index (existing data conflicts): ${
+        error instanceof Error ? error.name : "error"
+      }`,
+    );
+  }
+  await collection<Document & { _id: string }>("conversations").createIndex({ clinicId: 1, phoneE164: 1 }, { unique: true });
+  await collection<Document & { _id: string }>("conversations").createIndex({ phoneE164: 1, updatedAt: -1 });
+  await collection<Document & { _id: string }>("messages").createIndex(
+    { appointmentId: 1, template: 1 },
+    {
+      unique: true,
+      partialFilterExpression: {
+        direction: "out",
+        template: { $in: ["booking_confirmation", "reminder_evening", "reminder_morning", "turn_alert", "leave_notice"] },
+      },
+    },
+  );
+  await collection<Document & { _id: string }>("messages").createIndex(
+    { waMessageId: 1 },
+    { unique: true, partialFilterExpression: { direction: "in", waMessageId: { $type: "string" } } },
+  );
+  await collection<Document & { _id: string }>("messages").createIndex({ clinicId: 1, createdAt: -1 });
+  await collection<Document & { _id: string }>("password_resets").createIndex({ tokenHash: 1 }, { unique: true });
+  await collection<Document & { _id: string }>("password_resets").createIndex({ staffId: 1, usedAt: 1 });
+  await collection<Document & { _id: string }>("support_tickets").createIndex({ clinicId: 1, updatedAt: -1 });
+  await collection<Document & { _id: string }>("support_tickets").createIndex({ status: 1, updatedAt: -1 });
+  await collection<Document & { _id: string }>("inbox_items").createIndex({ audience: 1, clinicId: 1, createdAt: -1 });
+  await collection<Document & { _id: string }>("inbox_items").createIndex({ audience: 1, clinicId: 1, readAt: 1 });
+}
+
+export type SeedOptions = {
+  /** Insert the demo clinic, demo staff, and the demo platform admin. Never enable in production. */
+  demo?: boolean;
+  /** Create the first platform superadmin when none exists (used when demo data is off). */
+  admin?: { email: string; password: string };
+};
+
+export async function seedIfEmpty(options: SeedOptions = { demo: true }) {
+  const demo = options.demo ?? false;
+  await ensurePlatformAdmin(demo, options.admin);
+  if (!demo) return;
+  const existing = await collection<Document & { _id: string }>("clinics").findOne({}, mongoOptions());
+  if (existing) return;
+
+  const now = new Date().toISOString();
+  const today = kolkataToday();
+  const clinicId = crypto.randomUUID();
+  const ownerId = crypto.randomUUID();
+  const deskId = crypto.randomUUID();
+  const doctorStaffId = crypto.randomUUID();
+  const mehtaId = crypto.randomUUID();
+  const shahId = crypto.randomUUID();
+
+  await collection<Document & { _id: string }>("clinics").insertOne(
+    {
+      _id: clinicId,
+      slug: "city-clinic",
+      name: "City Clinic",
+      address: "CG Road, Ahmedabad",
+      phone: "+917900000000",
+      plan: "pro",
+      subscriptionStatus: "active",
+      trialDays: 30,
+      trialEndsAt: null,
+      timezone: "Asia/Kolkata",
+      defaultLanguage: "en",
+      turnAlertAhead: 2,
+      retentionDays: 365,
+      createdAt: now,
+    },
+    mongoOptions(),
+  );
+
+  const staff = [
+    ["owner", "Clinic Owner", "owner@cityclinic.test", "owner12345", ownerId],
+    ["receptionist", "Front Desk", "desk@cityclinic.test", "desk12345", deskId],
+    ["doctor", "Dr. Mehta", "doctor@cityclinic.test", "doctor12345", doctorStaffId],
+  ] as const;
+  await collection<Document & { _id: string }>("staff").insertMany(
+    staff.map(([role, name, email, password, id]) => ({
+      _id: id,
+      clinicId,
+      role,
+      name,
+      email,
+      emailKey: email.toLowerCase(),
+      passwordHash: hashPassword(password),
+    })),
+    mongoOptions(),
+  );
+
+  await collection<Document & { _id: string }>("doctors").insertMany(
+    [
+      {
+        _id: mehtaId,
+        clinicId,
+        staffId: doctorStaffId,
+        name: "Dr. Mehta",
+        specialty: "General physician",
+        avgConsultMinutes: 8,
+        isActive: true,
+      },
+      {
+        _id: shahId,
+        clinicId,
+        staffId: null,
+        name: "Dr. Shah",
+        specialty: "Paediatrics",
+        avgConsultMinutes: 8,
+        isActive: true,
+      },
+    ],
+    mongoOptions(),
+  );
+
+  const schedules = [mehtaId, shahId].flatMap((doctorId) =>
+    [1, 2, 3, 4, 5, 6].map((weekday) => ({
+      _id: crypto.randomUUID(),
+      doctorId,
+      weekday,
+      startTime: "09:00",
+      endTime: "13:00",
+      maxTokens: 40,
+    })),
+  );
+  await collection<Document & { _id: string }>("schedules").insertMany(schedules, mongoOptions());
+
+  const people = [
+    ["Anita Shah", "+919800000001", 34],
+    ["Ravi Patel", "+919800000002", 41],
+    ["Neha Joshi", "+919800000003", 28],
+  ] as const;
+  for (const [index, person] of people.entries()) {
+    const [name, phone, age] = person;
+    const patientId = crypto.randomUUID();
+    await collection<Document & { _id: string }>("patients").insertOne(
+      {
+        _id: patientId,
+        clinicId,
+        name,
+        nameKey: name.toLowerCase(),
+        phoneE164: phone,
+        age,
+        language: "en",
+        consentAt: now,
+        consentVersion: "2026-10-17",
+        guardianName: null,
+        deletedAt: null,
+        createdAt: now,
+      },
+      mongoOptions(),
+    );
+    await collection<Document & { _id: string }>("appointments").insertOne(
+      {
+        _id: crypto.randomUUID(),
+        clinicId,
+        doctorId: mehtaId,
+        patientId,
+        visitDate: today,
+        tokenNo: index + 1,
+        priority: "normal",
+        source: "whatsapp",
+        status: "booked",
+        arrivedAt: null,
+        startedAt: null,
+        completedAt: null,
+        createdAt: now,
+      },
+      mongoOptions(),
+    );
+  }
+  await collection<Document & { _id: string }>("token_counters").insertOne({ _id: `${mehtaId}:${today}`, seq: people.length }, mongoOptions());
+}
+
+async function ensurePlatformAdmin(demo: boolean, admin?: { email: string; password: string }) {
+  const existing = await collection<Document & { _id: string }>("staff").findOne({ role: "superadmin" }, mongoOptions());
+  if (existing) return;
+  const email = demo ? "admin@clinicqueue.test" : admin?.email.trim().toLowerCase();
+  const password = demo ? "admin12345" : admin?.password;
+  if (!email || !password) {
+    console.warn(
+      "[database] No platform admin exists. Set BOOTSTRAP_ADMIN_EMAIL and BOOTSTRAP_ADMIN_PASSWORD (12+ characters) once to create the first one.",
+    );
+    return;
+  }
+  await collection<Document & { _id: string }>("staff").insertOne(
+    {
+      _id: crypto.randomUUID(),
+      clinicId: null,
+      role: "superadmin",
+      name: "Platform Admin",
+      email,
+      emailKey: email,
+      passwordHash: hashPassword(password),
+    },
+    mongoOptions(),
+  );
+}
+
+export function mongoDataPath() {
+  return dirname(fileURLToPath(new URL("../../data/mongo/.keep", import.meta.url)));
+}

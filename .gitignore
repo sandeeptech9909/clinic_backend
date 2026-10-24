@@ -1,0 +1,15 @@
+node_modules/
+dist/
+coverage/
+*.log
+.DS_Store
+*.pem
+
+.env
+.env.*
+!.env.example
+
+*.tsbuildinfo
+
+# Local MongoDB files and uploaded images
+data/

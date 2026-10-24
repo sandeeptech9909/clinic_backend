@@ -1,0 +1,227 @@
+import { z } from "zod/v4";
+import { isoDateField } from "../../lib/validation.ts";
+
+export const vitalsSchema = z.object({
+  bpSystolic: z.number().nullable().optional(),
+  bpDiastolic: z.number().nullable().optional(),
+  pulse: z.number().nullable().optional(),
+  weightKg: z.number().nullable().optional(),
+  temperatureF: z.number().nullable().optional(),
+  spo2: z.number().nullable().optional(),
+});
+
+export const prescriptionItemSchema = z.object({
+  medicineName: z.string().max(200),
+  dosage: z.string().max(100),
+  duration: z.string().max(100),
+  instruction: z.string().max(300),
+});
+
+export const digitalRxSchema = z.object({
+  rxId: z.string().optional(),
+  doctorId: z.string().optional(),
+  doctorName: z.string().optional(),
+  createdAt: z.string().optional(),
+  complaints: z.string().nullable().optional(),
+  diagnosis: z.string().nullable().optional(),
+  advice: z.string().nullable().optional(),
+  followUpDays: z.number().nullable().optional(),
+  medicines: z.array(prescriptionItemSchema).default([]),
+  instructions: z.string().nullable().optional(),
+});
+
+export const paymentModeSchema = z.enum(["cash", "upi", "card", "zelle", "insurance", "other"]);
+
+export const cardSchema = z.object({
+  id: z.string(),
+  tokenNo: z.number(),
+  patientName: z.string(),
+  firstName: z.string().nullable().optional(),
+  lastName: z.string().nullable().optional(),
+  gender: z.enum(["male", "female", "other"]).nullable().optional(),
+  age: z.number().nullable().optional(),
+  source: z.enum(["whatsapp", "walkin", "web"]),
+  status: z.string(),
+  phoneMasked: z.string().nullable().optional(),
+  patientId: z.string(),
+  position: z.number(),
+  waitLabel: z.string().nullable().optional(),
+  followUpDate: z.string().nullable().optional(),
+  followUpNotes: z.string().nullable().optional(),
+  followUpStatus: z.string().nullable().optional(),
+  priority: z.enum(["normal", "high", "emergency"]).default("normal"),
+  isHold: z.boolean().default(false),
+  holdReason: z.string().nullable().optional(),
+  consultationFee: z.number().nullable().optional(),
+  paymentStatus: z.enum(["paid", "pending", "free"]).default("pending"),
+  paymentMode: paymentModeSchema.nullable().optional(),
+  vitals: vitalsSchema.nullable().optional(),
+  digitalRx: digitalRxSchema.nullable().optional(),
+});
+
+export const queueResponseSchema = z.object({
+  doctor: z.object({ id: z.string(), name: z.string() }),
+  delayMinutes: z.number(),
+  nowServing: cardSchema.nullable(),
+  waiting: z.array(cardSchema),
+  done: z.array(cardSchema),
+});
+
+export const walkInResponseSchema = z.object({ id: z.string(), tokenNo: z.number() });
+export const nextResponseSchema = z.object({ ok: z.literal(true), appointmentId: z.string().nullable() });
+
+export const finishFollowUpSchema = z.object({
+  followUpDays: z.number().int().positive().max(365).optional(),
+  followUpDate: isoDateField.optional(),
+  notes: z.string().max(1000).optional(),
+});
+
+export const handoffSchema = z.object({
+  targetDoctorId: z.string(),
+  notes: z.string().max(1000).optional(),
+});
+
+export const updatePriorityBodySchema = z.object({
+  priority: z.enum(["normal", "high", "emergency"]),
+});
+
+export const updateHoldBodySchema = z.object({
+  isHold: z.boolean(),
+  holdReason: z.string().max(200).optional(),
+});
+
+export const updateVitalsBodySchema = z.object({
+  bpSystolic: z.number().int().min(40).max(300).nullable().optional(),
+  bpDiastolic: z.number().int().min(30).max(200).nullable().optional(),
+  pulse: z.number().int().min(30).max(250).nullable().optional(),
+  weightKg: z.number().min(0.5).max(300).nullable().optional(),
+  temperatureF: z.number().min(90).max(110).nullable().optional(),
+  spo2: z.number().int().min(50).max(100).nullable().optional(),
+});
+
+export const updatePaymentBodySchema = z.object({
+  consultationFee: z.number().min(0).max(1_000_000).optional(),
+  paymentStatus: z.enum(["paid", "pending", "free"]),
+  paymentMode: paymentModeSchema.optional(),
+});
+
+export const savePrescriptionBodySchema = z.object({
+  diagnosis: z.string().max(2000).optional(),
+  advice: z.string().max(2000).optional(),
+  followUpDays: z.number().int().positive().max(365).optional(),
+  medicines: z.array(prescriptionItemSchema).max(30),
+});
+
+export const appointmentItemSchema = z.object({
+  id: z.string(),
+  tokenNo: z.number(),
+  doctorId: z.string(),
+  doctorName: z.string(),
+  patientId: z.string(),
+  patientName: z.string(),
+  patientFirstName: z.string().nullable().optional(),
+  patientLastName: z.string().nullable().optional(),
+  patientGender: z.enum(["male", "female", "other"]).nullable().optional(),
+  patientAge: z.number().nullable(),
+  patientPhoneMasked: z.string(),
+  source: z.enum(["whatsapp", "walkin", "web"]),
+  status: z.string(),
+  visitDate: z.string(),
+  estWaitMinutes: z.number(),
+  avgConsultMinutes: z.number(),
+  followUpDate: z.string().nullable().optional(),
+  priority: z.enum(["normal", "high", "emergency"]).default("normal"),
+  isHold: z.boolean().default(false),
+  holdReason: z.string().nullable().optional(),
+  consultationFee: z.number().nullable().optional(),
+  paymentStatus: z.enum(["paid", "pending", "free"]).default("pending"),
+  paymentMode: paymentModeSchema.nullable().optional(),
+  vitals: vitalsSchema.nullable().optional(),
+  digitalRx: digitalRxSchema.nullable().optional(),
+});
+
+export const appointmentsResponseSchema = z.array(appointmentItemSchema);
+
+export const bookAppointmentBodySchema = z.object({
+  doctorId: z.string().max(64),
+  visitDate: isoDateField,
+  name: z.string().max(120).optional(),
+  firstName: z.string().max(60).optional(),
+  lastName: z.string().max(60).optional(),
+  gender: z.enum(["male", "female", "other"]).nullable().optional(),
+  phone: z.string().min(8).max(32),
+  age: z.number().int().min(0).max(130).nullable().optional(),
+  guardianName: z.string().max(120).nullable().optional(),
+  source: z.enum(["whatsapp", "walkin", "web"]).default("web"),
+  consent: z.boolean().default(true),
+  timeSlot: z.string().max(20).nullable().optional(),
+  priority: z.enum(["normal", "high", "emergency"]).optional(),
+  consultationFee: z.number().min(0).max(1_000_000).optional(),
+  paymentStatus: z.enum(["paid", "pending", "free"]).optional(),
+  paymentMode: paymentModeSchema.optional(),
+  vitals: vitalsSchema.optional(),
+});
+
+export const bookAppointmentResponseSchema = z.object({
+  id: z.string(),
+  tokenNo: z.number(),
+  visitDate: z.string(),
+  doctorName: z.string(),
+  patientName: z.string(),
+  estWaitMinutes: z.number(),
+});
+
+export const availableDaySchema = z.object({
+  date: z.string(),
+  remaining: z.number(),
+});
+
+export const availableDaysResponseSchema = z.array(availableDaySchema);
+
+export const dashboardDoctorSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  specialty: z.string().nullable().optional(),
+  avgConsultMinutes: z.number().optional(),
+  roomNumber: z.string().nullable().optional(),
+  qualification: z.string().nullable().optional(),
+  experienceYears: z.number().nullable().optional(),
+  photoUrl: z.string().nullable().optional(),
+});
+
+export const dashboardLaneSchema = z.object({
+  doctor: dashboardDoctorSchema,
+  delayMinutes: z.number(),
+  nowServing: cardSchema.nullable(),
+  waiting: z.array(cardSchema),
+  done: z.array(cardSchema),
+});
+
+export const dashboardOverviewResponseSchema = z.object({
+  date: z.string(),
+  summary: z.object({
+    waiting: z.number(),
+    serving: z.number(),
+    done: z.number(),
+    delayedLanes: z.number(),
+    whatsappWaiting: z.number(),
+    walkinWaiting: z.number(),
+    webWaiting: z.number(),
+    totalToday: z.number(),
+    completionRate: z.number(),
+    avgConsultMinutes: z.number(),
+  }),
+  serving: z.array(
+    z.object({
+      doctor: dashboardDoctorSchema,
+      card: cardSchema,
+    }),
+  ),
+  nextUp: z.array(
+    z.object({
+      doctor: dashboardDoctorSchema,
+      card: cardSchema,
+    }),
+  ),
+  lanes: z.array(dashboardLaneSchema),
+});

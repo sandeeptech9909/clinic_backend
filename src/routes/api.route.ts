@@ -1,0 +1,122 @@
+import type { Env } from "../config/env.ts";
+import type { AppInstance } from "./types.ts";
+import { createAdminClinicService } from "../services/admin/admin-clinic.service.ts";
+import { createAdminAccountService } from "../services/admin/admin-account.service.ts";
+import type { createAuthService } from "../services/clinic/auth.service.ts";
+import type { createDoctorService } from "../services/clinic/doctor.service.ts";
+import type { createBookingService } from "../services/clinic/booking.service.ts";
+import type { createQueueService } from "../services/clinic/queue.service.ts";
+import type { createBotService } from "../services/whatsapp/bot.service.ts";
+import type { createCronService } from "../services/cron/cron.service.ts";
+import type { createHealthService } from "../services/health/health.service.ts";
+import type { NotificationService } from "../services/whatsapp/notification.service.ts";
+
+import { createAdminClinicController } from "../controllers/admin/admin-clinic.controller.ts";
+import { createAdminAccountController } from "../controllers/admin/admin-account.controller.ts";
+import { createAuthController } from "../controllers/clinic/auth.controller.ts";
+import { createSettingsController } from "../controllers/clinic/settings.controller.ts";
+import { createDoctorController } from "../controllers/clinic/doctor.controller.ts";
+import { createQueueController } from "../controllers/clinic/queue.controller.ts";
+import { createPatientController } from "../controllers/clinic/patient.controller.ts";
+import { createMessageController } from "../controllers/clinic/message.controller.ts";
+import { createPublicQueueController } from "../controllers/public/public-queue.controller.ts";
+import { createWhatsAppController } from "../controllers/whatsapp/whatsapp.controller.ts";
+import { createCronController } from "../controllers/cron/cron.controller.ts";
+import { createHealthController } from "../controllers/health/health.controller.ts";
+import { createUploadController } from "../controllers/clinic/upload.controller.ts";
+import { createBillingController } from "../controllers/clinic/billing.controller.ts";
+import { createBillingService } from "../services/clinic/billing.service.ts";
+import { createSupportController } from "../controllers/clinic/support.controller.ts";
+import { createSupportService } from "../services/clinic/support.service.ts";
+import { createAdminSupportController } from "../controllers/admin/admin-support.controller.ts";
+import { createAdminSupportService } from "../services/admin/admin-support.service.ts";
+import { createInboxController } from "../controllers/clinic/inbox.controller.ts";
+import { createInboxService } from "../services/clinic/inbox.service.ts";
+import { createAdminInboxController } from "../controllers/admin/admin-inbox.controller.ts";
+import { createAdminInboxService } from "../services/admin/admin-inbox.service.ts";
+import type { StorageService } from "../services/storage/r2-storage.service.ts";
+
+import { registerAdminRoutes } from "./admin/index.ts";
+import { registerClinicRoutes } from "./clinic/index.ts";
+import { registerPublicQueueRoutes } from "./public/public-queue.route.ts";
+import { registerWhatsAppRoutes } from "./whatsapp/whatsapp.route.ts";
+import { registerCronRoutes } from "./cron/cron.route.ts";
+import { registerHealthRoutes } from "./health/health.route.ts";
+
+export type { AppInstance } from "./types.ts";
+
+type Services = {
+  env: Env;
+  health: ReturnType<typeof createHealthService>;
+  auth: ReturnType<typeof createAuthService>;
+  doctors: ReturnType<typeof createDoctorService>;
+  booking: ReturnType<typeof createBookingService>;
+  queue: ReturnType<typeof createQueueService>;
+  bot: ReturnType<typeof createBotService>;
+  cron: ReturnType<typeof createCronService>;
+  notifications: NotificationService;
+  storage: StorageService;
+};
+
+export function registerApiRoutes(app: AppInstance, services: Services) {
+  const actor = (header: string | undefined) => services.auth.requireStaff(header);
+  const adminClinicService = createAdminClinicService();
+  const adminAccountService = createAdminAccountService();
+
+  const adminClinicCtrl = createAdminClinicController(adminClinicService, actor);
+  const adminAccountCtrl = createAdminAccountController(adminAccountService, actor);
+  const authCtrl = createAuthController(services.auth, actor);
+  const settingsCtrl = createSettingsController(services.auth, actor);
+  const doctorCtrl = createDoctorController(services.doctors, actor);
+  const queueCtrl = createQueueController(services.queue, services.booking, actor);
+  const patientCtrl = createPatientController(services.queue, actor);
+  const messageCtrl = createMessageController(services.queue, actor);
+  const publicQueueCtrl = createPublicQueueController(services.queue);
+  const uploadCtrl = createUploadController(services.storage, actor);
+  const billingCtrl = createBillingController(createBillingService(), services.auth, actor);
+  const supportCtrl = createSupportController(createSupportService(), actor);
+  const adminSupportCtrl = createAdminSupportController(createAdminSupportService(), actor);
+  const inboxCtrl = createInboxController(createInboxService(), actor);
+  const adminInboxCtrl = createAdminInboxController(createAdminInboxService(), actor);
+  const whatsappCtrl = createWhatsAppController(services.bot, services.notifications, actor);
+  const cronCtrl = createCronController(services.cron, services.env.CRON_SECRET);
+  const healthCtrl = createHealthController(services.health);
+
+  // Health
+  registerHealthRoutes(app, healthCtrl);
+
+  // Admin
+  registerAdminRoutes(app, {
+    clinic: adminClinicCtrl,
+    account: adminAccountCtrl,
+    support: adminSupportCtrl,
+    inbox: adminInboxCtrl,
+  });
+
+  // Clinic Desk
+  registerClinicRoutes(app, {
+    auth: authCtrl,
+    settings: settingsCtrl,
+    doctor: doctorCtrl,
+    queue: queueCtrl,
+    patient: patientCtrl,
+    message: messageCtrl,
+    upload: uploadCtrl,
+    billing: billingCtrl,
+    support: supportCtrl,
+    inbox: inboxCtrl,
+  });
+
+  // Public Queue
+  registerPublicQueueRoutes(app, publicQueueCtrl);
+
+  // WhatsApp
+  registerWhatsAppRoutes(app, whatsappCtrl, {
+    verifyToken: services.env.WHATSAPP_VERIFY_TOKEN,
+    appSecret: services.env.WHATSAPP_APP_SECRET,
+    production: services.env.NODE_ENV === "production",
+  });
+
+  // Cron
+  registerCronRoutes(app, cronCtrl);
+}

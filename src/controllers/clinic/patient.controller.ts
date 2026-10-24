@@ -1,0 +1,29 @@
+import type { StaffRecord } from "../../domain.ts";
+import type { createQueueService } from "../../services/clinic/queue.service.ts";
+
+type QueueService = ReturnType<typeof createQueueService>;
+type ActorFn = (header: string | undefined) => Promise<StaffRecord>;
+
+export function createPatientController(queue: QueueService, actor: ActorFn) {
+  return {
+    patients: async (header: string | undefined, query: string) => queue.patients(await actor(header), query),
+    patientDetail: async (header: string | undefined, patientId: string) =>
+      queue.patientDetail(await actor(header), patientId),
+    revealPhone: async (header: string | undefined, patientId: string) =>
+      queue.revealPhone(await actor(header), patientId),
+    createPatient: async (
+      header: string | undefined,
+      body: {
+        firstName?: string;
+        lastName?: string;
+        name?: string;
+        gender?: "male" | "female" | "other" | null;
+        phone: string;
+        age?: number | null;
+        guardianName?: string | null;
+      },
+    ) => queue.createPatient(await actor(header), body),
+    removePatient: async (header: string | undefined, patientId: string) =>
+      queue.removePatient(await actor(header), patientId),
+  };
+}

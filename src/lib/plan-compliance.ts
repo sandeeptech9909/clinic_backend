@@ -1,0 +1,81 @@
+import { PLAN_LIMITS, type ClinicPlan } from "../domain.ts";
+import { findClinicById, updateClinic } from "../repositories/clinic.repository.ts";
+import { clearDoctorWhatsappPhones, listDoctors } from "../repositories/doctor.repository.ts";
+
+export type PlanComplianceResult = {
+  plan: ClinicPlan;
+  whatsappChannelType: "shared" | "dedicated";
+  clearedDedicatedWhatsApp: boolean;
+  clearedGoogleReview: boolean;
+  clearedDoctorLines: number;
+  activeDoctors: number;
+  maxDoctors: number;
+  seatsExceeded: boolean;
+};
+
+/**
+ * Force clinic + doctor settings to match the current plan.
+ * Used on admin plan change and after owner seat selection.
+ */
+export async function applyPlanCompliance(clinicId: string): Promise<PlanComplianceResult> {
+  const clinic = await findClinicById(clinicId);
+  if (!clinic) {
+    return {
+      plan: "starter",
+      whatsappChannelType: "shared",
+      clearedDedicatedWhatsApp: false,
+      clearedGoogleReview: false,
+      clearedDoctorLines: 0,
+      activeDoctors: 0,
+      maxDoctors: 1,
+      seatsExceeded: false,
+    };
+  }
+
+  const plan = (clinic.plan || "starter") as ClinicPlan;
+  const limits = PLAN_LIMITS[plan];
+  const doctors = await listDoctors(clinicId);
+  const activeDoctors = doctors.filter((d) => d.isActive).length;
+
+  let clearedDedicatedWhatsApp = false;
+  let clearedGoogleReview = false;
+  let clearedDoctorLines = 0;
+  let channel: "shared" | "dedicated" = clinic.whatsappChannelType === "dedicated" ? "dedicated" : "shared";
+
+  const clinicPatch: Parameters<typeof updateClinic>[1] = {};
+
+  if (!limits.allowDedicatedWhatsApp) {
+    if (channel !== "shared") {
+      channel = "shared";
+      clearedDedicatedWhatsApp = true;
+    }
+    clinicPatch.whatsappChannelType = "shared";
+    if (clinic.whatsappPhoneNumberId || clinic.whatsappBusinessAccountId || clinic.whatsappDisplayPhone) {
+      clinicPatch.whatsappPhoneNumberId = null;
+      clinicPatch.whatsappBusinessAccountId = null;
+      clinicPatch.whatsappDisplayPhone = null;
+      clearedDedicatedWhatsApp = true;
+    }
+    clearedDoctorLines = await clearDoctorWhatsappPhones(clinicId);
+  }
+
+  if (!limits.allowGoogleReview && clinic.googleReviewUrl) {
+    clinicPatch.googleReviewUrl = null;
+    clearedGoogleReview = true;
+  }
+
+  if (Object.keys(clinicPatch).length > 0) {
+    await updateClinic(clinicId, clinicPatch);
+  }
+
+  return {
+    plan,
+    whatsappChannelType: channel,
+    clearedDedicatedWhatsApp,
+    clearedGoogleReview,
+    clearedDoctorLines,
+    activeDoctors,
+    maxDoctors: limits.maxDoctors,
+    seatsExceeded: activeDoctors > limits.maxDoctors,
+  };
+}

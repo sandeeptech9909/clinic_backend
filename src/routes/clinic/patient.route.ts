@@ -1,0 +1,45 @@
+import { z } from "zod/v4";
+import type { AppInstance } from "../types.ts";
+import {
+  createPatientBodySchema,
+  createPatientResponseSchema,
+  patientDetailResponseSchema,
+  patientsResponseSchema,
+  revealResponseSchema,
+} from "../../schemas/clinic/patient.schema.ts";
+import { okResponseSchema } from "../../schemas/common.schema.ts";
+import type { createPatientController } from "../../controllers/clinic/patient.controller.ts";
+
+type PatientController = ReturnType<typeof createPatientController>;
+
+export function registerPatientRoutes(app: AppInstance, controller: PatientController) {
+  app.get(
+    "/patients",
+    { schema: { querystring: z.object({ q: z.string().max(100).optional() }), response: { 200: patientsResponseSchema } } },
+    async (request) => controller.patients(request.headers.authorization, request.query.q ?? ""),
+  );
+
+  app.post(
+    "/patients",
+    { schema: { body: createPatientBodySchema, response: { 200: createPatientResponseSchema } } },
+    async (request) => controller.createPatient(request.headers.authorization, request.body),
+  );
+
+  app.get(
+    "/patients/:patientId",
+    { schema: { params: z.object({ patientId: z.string().max(64) }), response: { 200: patientDetailResponseSchema } } },
+    async (request) => controller.patientDetail(request.headers.authorization, request.params.patientId),
+  );
+
+  app.post(
+    "/patients/:patientId/reveal",
+    { schema: { params: z.object({ patientId: z.string().max(64) }), response: { 200: revealResponseSchema } } },
+    async (request) => controller.revealPhone(request.headers.authorization, request.params.patientId),
+  );
+
+  app.delete(
+    "/patients/:patientId",
+    { schema: { params: z.object({ patientId: z.string().max(64) }), response: { 200: okResponseSchema } } },
+    async (request) => controller.removePatient(request.headers.authorization, request.params.patientId),
+  );
+}

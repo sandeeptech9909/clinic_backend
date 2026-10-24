@@ -1,0 +1,256 @@
+import { z } from "zod/v4";
+import type { AppInstance } from "../types.ts";
+import { emailField, isoDateField, optionalHttpUrl, passwordField, timeZoneField } from "../../lib/validation.ts";
+import {
+  adminClinicResponseSchema,
+  adminClinicsResponseSchema,
+  adminDoctorsResponseSchema,
+} from "../../schemas/admin/admin-clinic.schema.ts";
+import { createdAccountResponseSchema, createdResponseSchema, okResponseSchema } from "../../schemas/common.schema.ts";
+import type { createAdminClinicController } from "../../controllers/admin/admin-clinic.controller.ts";
+
+type AdminClinicController = ReturnType<typeof createAdminClinicController>;
+
+export function registerAdminClinicRoutes(app: AppInstance, controller: AdminClinicController) {
+  const header = (authorization: string | undefined) => authorization;
+
+  app.get("/admin/clinics", { schema: { response: { 200: adminClinicsResponseSchema } } }, async (request) =>
+    controller.adminClinics(header(request.headers.authorization)),
+  );
+
+  app.get("/admin/doctors", { schema: { response: { 200: adminDoctorsResponseSchema } } }, async (request) =>
+    controller.adminDoctors(header(request.headers.authorization)),
+  );
+
+  app.post(
+    "/admin/clinics",
+    {
+      schema: {
+        body: z.object({
+          clinicName: z.string().trim().min(2).max(120),
+          slug: z.string().trim().min(2).max(40),
+          address: z.string().max(300).nullable(),
+          phone: z.string().max(32).nullable(),
+          plan: z.enum(["starter", "pro", "enterprise"]).optional(),
+          status: z.enum(["active", "inactive", "suspended"]).optional(),
+          statusReason: z.string().max(300).nullable().optional(),
+          ownerName: z.string().trim().min(2).max(120),
+          ownerEmail: emailField,
+          ownerPassword: passwordField,
+          googleMapsUrl: optionalHttpUrl.nullable().optional(),
+          googleReviewUrl: optionalHttpUrl.nullable().optional(),
+          operatingHours: z.string().max(200).nullable().optional(),
+          facilities: z.string().max(500).nullable().optional(),
+          emergencyPhone: z.string().max(32).nullable().optional(),
+          whatsappChannelType: z.enum(["shared", "dedicated"]).optional(),
+          whatsappPhoneNumberId: z.string().max(64).nullable().optional(),
+          whatsappBusinessAccountId: z.string().max(64).nullable().optional(),
+          whatsappDisplayPhone: z.string().max(32).nullable().optional(),
+          country: z.enum(["IN", "US"]).optional(),
+          currency: z.enum(["INR", "USD"]).optional(),
+          currencySymbol: z.string().max(4).optional(),
+          dateFormat: z.enum(["DD/MM/YYYY", "MM/DD/YYYY"]).optional(),
+          timezone: timeZoneField.optional(),
+          phoneCountryCode: z.string().regex(/^\+\d{1,4}$/).optional(),
+        }),
+        response: { 200: createdAccountResponseSchema },
+      },
+    },
+    async (request) => controller.createClinic(header(request.headers.authorization), request.body),
+  );
+
+  app.get(
+    "/admin/clinics/:clinicId",
+    {
+      schema: {
+        params: z.object({ clinicId: z.string().uuid() }),
+        response: { 200: adminClinicResponseSchema },
+      },
+    },
+    async (request) => controller.adminClinic(header(request.headers.authorization), request.params.clinicId),
+  );
+
+  app.patch(
+    "/admin/clinics/:clinicId",
+    {
+      schema: {
+        params: z.object({ clinicId: z.string().uuid() }),
+        body: z.object({
+          name: z.string().trim().min(2).max(120),
+          address: z.string().max(300).nullable(),
+          phone: z.string().max(32).nullable(),
+          turnAlertAhead: z.number().int().min(1).max(5),
+          plan: z.enum(["starter", "pro", "enterprise"]).optional(),
+          status: z.enum(["active", "inactive", "suspended"]).optional(),
+          statusReason: z.string().max(300).nullable().optional(),
+          googleMapsUrl: optionalHttpUrl.nullable().optional(),
+          googleReviewUrl: optionalHttpUrl.nullable().optional(),
+          operatingHours: z.string().max(200).nullable().optional(),
+          facilities: z.string().max(500).nullable().optional(),
+          emergencyPhone: z.string().max(32).nullable().optional(),
+          whatsappChannelType: z.enum(["shared", "dedicated"]).optional(),
+          whatsappPhoneNumberId: z.string().max(64).nullable().optional(),
+          whatsappBusinessAccountId: z.string().max(64).nullable().optional(),
+          whatsappDisplayPhone: z.string().max(32).nullable().optional(),
+          country: z.enum(["IN", "US"]).optional(),
+          currency: z.enum(["INR", "USD"]).optional(),
+          currencySymbol: z.string().max(4).optional(),
+          dateFormat: z.enum(["DD/MM/YYYY", "MM/DD/YYYY"]).optional(),
+          timezone: timeZoneField.optional(),
+          phoneCountryCode: z.string().regex(/^\+\d{1,4}$/).optional(),
+        }),
+        response: { 200: adminClinicResponseSchema },
+      },
+    },
+    async (request) => controller.adminUpdateClinic(header(request.headers.authorization), request.params.clinicId, request.body),
+  );
+
+  app.patch(
+    "/admin/clinics/:clinicId/doctors/:doctorId",
+    {
+      schema: {
+        params: z.object({ clinicId: z.string().uuid(), doctorId: z.string().uuid() }),
+        body: z.object({
+          name: z.string().trim().min(2).max(120),
+          specialty: z.string().max(120).nullable(),
+          avgConsultMinutes: z.number().int().min(1).max(60),
+          isActive: z.boolean(),
+          whatsappPhone: z.string().max(32).nullable().optional(),
+          qualification: z.string().max(200).nullable().optional(),
+          experienceYears: z.number().min(0).max(80).nullable().optional(),
+          registrationNumber: z.string().max(64).nullable().optional(),
+          consultationFee: z.number().min(0).max(1_000_000).nullable().optional(),
+          followUpFee: z.number().min(0).max(1_000_000).nullable().optional(),
+          roomNumber: z.string().max(32).nullable().optional(),
+          bio: z.string().max(1000).nullable().optional(),
+        }),
+        response: { 200: okResponseSchema },
+      },
+    },
+    async (request) =>
+      controller.adminUpdateDoctor(
+        header(request.headers.authorization),
+        request.params.clinicId,
+        request.params.doctorId,
+        request.body,
+      ),
+  );
+
+  app.post(
+    "/admin/clinics/:clinicId/doctors",
+    {
+      schema: {
+        params: z.object({ clinicId: z.string().uuid() }),
+        body: z.object({
+          name: z.string().trim().min(2).max(120),
+          specialty: z.string().max(120).nullable(),
+          avgConsultMinutes: z.number().int().min(1).max(60),
+          whatsappPhone: z.string().max(32).nullable().optional(),
+          qualification: z.string().max(200).nullable().optional(),
+          experienceYears: z.number().min(0).max(80).nullable().optional(),
+          registrationNumber: z.string().max(64).nullable().optional(),
+          consultationFee: z.number().min(0).max(1_000_000).nullable().optional(),
+          followUpFee: z.number().min(0).max(1_000_000).nullable().optional(),
+          roomNumber: z.string().max(32).nullable().optional(),
+          bio: z.string().max(1000).nullable().optional(),
+        }),
+        response: { 200: createdResponseSchema },
+      },
+    },
+    async (request) =>
+      controller.adminCreateDoctor(header(request.headers.authorization), request.params.clinicId, request.body),
+  );
+
+  app.put(
+    "/admin/clinics/:clinicId/doctors/:doctorId/schedules",
+    {
+      schema: {
+        params: z.object({ clinicId: z.string().uuid(), doctorId: z.string().uuid() }),
+        body: z.object({
+          rows: z
+            .array(
+              z.object({
+                weekday: z.number().int().min(0).max(6),
+                startTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Use HH:MM"),
+                endTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Use HH:MM"),
+                maxTokens: z.number().int().min(1).max(500),
+              }),
+            )
+            .max(50),
+        }),
+        response: { 200: okResponseSchema },
+      },
+    },
+    async (request) =>
+      controller.adminSaveDoctorSchedule(
+        header(request.headers.authorization),
+        request.params.clinicId,
+        request.params.doctorId,
+        request.body.rows,
+      ),
+  );
+
+  app.post(
+    "/admin/clinics/:clinicId/doctors/:doctorId/leaves",
+    {
+      schema: {
+        params: z.object({ clinicId: z.string().uuid(), doctorId: z.string().uuid() }),
+        body: z.object({
+          leaveDate: isoDateField,
+          reason: z.string().max(200).nullable(),
+        }),
+        response: { 200: createdResponseSchema },
+      },
+    },
+    async (request) =>
+      controller.adminAddDoctorLeave(
+        header(request.headers.authorization),
+        request.params.clinicId,
+        request.params.doctorId,
+        request.body,
+      ),
+  );
+
+  app.delete(
+    "/admin/clinics/:clinicId/doctors/:doctorId/leaves/:leaveDate",
+    {
+      schema: {
+        params: z.object({ clinicId: z.string().uuid(), doctorId: z.string().uuid(), leaveDate: z.string() }),
+        response: { 200: okResponseSchema },
+      },
+    },
+    async (request) =>
+      controller.adminDeleteDoctorLeave(
+        header(request.headers.authorization),
+        request.params.clinicId,
+        request.params.doctorId,
+        request.params.leaveDate,
+      ),
+  );
+
+  app.post(
+    "/admin/clinics/:clinicId/staff",
+    {
+      schema: {
+        params: z.object({ clinicId: z.string().uuid() }),
+        body: z.object({
+          name: z.string().trim().min(2).max(120),
+          email: emailField,
+          password: passwordField,
+          role: z.enum(["owner", "receptionist", "doctor"]),
+          specialty: z.string().max(120).nullable(),
+          whatsappPhone: z.string().max(32).nullable().optional(),
+          qualification: z.string().max(200).nullable().optional(),
+          experienceYears: z.number().min(0).max(80).nullable().optional(),
+          registrationNumber: z.string().max(64).nullable().optional(),
+          consultationFee: z.number().min(0).max(1_000_000).nullable().optional(),
+          followUpFee: z.number().min(0).max(1_000_000).nullable().optional(),
+          roomNumber: z.string().max(32).nullable().optional(),
+          bio: z.string().max(1000).nullable().optional(),
+        }),
+        response: { 200: createdAccountResponseSchema },
+      },
+    },
+    async (request) => controller.adminCreateStaff(header(request.headers.authorization), request.params.clinicId, request.body),
+  );
+}
