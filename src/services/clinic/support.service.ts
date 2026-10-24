@@ -10,20 +10,10 @@ import {
   insertSupportTicket,
   listSupportTicketsForClinic,
   type SupportCategory,
+  type SupportTicket,
 } from "../../repositories/support.repository.ts";
 
-function publicTicket(ticket: {
-  id: string;
-  clinicId: string;
-  subject: string;
-  body: string;
-  category: SupportCategory;
-  status: string;
-  createdByName: string;
-  createdAt: string;
-  updatedAt: string;
-  replies: Array<{ id: string; authorRole: "owner" | "receptionist" | "superadmin"; authorName: string; body: string; createdAt: string }>;
-}) {
+function publicTicket(ticket: SupportTicket) {
   return {
     id: ticket.id,
     clinicId: ticket.clinicId,

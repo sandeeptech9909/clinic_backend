@@ -3,6 +3,7 @@ import { PLAN_LIMITS, type ClinicStatus, type StaffRecord } from "../../domain.t
 import { isDuplicateKey, transaction } from "../../db/database.ts";
 import { AppError } from "../../lib/errors.ts";
 import { applyPlanCompliance } from "../../lib/plan-compliance.ts";
+import { getEffectiveSubscriptionStatus, getTrialDaysRemaining, isTrialExpired } from "../../lib/subscription.ts";
 import { hashPassword } from "../../lib/password.ts";
 import { toE164 } from "../../lib/phone.ts";
 import { isValidIsoDate, isValidTimeZone, timeToMinutes } from "../../lib/dates.ts";
@@ -574,6 +575,10 @@ export async function clinicRows() {
         dateFormat: clinic.dateFormat || "DD/MM/YYYY",
         timezone: clinic.timezone || "Asia/Kolkata",
         phoneCountryCode: clinic.phoneCountryCode || "+91",
+        subscriptionStatus: getEffectiveSubscriptionStatus(clinic),
+        trialEndsAt: clinic.trialEndsAt,
+        trialDaysRemaining: getTrialDaysRemaining(clinic),
+        isTrialExpired: isTrialExpired(clinic),
         planRequest: clinic.planRequest ?? null,
       };
     }),

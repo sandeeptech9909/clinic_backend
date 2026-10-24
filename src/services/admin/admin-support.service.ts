@@ -9,24 +9,11 @@ import {
   listAllSupportTickets,
   updateSupportStatus,
   type SupportStatus,
+  type SupportTicket,
 } from "../../repositories/support.repository.ts";
 import { requireSuperadmin } from "./admin-clinic.service.ts";
 
-function withClinicName(
-  ticket: {
-    id: string;
-    clinicId: string;
-    subject: string;
-    body: string;
-    category: string;
-    status: string;
-    createdByName: string;
-    createdAt: string;
-    updatedAt: string;
-    replies: Array<{ id: string; authorRole: "owner" | "receptionist" | "superadmin"; authorName: string; body: string; createdAt: string }>;
-  },
-  clinicName: string,
-) {
+function withClinicName(ticket: SupportTicket, clinicName: string) {
   return {
     id: ticket.id,
     clinicId: ticket.clinicId,
