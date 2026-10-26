@@ -2,13 +2,14 @@ import { transaction } from "../../db/database.ts";
 import { PLAN_LIMITS, type StaffRecord } from "../../domain.ts";
 import { clinicOf } from "../../lib/access.ts";
 import { AppError } from "../../lib/errors.ts";
+import { hashPassword, temporaryPassword } from "../../lib/password.ts";
 import { getClinicToday, isValidIsoDate, timeToMinutes } from "../../lib/dates.ts";
 import { applyPlanCompliance } from "../../lib/plan-compliance.ts";
 import { toE164 } from "../../lib/phone.ts";
 import { findClinicById } from "../../repositories/clinic.repository.ts";
 import {
   findDoctor,
-  insertDoctor,
+  insertDoctorForStaff,
   type DoctorRecord,
   insertLeave,
   deleteLeave,
@@ -20,6 +21,8 @@ import {
   enforceDoctorActiveSeats,
 } from "../../repositories/doctor.repository.ts";
 import { listBookedOnDate } from "../../repositories/appointment.repository.ts";
+import { findStaffByEmail, insertStaff } from "../../repositories/staff.repository.ts";
+import { sendDoctorLoginEmail } from "../email/mail.service.ts";
 import type { NotificationService } from "../whatsapp/notification.service.ts";
 
 export function createDoctorService(notifications: NotificationService) {
@@ -39,6 +42,7 @@ export function createDoctorService(notifications: NotificationService) {
       staff: StaffRecord,
       input: {
         name: string;
+        email: string;
         specialty: string | null;
         avgConsultMinutes: number;
         whatsappPhone?: string | null;
@@ -75,24 +79,54 @@ export function createDoctorService(notifications: NotificationService) {
         throw new AppError(400, `Dedicated doctor WhatsApp lines require Pro or Enterprise. Your ${limits.label} plan uses the shared reception line.`);
       }
       const phone = input.whatsappPhone?.trim() ? toE164(input.whatsappPhone, clinic?.country || "IN") : null;
+      const email = input.email.trim().toLowerCase();
+      if (await findStaffByEmail(email)) {
+        throw new AppError(409, "This email already has a ClinicTurn login. Use the doctor's own email.");
+      }
+      const password = temporaryPassword();
       const id = crypto.randomUUID();
-      await insertDoctor({
-        id,
-        clinicId,
-        name: input.name.trim(),
-        specialty: input.specialty,
-        avgConsultMinutes: input.avgConsultMinutes,
-        whatsappPhone: phone,
-        qualification: input.qualification?.trim() || null,
-        experienceYears: input.experienceYears ?? null,
-        registrationNumber: input.registrationNumber?.trim() || null,
-        consultationFee: input.consultationFee ?? null,
-        followUpFee: input.followUpFee ?? null,
-        roomNumber: input.roomNumber?.trim() || null,
-        bio: input.bio?.trim() || null,
-        photoUrl: input.photoUrl?.trim() || null,
+      const staffId = crypto.randomUUID();
+      await transaction(async () => {
+        await insertStaff({
+          id: staffId,
+          clinicId,
+          role: "doctor",
+          name: input.name.trim(),
+          email,
+          passwordHash: hashPassword(password),
+        });
+        await insertDoctorForStaff({
+          id,
+          clinicId,
+          staffId,
+          name: input.name.trim(),
+          specialty: input.specialty,
+          avgConsultMinutes: input.avgConsultMinutes,
+          whatsappPhone: phone,
+          qualification: input.qualification?.trim() || null,
+          experienceYears: input.experienceYears ?? null,
+          registrationNumber: input.registrationNumber?.trim() || null,
+          consultationFee: input.consultationFee ?? null,
+          followUpFee: input.followUpFee ?? null,
+          roomNumber: input.roomNumber?.trim() || null,
+          bio: input.bio?.trim() || null,
+          photoUrl: input.photoUrl?.trim() || null,
+        });
       });
-      return { id };
+      const loginUrl = `${(process.env.CLINIC_APP_URL || "http://localhost:3002").replace(/\/$/, "")}/login`;
+      const passwordSent = await sendDoctorLoginEmail({
+        to: email,
+        doctorName: input.name.trim(),
+        clinicName: clinic?.name || "your clinic",
+        password,
+        loginUrl,
+      });
+      return {
+        id,
+        loginEmail: email,
+        passwordSent,
+        ...(passwordSent ? {} : { temporaryPassword: password }),
+      };
     },
 
     async enforcePlanSeats(staff: StaffRecord, keepActiveIds: string[]) {

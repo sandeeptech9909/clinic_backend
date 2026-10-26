@@ -8,10 +8,11 @@ import { readToken, signToken } from "../../lib/token.ts";
 import { detectCountryFromPhone, getCountryDefaults, toE164 } from "../../lib/phone.ts";
 import { isValidTimeZone } from "../../lib/dates.ts";
 import { findClinicById, findClinicByPhone, findClinicBySlug, insertClinic, updateClinic } from "../../repositories/clinic.repository.ts";
-import { insertDoctor, listDoctors, replaceSchedules } from "../../repositories/doctor.repository.ts";
+import { consumeEmailVerification, hasPendingEmailVerification, issueEmailVerification } from "../../repositories/email-verification.repository.ts";
 import { consumePasswordReset, issuePasswordReset } from "../../repositories/password-reset.repository.ts";
 import { findStaffByEmail, findStaffById, insertStaff, listDirectory, rotatePassword } from "../../repositories/staff.repository.ts";
-import { sendClinicWelcomeEmail, sendPasswordResetEmail, sendPlanRequestEmail } from "../email/mail.service.ts";
+import { listDoctors } from "../../repositories/doctor.repository.ts";
+import { sendClinicVerifyEmail, sendClinicWelcomeEmail, sendPasswordResetEmail, sendPlanRequestEmail } from "../email/mail.service.ts";
 import {
   getEffectiveSubscriptionStatus,
   getTrialDaysRemaining,
@@ -37,6 +38,9 @@ export function createAuthService(secret: string) {
         }
         if (staff.role === "receptionist" && !PLAN_LIMITS[clinic?.plan || "starter"].allowReceptionistLogins) {
           throw new AppError(403, "Reception logins need Pro or Enterprise. This clinic is on Starter.");
+        }
+        if (await hasPendingEmailVerification(staff.id)) {
+          throw new AppError(403, "Verify the clinic email before signing in. Open the link we sent, or ask for a new one from the sign-in page.");
         }
       }
       return { token: signToken(staff.id, secret, staff.tokenVersion), staff: publicStaff(staff) };
@@ -301,6 +305,7 @@ export function createAuthService(secret: string) {
           trialDays: clinic.trialDays,
           isTrialExpired: trialExpired,
           trialDaysRemaining,
+          needsPlanChoice: clinic.needsPlanChoice,
           allowDedicatedWhatsApp: limits.allowDedicatedWhatsApp,
           allowTvDisplay: limits.allowTvDisplay,
           allowGoogleReview: limits.allowGoogleReview,
@@ -371,12 +376,10 @@ export function createAuthService(secret: string) {
 
       const clinicId = randomUUID();
       const ownerId = randomUUID();
-      const doctorId = randomUUID();
       const trialDays = TRIAL_DAYS;
       const trialEndsAt = new Date(Date.now() + trialDays * 24 * 60 * 60 * 1000).toISOString();
 
       await transaction(async () => {
-        // 1. Provision the clinic on a 2-month Pro trial. One trial per email and mobile.
         await insertClinic({
           id: clinicId,
           slug,
@@ -388,6 +391,7 @@ export function createAuthService(secret: string) {
           subscriptionStatus: "trialing",
           trialEndsAt,
           trialDays,
+          planChosenAt: null,
           country,
           currency,
           currencySymbol,
@@ -396,7 +400,6 @@ export function createAuthService(secret: string) {
           phoneCountryCode,
         });
 
-        // 2. Create Owner Staff Record
         await insertStaff({
           id: ownerId,
           clinicId,
@@ -405,76 +408,75 @@ export function createAuthService(secret: string) {
           email,
           passwordHash: hashPassword(input.ownerPassword),
         });
-
-        // 3. Provision Initial Primary Consulting Doctor & Weekly Schedules
-        await insertDoctor({
-          id: doctorId,
-          clinicId,
-          name: input.ownerName.trim(),
-          specialty: input.specialty?.trim() || "General Physician",
-          avgConsultMinutes: 10,
-          whatsappPhone: normalizedPhone,
-          consultationFee: country === "US" ? 50 : 500,
-        });
-
-        // Standard Mon-Sat morning & evening clinic shifts
-        await replaceSchedules(
-          doctorId,
-          [1, 2, 3, 4, 5, 6].map((weekday) => ({
-            weekday,
-            startTime: "09:00",
-            endTime: "13:00",
-            maxTokens: 30,
-          })),
-        );
       });
 
       const clinic = await findClinicById(clinicId);
       if (!clinic) throw new AppError(500, "Clinic creation could not be verified");
 
-      // 4. Send Welcome Registration Email with Trial Information
-      let welcomeEmailSent = false;
+      const token = await issueEmailVerification(ownerId);
+      const appBase = (process.env.CLINIC_APP_URL || "http://localhost:3002").replace(/\/$/, "");
+      let verificationEmailSent = false;
       try {
-        await sendClinicWelcomeEmail({
-          clinic,
-          ownerName: input.ownerName.trim(),
-          ownerEmail: email,
-          phone: normalizedPhone,
-          trialEndsAt,
+        verificationEmailSent = await sendClinicVerifyEmail({
+          to: email,
+          clinicName: clinic.name,
+          verifyUrl: `${appBase}/verify-email?token=${encodeURIComponent(token)}`,
         });
-        welcomeEmailSent = true;
       } catch (err) {
-        console.error("[AUTH SERVICE] Could not dispatch welcome email:", err);
+        console.error("[AUTH SERVICE] Could not dispatch verification email:", err);
       }
 
-      // 5. Sign JWT Auth Token for Seamless Instant Login
-      const token = signToken(ownerId, secret, 0);
-
       return {
-        token,
-        staff: {
-          id: ownerId,
-          name: input.ownerName.trim(),
-          role: "owner" as const,
-          clinicId,
-          doctorId,
-        },
-        clinic: {
-          id: clinic.id,
-          slug: clinic.slug,
-          name: clinic.name,
-          plan: clinic.plan || "pro",
-          bookingLink:
-            clinic.whatsappChannelType === "dedicated" && clinic.whatsappDisplayPhone
-              ? `https://wa.me/${clinic.whatsappDisplayPhone.replace(/\D/g, "")}?text=${encodeURIComponent("Hi")}`
-              : `https://wa.me/${(process.env.WHATSAPP_SHARED_PHONE || clinic.phone || "").replace(/\D/g, "")}?text=${encodeURIComponent(`BOOK ${clinic.slug}`)}`,
-          subscriptionStatus: clinic.subscriptionStatus,
-          trialEndsAt: clinic.trialEndsAt,
-          trialDays: clinic.trialDays,
-          isTrialExpired: false,
-        },
-        welcomeEmailSent,
+        verificationRequired: true as const,
+        email,
+        clinicName: clinic.name,
+        verificationEmailSent,
       };
+    },
+    async verifyEmail(token: string) {
+      const staffId = await consumeEmailVerification(token);
+      if (!staffId) throw new AppError(400, "This verification link is invalid or has expired");
+      const staff = await findStaffById(staffId);
+      if (!staff) throw new AppError(400, "This verification link is invalid or has expired");
+      return { token: signToken(staff.id, secret, staff.tokenVersion), staff: publicStaff(staff) };
+    },
+    async resendVerification(email: string) {
+      const staff = await findStaffByEmail(email.trim());
+      if (!staff || !(await hasPendingEmailVerification(staff.id))) {
+        await verifyDecoyPassword(email);
+        return { ok: true as const };
+      }
+      const clinic = staff.clinicId ? await findClinicById(staff.clinicId) : undefined;
+      const token = await issueEmailVerification(staff.id);
+      const appBase = (process.env.CLINIC_APP_URL || "http://localhost:3002").replace(/\/$/, "");
+      await sendClinicVerifyEmail({
+        to: staff.email,
+        clinicName: clinic?.name || "your clinic",
+        verifyUrl: `${appBase}/verify-email?token=${encodeURIComponent(token)}`,
+      });
+      return { ok: true as const };
+    },
+    async choosePlan(staff: StaffRecord, plan: ClinicPlan) {
+      if (staff.role !== "owner") throw new AppError(403, "Only the clinic owner can choose a plan");
+      const clinic = await findClinicById(clinicOf(staff));
+      if (!clinic) throw new AppError(404, "Clinic not found");
+      if (!clinic.needsPlanChoice) return this.settings(staff);
+      await updateClinic(clinic.id, { planChosenAt: new Date().toISOString() });
+      if (plan === "pro") {
+        try {
+          await sendClinicWelcomeEmail({
+            clinic,
+            ownerName: staff.name,
+            ownerEmail: staff.email,
+            phone: clinic.phone || "",
+            trialEndsAt: clinic.trialEndsAt || new Date(Date.now() + TRIAL_DAYS * 24 * 60 * 60 * 1000).toISOString(),
+          });
+        } catch (err) {
+          console.error("[AUTH SERVICE] Could not dispatch trial email:", err);
+        }
+        return this.settings(staff);
+      }
+      return this.requestPlanChange(staff, plan);
     },
   };
 }

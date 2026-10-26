@@ -2,7 +2,7 @@ import { z } from "zod/v4";
 import type { AppInstance } from "../types.ts";
 import { isoDateField, optionalHttpUrl } from "../../lib/validation.ts";
 import { doctorsResponseSchema } from "../../schemas/clinic/doctor.schema.ts";
-import { createdResponseSchema, okResponseSchema, sentResponseSchema } from "../../schemas/common.schema.ts";
+import { okResponseSchema, sentResponseSchema } from "../../schemas/common.schema.ts";
 import type { createDoctorController } from "../../controllers/clinic/doctor.controller.ts";
 
 type DoctorController = ReturnType<typeof createDoctorController>;
@@ -51,6 +51,7 @@ export function registerDoctorRoutes(app: AppInstance, controller: DoctorControl
       schema: {
         body: z.object({
           name: z.string().trim().min(2).max(120),
+          email: z.string().max(254).pipe(z.email()),
           specialty: z.string().max(120).nullable(),
           avgConsultMinutes: z.number().int().min(1).max(240),
           whatsappPhone: z.string().max(32).nullable().optional(),
@@ -63,7 +64,14 @@ export function registerDoctorRoutes(app: AppInstance, controller: DoctorControl
           bio: z.string().max(1000).nullable().optional(),
           photoUrl: optionalHttpUrl.nullable().optional(),
         }),
-        response: { 200: createdResponseSchema },
+        response: {
+          200: z.object({
+            id: z.string(),
+            loginEmail: z.string(),
+            passwordSent: z.boolean(),
+            temporaryPassword: z.string().optional(),
+          }),
+        },
       },
     },
     async (request) => controller.createDoctor(request.headers.authorization, request.body),

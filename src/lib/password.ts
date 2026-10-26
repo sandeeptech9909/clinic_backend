@@ -1,5 +1,13 @@
 import { randomBytes, scrypt, scryptSync, timingSafeEqual } from "node:crypto";
 
+const TEMP_PASSWORD_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
+
+/** A password the owner never types. It is emailed to a new doctor. */
+export function temporaryPassword(): string {
+  const bytes = randomBytes(12);
+  return Array.from(bytes, (byte) => TEMP_PASSWORD_ALPHABET[byte % TEMP_PASSWORD_ALPHABET.length]).join("");
+}
+
 export function hashPassword(password: string): string {
   const salt = randomBytes(16).toString("hex");
   const hash = scryptSync(password, salt, 32).toString("hex");

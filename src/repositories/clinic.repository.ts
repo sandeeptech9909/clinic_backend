@@ -57,6 +57,8 @@ export type ClinicRecord = {
   dateFormat: ClinicDateFormat;
   phoneCountryCode: string;
   planRequest: PlanRequest | null;
+  /** True only for a new self-serve clinic that has not picked a plan yet. */
+  needsPlanChoice: boolean;
   expiryMail: ExpiryMail | null;
   lastPaymentAt: string | null;
   lastPaymentPlan: ClinicPlan | null;
@@ -99,6 +101,7 @@ type ClinicDoc = {
   dateFormat?: ClinicDateFormat;
   phoneCountryCode?: string;
   planRequest?: PlanRequest | null;
+  planChosenAt?: string | null;
   expiryMail?: ExpiryMail | null;
   lastPaymentAt?: string | null;
   lastPaymentPlan?: ClinicPlan | null;
@@ -149,6 +152,7 @@ function mapClinic(row: ClinicDoc): ClinicRecord {
     dateFormat,
     phoneCountryCode,
     planRequest: row.planRequest ?? null,
+    needsPlanChoice: Object.prototype.hasOwnProperty.call(row, "planChosenAt") && !row.planChosenAt,
     expiryMail: row.expiryMail ?? null,
     lastPaymentAt: row.lastPaymentAt ?? null,
     lastPaymentPlan: row.lastPaymentPlan ?? null,
@@ -223,6 +227,7 @@ export async function insertClinic(input: {
   subscriptionStatus?: ClinicSubscriptionStatus;
   trialEndsAt?: string | null;
   trialDays?: number;
+  planChosenAt?: string | null;
 }) {
   const now = new Date().toISOString();
   const country = (input.country === "US" ? "US" : "IN") as ClinicCountry;
@@ -273,6 +278,7 @@ export async function insertClinic(input: {
       dateFormat,
       phoneCountryCode,
       createdAt: now,
+      ...(input.planChosenAt !== undefined ? { planChosenAt: input.planChosenAt } : {}),
     },
     mongoOptions(),
   );
@@ -314,6 +320,7 @@ export async function updateClinic(
     dateFormat?: ClinicDateFormat;
     phoneCountryCode?: string;
     planRequest?: PlanRequest | null;
+    planChosenAt?: string | null;
     expiryMail?: ExpiryMail | null;
     lastPaymentAt?: string | null;
     lastPaymentPlan?: ClinicPlan | null;
@@ -352,6 +359,7 @@ export async function updateClinic(
   if (input.phoneCountryCode !== undefined) updateFields.phoneCountryCode = input.phoneCountryCode;
   if (input.plan !== undefined && input.planRequest === undefined) updateFields.planRequest = null;
   if (input.planRequest !== undefined) updateFields.planRequest = input.planRequest;
+  if (input.planChosenAt !== undefined) updateFields.planChosenAt = input.planChosenAt;
   if (input.expiryMail !== undefined) updateFields.expiryMail = input.expiryMail;
   if (input.lastPaymentAt !== undefined) updateFields.lastPaymentAt = input.lastPaymentAt;
   if (input.lastPaymentPlan !== undefined) updateFields.lastPaymentPlan = input.lastPaymentPlan;

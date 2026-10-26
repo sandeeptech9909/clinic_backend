@@ -8,7 +8,7 @@ export type OutboxEmailDoc = {
   clinicId: string;
   to: string;
   subject: string;
-  template: "welcome_trial" | "trial_reminder" | "general" | "password_reset" | "plan_request";
+  template: "welcome_trial" | "trial_reminder" | "general" | "password_reset" | "plan_request" | "verify_email" | "doctor_login";
   contentHtml: string;
   contentText: string;
   status: "sent" | "delivered" | "failed";
@@ -61,7 +61,7 @@ export async function sendClinicWelcomeEmail(params: SendClinicWelcomeEmailParam
 }> {
   const { clinic, ownerName, ownerEmail, trialEndsAt } = params;
   const expiryFormatted = formatTrialExpiry(trialEndsAt, clinic.dateFormat);
-  const subject = `🏥 Welcome to ClinicTurn, Dr. ${singleLine(ownerName)}! Your 2-month free trial is active`;
+  const subject = `Welcome to ClinicTurn — the 2-month Pro trial for ${singleLine(clinic.name)} is on`;
 
   // The reception desk lives in the clinic app; the TV display lives in the landing app.
   const deskUrl = process.env.CLINIC_APP_URL || "http://localhost:3002";
@@ -119,7 +119,7 @@ export async function sendClinicWelcomeEmail(params: SendClinicWelcomeEmailParam
         <span class="trial-pill">✨ 2-month Pro trial active</span>
       </div>
 
-      <div class="salutation">Welcome aboard, Dr. ${escapeHtml(ownerName)}!</div>
+      <div class="salutation">Welcome, ${escapeHtml(ownerName)}.</div>
       <p class="lead-text">
         Your medical practice <strong>${escapeHtml(clinic.name)}</strong> is now officially provisioned on ClinicTurn. 
         You have complete, unrestricted access to the Reception Desk, Live Smart TV Lobby, and WhatsApp automated queue tokens for the next 60 days.
@@ -166,7 +166,7 @@ export async function sendClinicWelcomeEmail(params: SendClinicWelcomeEmailParam
       <div class="steps-list">
         <div class="step-item">
           <div class="step-num">1</div>
-          <div><strong>Place Counter QR:</strong> Open Clinic Settings &gt; QR Code. Print and place on reception desk so patients can scan and join the queue.</div>
+          <div><strong>Add doctors from the desk:</strong> The clinic starts empty. Add each doctor inside ClinicTurn. Their own login password is emailed to them.</div>
         </div>
         <div class="step-item">
           <div class="step-num">2</div>
@@ -194,7 +194,7 @@ export async function sendClinicWelcomeEmail(params: SendClinicWelcomeEmailParam
   `.trim();
 
   const contentText = `
-Welcome to ClinicTurn, Dr. ${ownerName}!
+Welcome to ClinicTurn, ${ownerName}.
 Your 2-month free trial is active.
 
 Practice Name: ${clinic.name}
@@ -209,7 +209,7 @@ Live Access URLs:
 ${waBookingUrl ? `- WhatsApp Booking: ${waBookingUrl}` : ""}
 
 Quick Launch Steps:
-1. Log in to your desk and print the Reception Counter QR code.
+1. Log in with the clinic email, then add doctors from the desk. Each doctor gets a separate login by email.
 2. Open ${tvUrl} on any waiting room TV or tablet.
 3. Start issuing walk-in patient queue passes.
 
@@ -334,6 +334,59 @@ async function dispatchMail(input: {
 
   console.log(`[EMAIL SERVICE] ${input.template} ${delivered ? "delivered via Resend" : "stored in outbox"}`);
   return delivered;
+}
+
+export async function sendClinicVerifyEmail(input: { to: string; clinicName: string; verifyUrl: string }): Promise<boolean> {
+  const clinicName = singleLine(input.clinicName);
+  const subject = `Verify ${clinicName} on ClinicTurn`;
+  const html = `
+<!DOCTYPE html>
+<html lang="en"><body style="font-family: sans-serif; color: #0f172a;">
+  <p>Confirm this address as the clinic login for <strong>${escapeHtml(clinicName)}</strong>.</p>
+  <p><a href="${escapeHtml(input.verifyUrl)}">Verify clinic email</a></p>
+  <p>The link expires in 24 hours. After it opens, sign in with this clinic email and choose a plan. Doctors are added later from inside the desk.</p>
+</body></html>`.trim();
+  const text = `Confirm ${clinicName} on ClinicTurn.\nVerify this clinic email within 24 hours:\n${input.verifyUrl}\nThen sign in with this clinic email and choose a plan. Doctors are added from inside the desk.`;
+  return dispatchMail({
+    clinicId: null,
+    to: input.to,
+    subject,
+    template: "verify_email",
+    html,
+    text,
+    storeHtml: false,
+  });
+}
+
+export async function sendDoctorLoginEmail(input: {
+  to: string;
+  doctorName: string;
+  clinicName: string;
+  password: string;
+  loginUrl: string;
+}): Promise<boolean> {
+  const doctorName = singleLine(input.doctorName);
+  const clinicName = singleLine(input.clinicName);
+  const subject = `Your ${clinicName} doctor login`;
+  const html = `
+<!DOCTYPE html>
+<html lang="en"><body style="font-family: sans-serif; color: #0f172a;">
+  <p>Hello ${escapeHtml(doctorName)},</p>
+  <p>${escapeHtml(clinicName)} created a doctor login for you.</p>
+  <p>Email: ${escapeHtml(input.to)}<br/>Password: ${escapeHtml(input.password)}</p>
+  <p><a href="${escapeHtml(input.loginUrl)}">Sign in to the clinic desk</a></p>
+  <p>Sign in, then change this password from your account.</p>
+</body></html>`.trim();
+  const text = `Hello ${doctorName},\n${clinicName} created your doctor login.\nEmail: ${input.to}\nPassword: ${input.password}\nSign in: ${input.loginUrl}\nChange this password after you sign in.`;
+  return dispatchMail({
+    clinicId: null,
+    to: input.to,
+    subject,
+    template: "doctor_login",
+    html,
+    text,
+    storeHtml: false,
+  });
 }
 
 export async function sendPasswordResetEmail(input: { to: string; name: string; resetUrl: string }): Promise<boolean> {

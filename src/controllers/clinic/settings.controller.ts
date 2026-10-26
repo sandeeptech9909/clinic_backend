@@ -32,5 +32,7 @@ export function createSettingsController(auth: AuthService, actor: ActorFn) {
     ) => auth.updateSettings(await actor(header), body),
     requestPlanChange: async (header: string | undefined, plan: "starter" | "pro" | "enterprise") =>
       auth.requestPlanChange(await actor(header), plan),
+    choosePlan: async (header: string | undefined, plan: "starter" | "pro" | "enterprise") =>
+      auth.choosePlan(await actor(header), plan),
   };
 }

@@ -55,8 +55,38 @@ export function registerAuthRoutes(app: AppInstance, controller: AuthController)
     async (request, reply) => {
       assertRateLimit(`register:ip:${request.ip}`, 10, 60 * 60_000);
       const result = await controller.register(request.body);
+      return result;
+    },
+  );
+
+  app.post(
+    "/auth/verify-email",
+    {
+      schema: {
+        body: z.object({ token: z.string().min(20).max(200) }),
+        response: { 200: loginResponseSchema },
+      },
+    },
+    async (request, reply) => {
+      assertRateLimit(`verify:ip:${request.ip}`, 20, 60 * 60_000);
+      const result = await controller.verifyEmail(request.body.token);
       reply.header("Set-Cookie", sessionCookie(result.token, request));
       return result;
+    },
+  );
+
+  app.post(
+    "/auth/resend-verification",
+    {
+      schema: {
+        body: z.object({ email: emailField }),
+        response: { 200: okResponseSchema },
+      },
+    },
+    async (request) => {
+      assertRateLimit(`resend:ip:${request.ip}`, 8, 60 * 60_000);
+      assertRateLimit(`resend:acct:${request.body.email.trim().toLowerCase()}`, 5, 60 * 60_000);
+      return controller.resendVerification(request.body.email);
     },
   );
 

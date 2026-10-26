@@ -52,6 +52,7 @@ export const settingsResponseSchema = staffSchema.extend({
       trialDays: z.number().default(60),
       isTrialExpired: z.boolean().default(false),
       trialDaysRemaining: z.number().default(0),
+      needsPlanChoice: z.boolean().default(false),
       allowDedicatedWhatsApp: z.boolean().default(false),
       allowTvDisplay: z.boolean().default(false),
       allowGoogleReview: z.boolean().default(false),
@@ -109,18 +110,8 @@ export const registerClinicBodySchema = z.object({
 });
 
 export const registerClinicResponseSchema = z.object({
-  token: z.string(),
-  staff: staffSchema,
-  clinic: z.object({
-    id: z.string(),
-    slug: z.string(),
-    name: z.string(),
-    plan: z.string(),
-    bookingLink: z.string(),
-    subscriptionStatus: z.string(),
-    trialEndsAt: z.string().nullable(),
-    trialDays: z.number(),
-    isTrialExpired: z.boolean().default(false),
-  }),
-  welcomeEmailSent: z.boolean(),
+  verificationRequired: z.literal(true),
+  email: z.string(),
+  clinicName: z.string(),
+  verificationEmailSent: z.boolean(),
 });

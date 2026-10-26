@@ -48,4 +48,15 @@ export function registerSettingsRoutes(app: AppInstance, controller: SettingsCon
     },
     async (request) => controller.requestPlanChange(request.headers.authorization, request.body.plan),
   );
+
+  app.post(
+    "/settings/choose-plan",
+    {
+      schema: {
+        body: z.object({ plan: z.enum(["starter", "pro", "enterprise"]) }),
+        response: { 200: settingsResponseSchema },
+      },
+    },
+    async (request) => controller.choosePlan(request.headers.authorization, request.body.plan),
+  );
 }

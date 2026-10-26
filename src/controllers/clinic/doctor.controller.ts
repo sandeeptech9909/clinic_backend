@@ -13,6 +13,7 @@ export function createDoctorController(doctors: DoctorService, actor: ActorFn) {
       header: string | undefined,
       body: {
         name: string;
+        email: string;
         specialty: string | null;
         avgConsultMinutes: number;
         whatsappPhone?: string | null;
