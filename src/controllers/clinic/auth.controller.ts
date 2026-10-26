@@ -10,6 +10,7 @@ export function createAuthController(auth: AuthService, actor: ActorFn) {
     register: (body: Parameters<AuthService["registerClinic"]>[0]) => auth.registerClinic(body),
     verifyEmail: (token: string) => auth.verifyEmail(token),
     verifyEmailCode: (email: string, code: string) => auth.verifyEmailCode(email, code),
+    setupPassword: (setupToken: string, password: string) => auth.setupPassword(setupToken, password),
     resendVerification: (email: string) => auth.resendVerification(email),
     me: async (header: string | undefined) => auth.settings(await actor(header)),
     changePassword: async (

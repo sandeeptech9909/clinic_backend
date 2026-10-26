@@ -240,7 +240,7 @@ Need help? Contact ${SUPPORT_EMAIL} or reply directly to this email.
       subject,
       html: contentHtml,
       text: contentText,
-    });
+    }, true);
   }
 
   // Record in MongoDB Outbox for audit & retry resilience
@@ -276,28 +276,80 @@ Need help? Contact ${SUPPORT_EMAIL} or reply directly to this email.
   return { id, to: ownerEmail, subject, delivered };
 }
 
-async function postToResend(body: { from: string; to: string[]; subject: string; html: string; text: string }) {
+function resendHeaders() {
+  return {
+    Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
+    "Content-Type": "application/json",
+  };
+}
+
+/** A previous bounce blocks every later mail to that inbox. A person asking for a code should get one more try. */
+async function liftSuppression(address: string) {
+  const target = address.trim().toLowerCase();
+  if (!target) return;
+  const list = await fetch("https://api.resend.com/suppressions", {
+    headers: resendHeaders(),
+    signal: AbortSignal.timeout(8_000),
+  });
+  if (!list.ok) return;
+  const body = await list.json() as { data?: { id: string; email: string }[] };
+  const match = (body.data ?? []).find((row) => row.email.trim().toLowerCase() === target);
+  if (!match) return;
+  await fetch(`https://api.resend.com/suppressions/${match.id}`, {
+    method: "DELETE",
+    headers: resendHeaders(),
+    signal: AbortSignal.timeout(8_000),
+  });
+}
+
+async function deliveryEvent(id: string): Promise<string> {
+  await new Promise((resolve) => setTimeout(resolve, 900));
+  const res = await fetch(`https://api.resend.com/emails/${id}`, {
+    headers: resendHeaders(),
+    signal: AbortSignal.timeout(8_000),
+  });
+  if (!res.ok) return "";
+  const body = await res.json() as { last_event?: string | null };
+  return body.last_event ?? "";
+}
+
+function inboxAccepted(event: string) {
+  return event !== "bounced" && event !== "suppressed" && event !== "complained";
+}
+
+async function postToResend(
+  body: { from: string; to: string[]; subject: string; html: string; text: string },
+  lift = false,
+) {
   if (!process.env.RESEND_API_KEY) return false;
   try {
+    if (lift && body.to[0]) await liftSuppression(body.to[0]);
     const res = await fetch("https://api.resend.com/emails", {
       method: "POST",
-      headers: {
-        Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
-        "Content-Type": "application/json",
-      },
+      headers: resendHeaders(),
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(8_000),
     });
-    if (res.ok) return true;
-    const detail = await res.text();
-    let message = detail.slice(0, 180);
-    try {
-      const parsed = JSON.parse(detail) as { message?: string };
-      if (parsed.message) message = parsed.message.slice(0, 180);
-    } catch {
-      // Keep the short raw body.
+    if (!res.ok) {
+      const detail = await res.text();
+      let message = detail.slice(0, 180);
+      try {
+        const parsed = JSON.parse(detail) as { message?: string };
+        if (parsed.message) message = parsed.message.slice(0, 180);
+      } catch {
+        // Keep the short raw body.
+      }
+      console.error(`[EMAIL SERVICE] Resend rejected the message (${res.status}): ${message}`);
+      return false;
     }
-    console.error(`[EMAIL SERVICE] Resend rejected the message (${res.status}): ${message}`);
+    const created = await res.json() as { id?: string };
+    if (!created.id) return true;
+    const event = await deliveryEvent(created.id);
+    if (!inboxAccepted(event)) {
+      console.error(`[EMAIL SERVICE] Inbox did not accept the message (${event || "unknown"})`);
+      return false;
+    }
+    return true;
   } catch (err) {
     console.error(`[EMAIL SERVICE] Resend dispatch error: ${err instanceof Error ? err.name : "error"}`);
   }
@@ -312,6 +364,8 @@ async function dispatchMail(input: {
   html: string;
   text: string;
   storeHtml: boolean;
+  /** Ask Resend to try again when an earlier bounce blocked this inbox. */
+  liftSuppression?: boolean;
 }): Promise<boolean> {
   let delivered = false;
   if (process.env.RESEND_API_KEY) {
@@ -321,7 +375,7 @@ async function dispatchMail(input: {
       subject: input.subject,
       html: input.html,
       text: input.text,
-    });
+    }, input.liftSuppression === true);
   }
 
   try {
@@ -350,7 +404,7 @@ async function dispatchMail(input: {
 export async function sendClinicVerifyEmail(input: { to: string; clinicName: string; verifyUrl: string; code: string }): Promise<boolean> {
   const clinicName = singleLine(input.clinicName);
   const code = singleLine(input.code);
-  const subject = `${code} is your ClinicTurn code`;
+  const subject = "Your ClinicTurn verification code";
   const html = `
 <!DOCTYPE html>
 <html lang="en"><body style="font-family: sans-serif; color: #0f172a;">
@@ -364,6 +418,7 @@ export async function sendClinicVerifyEmail(input: { to: string; clinicName: str
     to: input.to,
     subject,
     template: "verify_email",
+    liftSuppression: true,
     html,
     text,
     storeHtml: false,
@@ -391,6 +446,7 @@ export async function sendDoctorLoginEmail(input: {
 </body></html>`.trim();
   const text = `Hello ${doctorName},\n${clinicName} created your doctor login.\nEmail: ${input.to}\nPassword: ${input.password}\nSign in: ${input.loginUrl}\nChange this password after you sign in.`;
   return dispatchMail({
+    liftSuppression: true,
     clinicId: null,
     to: input.to,
     subject,
@@ -414,6 +470,7 @@ export async function sendPasswordResetEmail(input: { to: string; name: string; 
 </body></html>`.trim();
   const text = `Hello ${name},\nUse this link within one hour to choose a new password:\n${input.resetUrl}\nIf you did not ask for this, ignore the email.`;
   return dispatchMail({
+    liftSuppression: true,
     clinicId: null,
     to: input.to,
     subject,
@@ -421,6 +478,29 @@ export async function sendPasswordResetEmail(input: { to: string; name: string; 
     html,
     text,
     storeHtml: false,
+  });
+}
+
+export async function sendClinicOpenedEmail(input: {
+  to: string;
+  clinicName: string;
+  slug: string;
+  plan: "starter" | "pro" | "enterprise";
+  loginUrl: string;
+}): Promise<boolean> {
+  const label = input.plan === "enterprise" ? "Enterprise" : input.plan === "starter" ? "Starter" : "Pro";
+  const subject = `${singleLine(input.clinicName)} is on ${label}`;
+  const text = `${input.clinicName} is on the ${label} plan. Booking code: BOOK ${input.slug}. Desk: ${input.loginUrl}`;
+  const html = `<p><strong>${escapeHtml(input.clinicName)}</strong> is on the <strong>${label}</strong> plan.</p><p>Booking code: <strong>BOOK ${escapeHtml(input.slug)}</strong></p><p><a href="${escapeHtml(input.loginUrl)}">Open the clinic desk</a></p>`;
+  return dispatchMail({
+    liftSuppression: true,
+    clinicId: null,
+    to: input.to,
+    subject,
+    template: "general",
+    html,
+    text,
+    storeHtml: true,
   });
 }
 
@@ -446,6 +526,7 @@ export async function sendPlanRequestEmail(input: {
 </body></html>`.trim();
   const text = `${input.requestedByName} (${input.requestedByEmail}) asked to move ${input.clinicName} (${input.clinicSlug}) from ${input.currentPlan} to ${input.requestedPlan}. Mobile: ${input.phone || "not set"}. Accept it in admin: ${input.adminUrl}`;
   return dispatchMail({
+    liftSuppression: true,
     clinicId: null,
     to: input.to,
     subject,
@@ -473,6 +554,7 @@ export async function sendPlanDecisionEmail(input: {
     ? `Hello ${input.name}, ${input.clinicName} is now on the ${input.plan} plan.`
     : `Hello ${input.name}, the plan change for ${input.clinicName} was not accepted.`;
   return dispatchMail({
+    liftSuppression: true,
     clinicId: null,
     to: input.to,
     subject,

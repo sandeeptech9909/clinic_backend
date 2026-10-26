@@ -30,6 +30,18 @@ import {
   updateDoctor,
 } from "../../repositories/doctor.repository.ts";
 import { findStaffByEmail, insertStaff, listDirectory } from "../../repositories/staff.repository.ts";
+import {
+  applyClinicAccessHold,
+  hardDeleteClinic,
+  hardDeleteDoctor,
+  hardDeleteStaff,
+  restoreClinic,
+  restoreDoctor,
+  restoreStaff,
+  softDeleteClinic,
+  softDeleteDoctor,
+  softDeleteStaff,
+} from "../../repositories/clinic-lifecycle.repository.ts";
 
 const slugPattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
@@ -45,7 +57,7 @@ export function createAdminClinicService() {
     },
     async doctors(staff: StaffRecord) {
       requireSuperadmin(staff);
-      const [allDoctors, clinics] = await Promise.all([listAllDoctors(), listClinics()]);
+      const [allDoctors, clinics] = await Promise.all([listAllDoctors({ includeArchived: true }), listClinics()]);
       const clinicMap = new Map(clinics.map((c) => [c.id, c]));
       const enrichedDoctors = await Promise.all(
         allDoctors.map(async (doc) => {
@@ -75,6 +87,7 @@ export function createAdminClinicService() {
             roomNumber: doc.roomNumber ?? null,
             bio: doc.bio ?? null,
             photoUrl: doc.photoUrl ?? null,
+            deletedAt: doc.deletedAt,
             schedules,
             leaves,
           };
@@ -171,8 +184,8 @@ export function createAdminClinicService() {
       requireSuperadmin(staff);
       const clinic = (await clinicRows()).find((row) => row.id === clinicId);
       if (!clinic) throw new AppError(404, "Clinic not found");
-      const directory = await listDirectory();
-      const rawDoctors = await listDoctors(clinicId);
+      const directory = await listDirectory({ includeArchived: true });
+      const rawDoctors = await listDoctors(clinicId, { includeArchived: true });
       const doctors = await Promise.all(
         rawDoctors.map(async (doctor) => {
           const [schedules, leaves] = await Promise.all([
@@ -193,6 +206,7 @@ export function createAdminClinicService() {
             roomNumber: doctor.roomNumber ?? null,
             bio: doctor.bio ?? null,
             photoUrl: doctor.photoUrl ?? null,
+            deletedAt: doctor.deletedAt,
             schedules,
             leaves,
           };
@@ -202,7 +216,13 @@ export function createAdminClinicService() {
         clinic,
         staff: directory
           .filter((row) => row.clinicId === clinicId && row.role !== "superadmin")
-          .map((row) => ({ id: row.id, name: row.name, email: row.email, role: row.role as "owner" | "receptionist" | "doctor" })),
+          .map((row) => ({
+            id: row.id,
+            name: row.name,
+            email: row.email,
+            role: row.role as "owner" | "receptionist" | "doctor",
+            deletedAt: row.deletedAt,
+          })),
         doctors,
       };
     },
@@ -239,6 +259,7 @@ export function createAdminClinicService() {
       requireSuperadmin(staff);
       const existingClinic = await findClinicById(clinicId);
       if (!existingClinic) throw new AppError(404, "Clinic not found");
+      if (existingClinic.deletedAt) throw new AppError(409, "Restore this clinic before changing it");
       if (input.turnAlertAhead < 1 || input.turnAlertAhead > 5) throw new AppError(400, "Turn alert must be between 1 and 5");
       if (input.whatsappPhoneNumberId?.trim()) {
         const existing = await findClinicByWhatsappPhoneNumberId(input.whatsappPhoneNumberId.trim());
@@ -309,8 +330,67 @@ export function createAdminClinicService() {
 
       // Strip Pro/Enterprise-only setup so the clinic engine matches the new plan.
       await applyPlanCompliance(clinicId);
+      if (input.status && input.status !== existingClinic.status) {
+        await applyClinicAccessHold(clinicId, input.status, existingClinic.status);
+      }
 
       return this.clinic(staff, clinicId);
+    },
+    async archiveClinic(actor: StaffRecord, clinicId: string, reason: string) {
+      requireSuperadmin(actor);
+      const clinic = await findClinicById(clinicId);
+      if (!clinic) throw new AppError(404, "Clinic not found");
+      await softDeleteClinic(clinicId, reason);
+      return this.clinic(actor, clinicId);
+    },
+    async restoreArchivedClinic(actor: StaffRecord, clinicId: string) {
+      requireSuperadmin(actor);
+      await restoreClinic(clinicId);
+      return this.clinic(actor, clinicId);
+    },
+    async destroyClinic(actor: StaffRecord, clinicId: string, confirmName: string) {
+      requireSuperadmin(actor);
+      const clinic = await findClinicById(clinicId);
+      if (!clinic) throw new AppError(404, "Clinic not found");
+      if (confirmName.trim() !== clinic.name) throw new AppError(400, "Type the clinic name exactly to delete it");
+      await hardDeleteClinic(clinicId);
+      return { ok: true as const };
+    },
+    async archiveDoctor(actor: StaffRecord, clinicId: string, doctorId: string) {
+      requireSuperadmin(actor);
+      await softDeleteDoctor(clinicId, doctorId);
+      return { ok: true as const };
+    },
+    async restoreArchivedDoctor(actor: StaffRecord, clinicId: string, doctorId: string) {
+      requireSuperadmin(actor);
+      const clinic = await findClinicById(clinicId);
+      if (!clinic) throw new AppError(404, "Clinic not found");
+      if (clinic.deletedAt) throw new AppError(409, "Restore the clinic first");
+      await restoreDoctor(clinicId, doctorId);
+      return { ok: true as const };
+    },
+    async destroyDoctor(actor: StaffRecord, clinicId: string, doctorId: string) {
+      requireSuperadmin(actor);
+      await hardDeleteDoctor(clinicId, doctorId);
+      return { ok: true as const };
+    },
+    async archiveStaff(actor: StaffRecord, clinicId: string, staffId: string) {
+      requireSuperadmin(actor);
+      await softDeleteStaff(clinicId, staffId);
+      return { ok: true as const };
+    },
+    async destroyStaff(actor: StaffRecord, clinicId: string, staffId: string) {
+      requireSuperadmin(actor);
+      await hardDeleteStaff(clinicId, staffId);
+      return { ok: true as const };
+    },
+    async restoreArchivedStaff(actor: StaffRecord, clinicId: string, staffId: string) {
+      requireSuperadmin(actor);
+      const clinic = await findClinicById(clinicId);
+      if (!clinic) throw new AppError(404, "Clinic not found");
+      if (clinic.deletedAt) throw new AppError(409, "Restore the clinic first");
+      await restoreStaff(clinicId, staffId);
+      return { ok: true as const };
     },
     async acceptPlanRequest(staff: StaffRecord, clinicId: string) {
       requireSuperadmin(staff);
@@ -628,11 +708,12 @@ export function createAdminClinicService() {
 }
 
 export async function clinicRows() {
-  const [clinics, directory] = await Promise.all([listClinics(), listDirectory()]);
+  const [clinics, directory] = await Promise.all([listClinics(), listDirectory({ includeArchived: true })]);
   return Promise.all(
     clinics.map(async (clinic) => {
       const people = directory.filter((row) => row.clinicId === clinic.id);
-      const owner = people.find((row) => row.role === "owner");
+      const livePeople = people.filter((row) => !row.deletedAt);
+      const owner = livePeople.find((row) => row.role === "owner") ?? people.find((row) => row.role === "owner");
       const doctors = await listDoctors(clinic.id);
       return {
         id: clinic.id,
@@ -657,7 +738,7 @@ export async function clinicRows() {
         bannerUrl: clinic.bannerUrl ?? null,
         ownerName: owner?.name ?? null,
         ownerEmail: owner?.email ?? null,
-        staffCount: people.length,
+        staffCount: livePeople.length,
         doctorCount: doctors.length,
         country: clinic.country || "IN",
         currency: clinic.currency || "INR",
@@ -670,6 +751,7 @@ export async function clinicRows() {
         trialDaysRemaining: getTrialDaysRemaining(clinic),
         isTrialExpired: isTrialExpired(clinic),
         planRequest: clinic.planRequest ?? null,
+        deletedAt: clinic.deletedAt,
       };
     }),
   );

@@ -10,12 +10,14 @@ type StaffDoc = {
   email: string;
   passwordHash: string;
   tokenVersion?: number;
+  passwordSet?: boolean;
+  deletedAt?: string | null;
 };
 
 type DoctorLink = { _id: string; staffId: string | null };
 
 async function mapStaff(row: StaffDoc): Promise<StaffRecord> {
-  const doctor = await collection<DoctorLink>("doctors").findOne({ staffId: row._id }, mongoOptions());
+  const doctor = await collection<DoctorLink>("doctors").findOne({ staffId: row._id, deletedAt: null }, mongoOptions());
   return {
     id: row._id,
     clinicId: row.clinicId,
@@ -24,7 +26,9 @@ async function mapStaff(row: StaffDoc): Promise<StaffRecord> {
     email: row.email,
     passwordHash: row.passwordHash,
     tokenVersion: row.tokenVersion ?? 0,
+    passwordSet: row.passwordSet !== false,
     doctorId: doctor?._id ?? null,
+    deletedAt: row.deletedAt ?? null,
   };
 }
 
@@ -45,6 +49,7 @@ export async function insertStaff(input: {
   name: string;
   email: string;
   passwordHash: string;
+  passwordSet?: boolean;
 }) {
   const email = input.email.trim().toLowerCase();
   await collection<StaffDoc & { emailKey: string }>("staff").insertOne(
@@ -56,6 +61,7 @@ export async function insertStaff(input: {
       email,
       emailKey: email,
       passwordHash: input.passwordHash,
+      ...(input.passwordSet === false ? { passwordSet: false } : {}),
       tokenVersion: 0,
     },
     mongoOptions(),
@@ -65,7 +71,7 @@ export async function insertStaff(input: {
 export async function rotatePassword(staffId: string, passwordHash: string): Promise<number> {
   await collection<StaffDoc>("staff").updateOne(
     { _id: staffId },
-    { $set: { passwordHash }, $inc: { tokenVersion: 1 } },
+    { $set: { passwordHash, passwordSet: true }, $inc: { tokenVersion: 1 } },
     mongoOptions(),
   );
   const updated = await findStaffById(staffId);
@@ -73,7 +79,7 @@ export async function rotatePassword(staffId: string, passwordHash: string): Pro
 }
 
 export async function listClinicStaff(clinicId: string) {
-  const rows = await collection<StaffDoc>("staff").find({ clinicId }, mongoOptions()).toArray();
+  const rows = await collection<StaffDoc>("staff").find({ clinicId, deletedAt: null }, mongoOptions()).toArray();
   return rows.map((row) => ({
     id: row._id,
     name: row.name,
@@ -82,14 +88,17 @@ export async function listClinicStaff(clinicId: string) {
   }));
 }
 
-export async function listDirectory() {
-  const rows = await collection<StaffDoc>("staff").find({}, mongoOptions()).toArray();
+export async function listDirectory(options?: { includeArchived?: boolean }) {
+  const rows = await collection<StaffDoc>("staff")
+    .find(options?.includeArchived ? {} : { deletedAt: null }, mongoOptions())
+    .toArray();
   return rows.map((row) => ({
     id: row._id,
     clinicId: row.clinicId,
     role: row.role,
     name: row.name,
     email: row.email,
+    deletedAt: row.deletedAt ?? null,
   }));
 }
 

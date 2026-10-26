@@ -144,5 +144,23 @@ export function createAdminClinicController(adminClinic: AdminClinicService, act
       doctorId: string,
       leaveDate: string,
     ) => adminClinic.deleteDoctorLeave(await actor(header), clinicId, doctorId, leaveDate),
+    archiveClinic: async (header: string | undefined, clinicId: string, reason: string) =>
+      adminClinic.archiveClinic(await actor(header), clinicId, reason),
+    restoreClinic: async (header: string | undefined, clinicId: string) =>
+      adminClinic.restoreArchivedClinic(await actor(header), clinicId),
+    destroyClinic: async (header: string | undefined, clinicId: string, confirmName: string) =>
+      adminClinic.destroyClinic(await actor(header), clinicId, confirmName),
+    archiveDoctor: async (header: string | undefined, clinicId: string, doctorId: string) =>
+      adminClinic.archiveDoctor(await actor(header), clinicId, doctorId),
+    restoreDoctor: async (header: string | undefined, clinicId: string, doctorId: string) =>
+      adminClinic.restoreArchivedDoctor(await actor(header), clinicId, doctorId),
+    destroyDoctor: async (header: string | undefined, clinicId: string, doctorId: string) =>
+      adminClinic.destroyDoctor(await actor(header), clinicId, doctorId),
+    archiveStaff: async (header: string | undefined, clinicId: string, staffId: string) =>
+      adminClinic.archiveStaff(await actor(header), clinicId, staffId),
+    destroyStaff: async (header: string | undefined, clinicId: string, staffId: string) =>
+      adminClinic.destroyStaff(await actor(header), clinicId, staffId),
+    restoreStaff: async (header: string | undefined, clinicId: string, staffId: string) =>
+      adminClinic.restoreArchivedStaff(await actor(header), clinicId, staffId),
   };
 }

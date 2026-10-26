@@ -65,6 +65,7 @@ export type ClinicRecord = {
   lastPaymentAmount: number | null;
   lastPaymentCurrency: ClinicCurrency | null;
   lastPaymentRef: string | null;
+  deletedAt: string | null;
 };
 
 type ClinicDoc = {
@@ -108,6 +109,7 @@ type ClinicDoc = {
   lastPaymentAmount?: number | null;
   lastPaymentCurrency?: ClinicCurrency | null;
   lastPaymentRef?: string | null;
+  deletedAt?: string | null;
 };
 
 function mapClinic(row: ClinicDoc): ClinicRecord {
@@ -159,6 +161,7 @@ function mapClinic(row: ClinicDoc): ClinicRecord {
     lastPaymentAmount: row.lastPaymentAmount ?? null,
     lastPaymentCurrency: row.lastPaymentCurrency ?? null,
     lastPaymentRef: row.lastPaymentRef ?? null,
+    deletedAt: row.deletedAt ?? null,
   };
 }
 
@@ -327,6 +330,7 @@ export async function updateClinic(
     lastPaymentAmount?: number | null;
     lastPaymentCurrency?: ClinicCurrency | null;
     lastPaymentRef?: string | null;
+    deletedAt?: string | null;
   },
 ) {
   const updateFields: Record<string, unknown> = {};
@@ -366,6 +370,7 @@ export async function updateClinic(
   if (input.lastPaymentAmount !== undefined) updateFields.lastPaymentAmount = input.lastPaymentAmount;
   if (input.lastPaymentCurrency !== undefined) updateFields.lastPaymentCurrency = input.lastPaymentCurrency;
   if (input.lastPaymentRef !== undefined) updateFields.lastPaymentRef = input.lastPaymentRef;
+  if (input.deletedAt !== undefined) updateFields.deletedAt = input.deletedAt;
 
   await collection<ClinicDoc>("clinics").updateOne(
     { _id: id },

@@ -97,7 +97,6 @@ export const registerClinicBodySchema = z.object({
   slug: z.string().trim().min(2).max(40),
   ownerName: z.string().trim().min(2).max(120),
   ownerEmail: emailField,
-  ownerPassword: passwordField,
   phone: z.string().min(8).max(32),
   specialty: z.string().max(120).nullable().optional(),
   address: z.string().max(300).nullable().optional(),
@@ -107,6 +106,7 @@ export const registerClinicBodySchema = z.object({
   dateFormat: z.enum(["DD/MM/YYYY", "MM/DD/YYYY"]).optional(),
   timezone: timeZoneField.optional(),
   phoneCountryCode: z.string().regex(/^\+\d{1,4}$/).optional(),
+  plan: z.enum(["starter", "pro", "enterprise"]).optional(),
 });
 
 export const registerClinicResponseSchema = z.object({
@@ -114,4 +114,15 @@ export const registerClinicResponseSchema = z.object({
   email: z.string(),
   clinicName: z.string(),
   verificationEmailSent: z.boolean(),
+  plan: z.enum(["starter", "pro", "enterprise"]),
+  slug: z.string(),
 });
+
+export const verifyOutcomeSchema = z.union([
+  loginResponseSchema,
+  z.object({
+    passwordRequired: z.literal(true),
+    setupToken: z.string(),
+    email: z.string(),
+  }),
+]);

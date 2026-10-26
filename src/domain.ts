@@ -58,7 +58,10 @@ export type StaffRecord = {
   passwordHash: string;
   /** Incremented on password change so tokens signed before the change stop working. */
   tokenVersion: number;
+  /** False until a new clinic chooses a password after the email code. Missing means the password is already set. */
+  passwordSet: boolean;
   doctorId: string | null;
+  deletedAt: string | null;
 };
 
 export type ClinicStatus = "active" | "inactive" | "suspended";

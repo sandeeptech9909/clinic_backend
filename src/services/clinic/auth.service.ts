@@ -4,7 +4,7 @@ import { transaction } from "../../db/database.ts";
 import { clinicOf } from "../../lib/access.ts";
 import { AppError } from "../../lib/errors.ts";
 import { hashPassword, verifyDecoyPassword, verifyPasswordAsync } from "../../lib/password.ts";
-import { readToken, signToken } from "../../lib/token.ts";
+import { readToken, signSetupToken, signToken } from "../../lib/token.ts";
 import { detectCountryFromPhone, getCountryDefaults, toE164 } from "../../lib/phone.ts";
 import { isValidTimeZone } from "../../lib/dates.ts";
 import { findClinicById, findClinicByPhone, findClinicBySlug, insertClinic, updateClinic } from "../../repositories/clinic.repository.ts";
@@ -12,7 +12,7 @@ import { consumeEmailCode, consumeEmailVerification, hasDeliveredPendingVerifica
 import { consumePasswordReset, issuePasswordReset } from "../../repositories/password-reset.repository.ts";
 import { findStaffByEmail, findStaffById, insertStaff, listDirectory, rotatePassword } from "../../repositories/staff.repository.ts";
 import { listDoctors } from "../../repositories/doctor.repository.ts";
-import { sendClinicVerifyEmail, sendClinicWelcomeEmail, sendPasswordResetEmail, sendPlanRequestEmail } from "../email/mail.service.ts";
+import { sendClinicOpenedEmail, sendClinicVerifyEmail, sendClinicWelcomeEmail, sendPasswordResetEmail, sendPlanRequestEmail } from "../email/mail.service.ts";
 import {
   getEffectiveSubscriptionStatus,
   getTrialDaysRemaining,
@@ -23,6 +23,12 @@ export function createAuthService(secret: string) {
   return {
     async login(email: string, password: string) {
       const staff = await findStaffByEmail(email.trim());
+      if (staff?.deletedAt) {
+        throw new AppError(403, "This login has been removed. Ask ClinicTurn to restore it.");
+      }
+      if (staff && !staff.passwordSet) {
+        throw new AppError(403, "Finish clinic setup. Enter the code from the clinic email, then choose a password.");
+      }
       const passwordOk = staff
         ? await verifyPasswordAsync(password, staff.passwordHash)
         : await verifyDecoyPassword(password);
@@ -32,15 +38,18 @@ export function createAuthService(secret: string) {
       if (staff.role !== "superadmin" && staff.clinicId) {
         const clinic = await findClinicById(staff.clinicId);
         if (clinic && clinic.status !== "active") {
-          const statusWord = clinic.status === "suspended" ? "suspended" : "inactive";
+          const statusWord = clinic.deletedAt ? "archived" : clinic.status === "suspended" ? "suspended" : "inactive";
           const reason = clinic.statusReason ? `: ${clinic.statusReason}` : ". Please contact your administrator.";
           throw new AppError(403, `This clinic account is currently ${statusWord}${reason}`);
+        }
+        if (staff.deletedAt) {
+          throw new AppError(403, "This login has been removed. Ask ClinicTurn to restore it.");
         }
         if (staff.role === "receptionist" && !PLAN_LIMITS[clinic?.plan || "starter"].allowReceptionistLogins) {
           throw new AppError(403, "Reception logins need Pro or Enterprise. This clinic is on Starter.");
         }
         if (await hasDeliveredPendingVerification(staff.id)) {
-          throw new AppError(403, "Verify the clinic email before signing in. Open the link we sent, or ask for a new one from the sign-in page.");
+          throw new AppError(403, "Verify the clinic email before signing in. Enter the code on this page, or send a new one.");
         }
       }
       return { token: signToken(staff.id, secret, staff.tokenVersion), staff: publicStaff(staff) };
@@ -66,11 +75,13 @@ export function createAuthService(secret: string) {
       const staff = await findStaffById(payload.staffId);
       if (!staff) throw new AppError(401, "Sign in again");
       if ((payload.v ?? 0) !== staff.tokenVersion) throw new AppError(401, "Sign in again");
+      if (payload.purpose === "setup") throw new AppError(401, "Choose a password to finish clinic setup");
+      if (staff.deletedAt) throw new AppError(401, "Sign in again");
       // A suspended or deactivated clinic must lose access to tokens it already holds,
       // not only the ability to sign in again.
       if (staff.role !== "superadmin" && staff.clinicId) {
         const clinic = await findClinicById(staff.clinicId);
-        if (!clinic) throw new AppError(401, "Sign in again");
+        if (!clinic || clinic.deletedAt) throw new AppError(401, "Sign in again");
         if (clinic.status !== "active") {
           const statusWord = clinic.status === "suspended" ? "suspended" : "inactive";
           throw new AppError(403, `This clinic account is currently ${statusWord}. Please contact your administrator.`);
@@ -334,7 +345,6 @@ export function createAuthService(secret: string) {
       slug: string;
       ownerName: string;
       ownerEmail: string;
-      ownerPassword: string;
       phone: string;
       specialty?: string | null;
       address?: string | null;
@@ -344,6 +354,7 @@ export function createAuthService(secret: string) {
       dateFormat?: "DD/MM/YYYY" | "MM/DD/YYYY";
       timezone?: string;
       phoneCountryCode?: string;
+      plan?: ClinicPlan;
     }) {
       const slug = input.slug.trim().toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-|-$/g, "");
       if (slug.length < 2) {
@@ -355,10 +366,7 @@ export function createAuthService(secret: string) {
 
       const email = input.ownerEmail.trim().toLowerCase();
       if (await findStaffByEmail(email)) {
-        throw new AppError(409, "This email already has a ClinicTurn account. Each email gets one free trial. Please log in.");
-      }
-      if (input.ownerPassword.length < 8) {
-        throw new AppError(400, "Password must be at least 8 characters");
+        throw new AppError(409, "This email already started a ClinicTurn clinic. Send the code again from the sign-in page if the password is not set yet.");
       }
 
       const detectedCountry = detectCountryFromPhone(input.phone);
@@ -366,7 +374,7 @@ export function createAuthService(secret: string) {
       const defaults = getCountryDefaults(country);
       const normalizedPhone = toE164(input.phone, country);
       if (await findClinicByPhone(normalizedPhone)) {
-        throw new AppError(409, "This mobile number already has a ClinicTurn clinic. Each mobile number gets one free trial. Sign in with that account.");
+        throw new AppError(409, "This mobile number already has a ClinicTurn clinic. Each mobile number can open one clinic. Sign in with that account.");
       }
       const currency = input.currency || defaults.currency;
       const currencySymbol = input.currencySymbol || defaults.currencySymbol;
@@ -376,8 +384,9 @@ export function createAuthService(secret: string) {
 
       const clinicId = randomUUID();
       const ownerId = randomUUID();
-      const trialDays = TRIAL_DAYS;
-      const trialEndsAt = new Date(Date.now() + trialDays * 24 * 60 * 60 * 1000).toISOString();
+      const plan: ClinicPlan = input.plan === "starter" || input.plan === "enterprise" ? input.plan : "pro";
+      const trialDays = plan === "pro" ? TRIAL_DAYS : 0;
+      const trialEndsAt = plan === "pro" ? new Date(Date.now() + trialDays * 24 * 60 * 60 * 1000).toISOString() : null;
 
       await transaction(async () => {
         await insertClinic({
@@ -386,12 +395,12 @@ export function createAuthService(secret: string) {
           name: input.clinicName.trim(),
           address: input.address?.trim() || null,
           phone: normalizedPhone,
-          plan: "pro",
+          plan,
           status: "active",
-          subscriptionStatus: "trialing",
+          subscriptionStatus: plan === "pro" ? "trialing" : "active",
           trialEndsAt,
           trialDays,
-          planChosenAt: null,
+          planChosenAt: new Date().toISOString(),
           country,
           currency,
           currencySymbol,
@@ -406,7 +415,8 @@ export function createAuthService(secret: string) {
           role: "owner",
           name: input.ownerName.trim(),
           email,
-          passwordHash: hashPassword(input.ownerPassword),
+          passwordHash: hashPassword(randomUUID()),
+          passwordSet: false,
         });
       });
 
@@ -433,6 +443,8 @@ export function createAuthService(secret: string) {
         email,
         clinicName: clinic.name,
         verificationEmailSent,
+        plan: clinic.plan || plan,
+        slug: clinic.slug,
       };
     },
     async verifyEmailCode(email: string, code: string) {
@@ -445,18 +457,66 @@ export function createAuthService(secret: string) {
       if (result === "expired") throw new AppError(400, "That code has expired. Send a new one.");
       if (result === "locked") throw new AppError(429, "Too many tries. Send a new code.");
       if (result !== "ok") throw new AppError(400, "That code is not correct.");
-      return { token: signToken(staff.id, secret, staff.tokenVersion), staff: publicStaff(staff) };
+      return this.afterEmailConfirmed(staff);
     },
     async verifyEmail(token: string) {
       const staffId = await consumeEmailVerification(token);
       if (!staffId) throw new AppError(400, "This verification link is invalid or has expired");
       const staff = await findStaffById(staffId);
       if (!staff) throw new AppError(400, "This verification link is invalid or has expired");
+      return this.afterEmailConfirmed(staff);
+    },
+    afterEmailConfirmed(staff: StaffRecord) {
+      if (!staff.passwordSet) {
+        return {
+          passwordRequired: true as const,
+          setupToken: signSetupToken(staff.id, secret, staff.tokenVersion),
+          email: staff.email,
+        };
+      }
       return { token: signToken(staff.id, secret, staff.tokenVersion), staff: publicStaff(staff) };
+    },
+    async setupPassword(setupToken: string, password: string) {
+      if (password.length < 8) throw new AppError(400, "Password must be at least 8 characters");
+      const payload = readToken(setupToken, secret);
+      if (payload.purpose !== "setup") throw new AppError(401, "This setup link is not valid. Send a new code.");
+      const staff = await findStaffById(payload.staffId);
+      if (!staff || (payload.v ?? 0) !== staff.tokenVersion) throw new AppError(401, "Send a new code and try again.");
+      if (staff.passwordSet) throw new AppError(409, "This clinic already has a password. Sign in.");
+      const tokenVersion = await rotatePassword(staff.id, hashPassword(password));
+      const latest = await findStaffById(staff.id);
+      if (!latest) throw new AppError(401, "Send a new code and try again.");
+      const clinic = latest.clinicId ? await findClinicById(latest.clinicId) : undefined;
+      if (clinic) {
+        try {
+          if (clinic.plan === "pro" && clinic.subscriptionStatus === "trialing") {
+            await sendClinicWelcomeEmail({
+              clinic,
+              ownerName: latest.name,
+              ownerEmail: latest.email,
+              phone: clinic.phone || "",
+              trialEndsAt: clinic.trialEndsAt || new Date(Date.now() + TRIAL_DAYS * 24 * 60 * 60 * 1000).toISOString(),
+            });
+          } else {
+            const appBase = (process.env.CLINIC_APP_URL || "http://localhost:3002").replace(/\/$/, "");
+            await sendClinicOpenedEmail({
+              to: latest.email,
+              clinicName: clinic.name,
+              slug: clinic.slug,
+              plan: clinic.plan === "enterprise" ? "enterprise" : "starter",
+              loginUrl: `${appBase}/login`,
+            });
+          }
+        } catch (err) {
+          console.error("[AUTH SERVICE] Could not dispatch the clinic email:", err);
+        }
+      }
+      return { token: signToken(latest.id, secret, tokenVersion), staff: publicStaff(latest) };
     },
     async resendVerification(email: string) {
       const staff = await findStaffByEmail(email.trim());
-      if (!staff || !(await hasPendingEmailVerification(staff.id))) {
+      const pending = staff ? await hasPendingEmailVerification(staff.id) : false;
+      if (!staff || staff.deletedAt || (staff.passwordSet && !pending)) {
         await verifyDecoyPassword(email);
         return { ok: true as const, sent: false };
       }

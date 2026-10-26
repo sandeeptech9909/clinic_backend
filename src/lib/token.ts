@@ -5,11 +5,20 @@ type TokenPayload = {
   staffId: string;
   /** Matches `staff.tokenVersion`. Missing on tokens issued before versioning existed, treated as 0. */
   v?: number;
+  /** Setup tokens can only choose a password. They cannot open the clinic desk. */
+  purpose?: "setup";
   exp: number;
 };
 
 export function signToken(staffId: string, secret: string, tokenVersion = 0, now = Date.now()): string {
   const payload: TokenPayload = { staffId, v: tokenVersion, exp: now + 7 * 24 * 60 * 60 * 1000 };
+  const body = Buffer.from(JSON.stringify(payload)).toString("base64url");
+  const signature = createHmac("sha256", secret).update(body).digest("base64url");
+  return `${body}.${signature}`;
+}
+
+export function signSetupToken(staffId: string, secret: string, tokenVersion = 0, now = Date.now()): string {
+  const payload: TokenPayload = { staffId, v: tokenVersion, purpose: "setup", exp: now + 30 * 60 * 1000 };
   const body = Buffer.from(JSON.stringify(payload)).toString("base64url");
   const signature = createHmac("sha256", secret).update(body).digest("base64url");
   return `${body}.${signature}`;

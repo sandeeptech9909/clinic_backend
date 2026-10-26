@@ -44,6 +44,7 @@ export const adminClinicSchema = z.object({
     })
     .nullable()
     .optional(),
+  deletedAt: z.string().nullable().default(null),
 });
 
 export const adminClinicsResponseSchema = z.object({
@@ -58,6 +59,7 @@ export const adminClinicResponseSchema = z.object({
       name: z.string(),
       email: z.string(),
       role: z.enum(["owner", "receptionist", "doctor"]),
+      deletedAt: z.string().nullable().default(null),
     }),
   ),
   doctors: z.array(
@@ -74,6 +76,7 @@ export const adminClinicResponseSchema = z.object({
       followUpFee: z.number().nullable().optional(),
       roomNumber: z.string().nullable().optional(),
       bio: z.string().nullable().optional(),
+      deletedAt: z.string().nullable().default(null),
       schedules: z.array(
         z.object({
           id: z.string(),
@@ -116,6 +119,7 @@ export const adminDoctorListItemSchema = z.object({
   followUpFee: z.number().nullable().optional(),
   roomNumber: z.string().nullable().optional(),
   bio: z.string().nullable().optional(),
+  deletedAt: z.string().nullable().default(null),
   schedules: z.array(
     z.object({
       id: z.string(),

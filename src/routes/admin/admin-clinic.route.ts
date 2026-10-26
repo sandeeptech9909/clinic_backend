@@ -275,4 +275,106 @@ export function registerAdminClinicRoutes(app: AppInstance, controller: AdminCli
     },
     async (request) => controller.adminCreateStaff(header(request.headers.authorization), request.params.clinicId, request.body),
   );
+
+  app.post(
+    "/admin/clinics/:clinicId/archive",
+    {
+      schema: {
+        params: z.object({ clinicId: z.string().uuid() }),
+        body: z.object({ reason: z.string().max(300).optional() }),
+        response: { 200: adminClinicResponseSchema },
+      },
+    },
+    async (request) => controller.archiveClinic(header(request.headers.authorization), request.params.clinicId, request.body.reason ?? ""),
+  );
+
+  app.post(
+    "/admin/clinics/:clinicId/restore",
+    {
+      schema: {
+        params: z.object({ clinicId: z.string().uuid() }),
+        response: { 200: adminClinicResponseSchema },
+      },
+    },
+    async (request) => controller.restoreClinic(header(request.headers.authorization), request.params.clinicId),
+  );
+
+  app.delete(
+    "/admin/clinics/:clinicId",
+    {
+      schema: {
+        params: z.object({ clinicId: z.string().uuid() }),
+        body: z.object({ confirmName: z.string().min(2).max(120) }),
+        response: { 200: okResponseSchema },
+      },
+    },
+    async (request) =>
+      controller.destroyClinic(header(request.headers.authorization), request.params.clinicId, request.body.confirmName),
+  );
+
+  app.post(
+    "/admin/clinics/:clinicId/doctors/:doctorId/archive",
+    {
+      schema: {
+        params: z.object({ clinicId: z.string().uuid(), doctorId: z.string().uuid() }),
+        response: { 200: okResponseSchema },
+      },
+    },
+    async (request) => controller.archiveDoctor(header(request.headers.authorization), request.params.clinicId, request.params.doctorId),
+  );
+
+  app.post(
+    "/admin/clinics/:clinicId/doctors/:doctorId/restore",
+    {
+      schema: {
+        params: z.object({ clinicId: z.string().uuid(), doctorId: z.string().uuid() }),
+        response: { 200: okResponseSchema },
+      },
+    },
+    async (request) => controller.restoreDoctor(header(request.headers.authorization), request.params.clinicId, request.params.doctorId),
+  );
+
+  app.delete(
+    "/admin/clinics/:clinicId/doctors/:doctorId",
+    {
+      schema: {
+        params: z.object({ clinicId: z.string().uuid(), doctorId: z.string().uuid() }),
+        response: { 200: okResponseSchema },
+      },
+    },
+    async (request) => controller.destroyDoctor(header(request.headers.authorization), request.params.clinicId, request.params.doctorId),
+  );
+
+  app.post(
+    "/admin/clinics/:clinicId/staff/:staffId/archive",
+    {
+      schema: {
+        params: z.object({ clinicId: z.string().uuid(), staffId: z.string().uuid() }),
+        response: { 200: okResponseSchema },
+      },
+    },
+    async (request) => controller.archiveStaff(header(request.headers.authorization), request.params.clinicId, request.params.staffId),
+  );
+
+  app.post(
+    "/admin/clinics/:clinicId/staff/:staffId/restore",
+    {
+      schema: {
+        params: z.object({ clinicId: z.string().uuid(), staffId: z.string().uuid() }),
+        response: { 200: okResponseSchema },
+      },
+    },
+    async (request) => controller.restoreStaff(header(request.headers.authorization), request.params.clinicId, request.params.staffId),
+  );
+
+  app.delete(
+    "/admin/clinics/:clinicId/staff/:staffId",
+    {
+      schema: {
+        params: z.object({ clinicId: z.string().uuid(), staffId: z.string().uuid() }),
+        response: { 200: okResponseSchema },
+      },
+    },
+    async (request) => controller.destroyStaff(header(request.headers.authorization), request.params.clinicId, request.params.staffId),
+  );
 }

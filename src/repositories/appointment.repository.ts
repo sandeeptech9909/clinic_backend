@@ -180,7 +180,7 @@ export async function markFollowUpRecalled(appointmentId: string) {
 
 export async function listDayAppointments(doctorId: string, visitDate: string) {
   const rows = await collection<AppointmentDoc>("appointments")
-    .find({ doctorId, visitDate }, mongoOptions())
+    .find({ doctorId, visitDate, deletedAt: null }, mongoOptions())
     .sort({ tokenNo: 1 })
     .toArray();
   return hydrate(rows);
@@ -188,7 +188,7 @@ export async function listDayAppointments(doctorId: string, visitDate: string) {
 
 export async function findAppointment(clinicId: string, appointmentId: string) {
   const row = await collection<AppointmentDoc>("appointments").findOne(
-    { _id: appointmentId, clinicId },
+    { _id: appointmentId, clinicId, deletedAt: null },
     mongoOptions(),
   );
   const [mapped] = row ? await hydrate([row]) : [];
@@ -228,7 +228,7 @@ export async function autoClosePastAppointments(clinicId: string, todayDate: str
 export async function nextToken(doctorId: string, visitDate: string) {
   // Check maximum existing tokenNo on this specific visitDate for this doctor
   const latest = await collection<AppointmentDoc>("appointments")
-    .find({ doctorId, visitDate }, mongoOptions())
+    .find({ doctorId, visitDate, deletedAt: null }, mongoOptions())
     .sort({ tokenNo: -1 })
     .limit(1)
     .toArray();
@@ -378,7 +378,7 @@ export async function activeAppointmentsForPhone(phone: string) {
     .find({ phoneE164: phone, deletedAt: null }, mongoOptions())
     .toArray();
   const rows = await collection<AppointmentDoc>("appointments")
-    .find({ patientId: { $in: patients.map((row) => row._id) }, status: { $in: ACTIVE_STATUSES } }, mongoOptions())
+    .find({ patientId: { $in: patients.map((row) => row._id) }, status: { $in: ACTIVE_STATUSES }, deletedAt: null }, mongoOptions())
     .sort({ visitDate: 1, tokenNo: 1 })
     .toArray();
   return hydrate(rows);
@@ -386,7 +386,7 @@ export async function activeAppointmentsForPhone(phone: string) {
 
 export async function listBookedOnDate(doctorId: string, visitDate: string) {
   const rows = await collection<AppointmentDoc>("appointments")
-    .find({ doctorId, visitDate, status: { $in: ACTIVE_STATUSES } }, mongoOptions())
+    .find({ doctorId, visitDate, status: { $in: ACTIVE_STATUSES }, deletedAt: null }, mongoOptions())
     .sort({ tokenNo: 1 })
     .toArray();
   return hydrate(rows);
@@ -424,7 +424,7 @@ export async function listClinicAppointments(
   clinicId: string,
   filter: { doctorId?: string; visitDate?: string; fromDate?: string; toDate?: string },
 ) {
-  const query: Record<string, unknown> = { clinicId };
+  const query: Record<string, unknown> = { clinicId, deletedAt: null };
   if (filter.doctorId && filter.doctorId !== "all") query.doctorId = filter.doctorId;
   if (filter.visitDate) query.visitDate = filter.visitDate;
   else if (filter.fromDate && filter.toDate) {

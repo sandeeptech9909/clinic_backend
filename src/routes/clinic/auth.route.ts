@@ -10,6 +10,7 @@ import {
   registerClinicBodySchema,
   registerClinicResponseSchema,
   settingsResponseSchema,
+  verifyOutcomeSchema,
 } from "../../schemas/clinic/auth.schema.ts";
 import type { createAuthController } from "../../controllers/clinic/auth.controller.ts";
 
@@ -64,13 +65,13 @@ export function registerAuthRoutes(app: AppInstance, controller: AuthController)
     {
       schema: {
         body: z.object({ token: z.string().min(20).max(200) }),
-        response: { 200: loginResponseSchema },
+        response: { 200: verifyOutcomeSchema },
       },
     },
     async (request, reply) => {
       assertRateLimit(`verify:ip:${request.ip}`, 20, 60 * 60_000);
       const result = await controller.verifyEmail(request.body.token);
-      reply.header("Set-Cookie", sessionCookie(result.token, request));
+      if ("token" in result && result.token) reply.header("Set-Cookie", sessionCookie(result.token, request));
       return result;
     },
   );
@@ -80,13 +81,29 @@ export function registerAuthRoutes(app: AppInstance, controller: AuthController)
     {
       schema: {
         body: z.object({ email: emailField, code: z.string().regex(/^\d{6}$/) }),
-        response: { 200: loginResponseSchema },
+        response: { 200: verifyOutcomeSchema },
       },
     },
     async (request, reply) => {
       assertRateLimit(`verify-code:ip:${request.ip}`, 20, 10 * 60_000);
       assertRateLimit(`verify-code:acct:${request.body.email.trim().toLowerCase()}`, 8, 10 * 60_000);
       const result = await controller.verifyEmailCode(request.body.email, request.body.code);
+      if ("token" in result && result.token) reply.header("Set-Cookie", sessionCookie(result.token, request));
+      return result;
+    },
+  );
+
+  app.post(
+    "/auth/setup-password",
+    {
+      schema: {
+        body: z.object({ setupToken: z.string().min(20).max(500), password: passwordField }),
+        response: { 200: loginResponseSchema },
+      },
+    },
+    async (request, reply) => {
+      assertRateLimit(`setup:ip:${request.ip}`, 10, 60 * 60_000);
+      const result = await controller.setupPassword(request.body.setupToken, request.body.password);
       reply.header("Set-Cookie", sessionCookie(result.token, request));
       return result;
     },

@@ -9,7 +9,7 @@ const OPS_EMAIL = "info@buildbysandeep.dev";
 /** One mail each on the clinic-local day that is 2 days before the trial ends, and the day before. */
 export async function sendPlanExpiryNotices(now = new Date()) {
   const clinics = await listClinics();
-  const due = clinics.filter((clinic) => noticeDay(clinic, now) !== null);
+  const due = clinics.filter((clinic) => !clinic.deletedAt && noticeDay(clinic, now) !== null);
   if (due.length === 0) return;
   const directory = await listDirectory();
   for (const clinic of due) {

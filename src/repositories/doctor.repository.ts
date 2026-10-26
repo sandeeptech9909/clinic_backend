@@ -18,6 +18,7 @@ export type DoctorRecord = {
   roomNumber: string | null;
   bio: string | null;
   photoUrl: string | null;
+  deletedAt: string | null;
 };
 
 export type ScheduleRecord = {
@@ -46,6 +47,7 @@ type DoctorDoc = {
   roomNumber?: string | null;
   bio?: string | null;
   photoUrl?: string | null;
+  deletedAt?: string | null;
 };
 
 type ScheduleDoc = {
@@ -78,21 +80,28 @@ function mapDoctor(row: DoctorDoc): DoctorRecord {
     roomNumber: row.roomNumber ?? null,
     bio: row.bio ?? null,
     photoUrl: row.photoUrl ?? null,
+    deletedAt: row.deletedAt ?? null,
   };
 }
 
-export async function listDoctors(clinicId: string): Promise<DoctorRecord[]> {
-  const rows = await collection<DoctorDoc>("doctors").find({ clinicId }, mongoOptions()).sort({ name: 1 }).toArray();
+export async function listDoctors(clinicId: string, options?: { includeArchived?: boolean }): Promise<DoctorRecord[]> {
+  const rows = await collection<DoctorDoc>("doctors")
+    .find(options?.includeArchived ? { clinicId } : { clinicId, deletedAt: null }, mongoOptions())
+    .sort({ name: 1 })
+    .toArray();
   return rows.map(mapDoctor);
 }
 
-export async function listAllDoctors(): Promise<DoctorRecord[]> {
-  const rows = await collection<DoctorDoc>("doctors").find({}, mongoOptions()).sort({ name: 1 }).toArray();
+export async function listAllDoctors(options?: { includeArchived?: boolean }): Promise<DoctorRecord[]> {
+  const rows = await collection<DoctorDoc>("doctors")
+    .find(options?.includeArchived ? {} : { deletedAt: null }, mongoOptions())
+    .sort({ name: 1 })
+    .toArray();
   return rows.map(mapDoctor);
 }
 
 export async function findDoctor(clinicId: string, doctorId: string): Promise<DoctorRecord | undefined> {
-  const row = await collection<DoctorDoc>("doctors").findOne({ _id: doctorId, clinicId }, mongoOptions());
+  const row = await collection<DoctorDoc>("doctors").findOne({ _id: doctorId, clinicId, deletedAt: null }, mongoOptions());
   return row ? mapDoctor(row) : undefined;
 }
 
