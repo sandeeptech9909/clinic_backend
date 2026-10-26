@@ -365,8 +365,12 @@ export function createAuthService(secret: string) {
       }
 
       const email = input.ownerEmail.trim().toLowerCase();
-      if (await findStaffByEmail(email)) {
-        throw new AppError(409, "This email already started a ClinicTurn clinic. Send the code again from the sign-in page if the password is not set yet.");
+      const existing = await findStaffByEmail(email);
+      if (existing) {
+        if (existing.deletedAt || existing.passwordSet) {
+          throw new AppError(409, "This clinic email is already set up. Sign in with it.", "account_ready");
+        }
+        throw new AppError(409, "This clinic email is waiting for its verification code.", "verification_pending");
       }
 
       const detectedCountry = detectCountryFromPhone(input.phone);
@@ -512,6 +516,13 @@ export function createAuthService(secret: string) {
         }
       }
       return { token: signToken(latest.id, secret, tokenVersion), staff: publicStaff(latest) };
+    },
+    async registrationStatus(email: string) {
+      const staff = await findStaffByEmail(email.trim());
+      if (!staff || staff.deletedAt || staff.passwordSet) {
+        return { state: staff && !staff.deletedAt && staff.passwordSet ? "ready" as const : "new" as const };
+      }
+      return { state: "pending" as const };
     },
     async resendVerification(email: string) {
       const staff = await findStaffByEmail(email.trim());

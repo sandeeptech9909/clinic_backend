@@ -11,6 +11,7 @@ export function createAuthController(auth: AuthService, actor: ActorFn) {
     verifyEmail: (token: string) => auth.verifyEmail(token),
     verifyEmailCode: (email: string, code: string) => auth.verifyEmailCode(email, code),
     setupPassword: (setupToken: string, password: string) => auth.setupPassword(setupToken, password),
+    registrationStatus: (email: string) => auth.registrationStatus(email),
     resendVerification: (email: string) => auth.resendVerification(email),
     me: async (header: string | undefined) => auth.settings(await actor(header)),
     changePassword: async (

@@ -110,6 +110,20 @@ export function registerAuthRoutes(app: AppInstance, controller: AuthController)
   );
 
   app.post(
+    "/auth/registration-status",
+    {
+      schema: {
+        body: z.object({ email: emailField }),
+        response: { 200: z.object({ state: z.enum(["new", "pending", "ready"]) }) },
+      },
+    },
+    async (request) => {
+      assertRateLimit(`register-status:ip:${request.ip}`, 30, 10 * 60_000);
+      return controller.registrationStatus(request.body.email);
+    },
+  );
+
+  app.post(
     "/auth/resend-verification",
     {
       schema: {

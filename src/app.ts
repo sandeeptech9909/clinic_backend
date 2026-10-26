@@ -68,7 +68,10 @@ export async function buildApp(env: Env) {
 
   app.setErrorHandler((error, request, reply) => {
     if (error instanceof AppError) {
-      return reply.status(error.statusCode).send({ error: error.message });
+      return reply.status(error.statusCode).send({
+        error: error.message,
+        ...(error.code ? { code: error.code } : {}),
+      });
     }
     // A unique index rejected a concurrent duplicate (for example two bookings for the same slot).
     if (isDuplicateKey(error)) {
