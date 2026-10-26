@@ -11,10 +11,12 @@ import { listDoctors, listSchedules } from "../../repositories/doctor.repository
 import { purgeMessagesBefore } from "../../repositories/message.repository.ts";
 import { purgeOrphanPatients } from "../../repositories/patient.repository.ts";
 import type { NotificationService } from "../whatsapp/notification.service.ts";
+import { sendPlanExpiryNotices } from "./plan-expiry.ts";
 
 export function createCronService(notifications: NotificationService) {
   return {
     async run(now = new Date()) {
+      await sendPlanExpiryNotices(now);
       const clinics = await listClinicIds();
       for (const clinicId of clinics) {
         const clinic = await findClinicById(clinicId);

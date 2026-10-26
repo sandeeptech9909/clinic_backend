@@ -7,6 +7,7 @@ import { getEffectiveSubscriptionStatus, getTrialDaysRemaining, isTrialExpired }
 import { hashPassword } from "../../lib/password.ts";
 import { toE164 } from "../../lib/phone.ts";
 import { isValidIsoDate, isValidTimeZone, timeToMinutes } from "../../lib/dates.ts";
+import { sendPlanDecisionEmail } from "../email/mail.service.ts";
 import {
   findClinicById,
   findClinicBySlug,
@@ -252,8 +253,9 @@ export function createAdminClinicService() {
       const whatsappDisplayPhone = input.whatsappDisplayPhone?.trim() ? toE164(input.whatsappDisplayPhone, targetCountry) : null;
 
       // Plan downgrade: force shared WA channel when dedicated is not allowed.
-      const targetPlan = input.plan || existingClinic.plan || "starter";
-      const planLimits = PLAN_LIMITS[targetPlan];
+      const nextPlan = input.plan || existingClinic.plan || "starter";
+      const planChanged = Boolean(input.plan) && nextPlan !== (existingClinic.plan || "starter");
+      const planLimits = PLAN_LIMITS[nextPlan];
       let finalWaChannel = input.whatsappChannelType;
       if (!planLimits.allowDedicatedWhatsApp) {
         finalWaChannel = "shared";
@@ -265,6 +267,8 @@ export function createAdminClinicService() {
         phone,
         turnAlertAhead: input.turnAlertAhead,
         plan: input.plan,
+        planRequest: planChanged ? null : existingClinic.planRequest,
+        ...(planChanged ? { subscriptionStatus: "active" as const, trialEndsAt: null, trialDays: 0 } : {}),
         status: input.status,
         statusReason: input.statusReason !== undefined ? (input.statusReason?.trim() || null) : undefined,
         // Omitted means "keep"; null or empty means "clear".
@@ -306,6 +310,68 @@ export function createAdminClinicService() {
       // Strip Pro/Enterprise-only setup so the clinic engine matches the new plan.
       await applyPlanCompliance(clinicId);
 
+      return this.clinic(staff, clinicId);
+    },
+    async acceptPlanRequest(staff: StaffRecord, clinicId: string) {
+      requireSuperadmin(staff);
+      const clinic = await findClinicById(clinicId);
+      if (!clinic?.planRequest) throw new AppError(400, "This clinic has no plan request");
+      const plan = clinic.planRequest.plan;
+      const askedBy = clinic.planRequest.requestedByName;
+      await updateClinic(clinicId, {
+        plan,
+        subscriptionStatus: "active",
+        trialEndsAt: null,
+        trialDays: 0,
+        planRequest: null,
+      });
+      await applyPlanCompliance(clinicId);
+      const label = plan === "enterprise" ? "Enterprise" : plan === "pro" ? "Pro" : "Starter";
+      const directory = await listDirectory();
+      const owner = directory.find((row) => row.clinicId === clinicId && row.role === "owner");
+      if (owner?.email) {
+        await sendPlanDecisionEmail({
+          to: owner.email,
+          name: owner.name,
+          clinicName: clinic.name,
+          plan: label,
+          accepted: true,
+        });
+      }
+      const { pushClinicInbox, pushAdminInbox } = await import("../inbox.notify.ts");
+      await pushClinicInbox({
+        clinicId,
+        type: "plan",
+        title: "Plan updated",
+        body: `${clinic.name} is now on ${label}.`,
+        href: "/app/settings",
+      });
+      await pushAdminInbox({
+        clinicId,
+        type: "plan",
+        title: "Plan request accepted",
+        body: `${askedBy} — ${clinic.name} is now on ${label}.`,
+        href: `/clinics/${clinicId}`,
+      });
+      return this.clinic(staff, clinicId);
+    },
+    async declinePlanRequest(staff: StaffRecord, clinicId: string) {
+      requireSuperadmin(staff);
+      const clinic = await findClinicById(clinicId);
+      if (!clinic?.planRequest) throw new AppError(400, "This clinic has no plan request");
+      const asked = clinic.planRequest.plan;
+      await updateClinic(clinicId, { planRequest: null });
+      const directory = await listDirectory();
+      const owner = directory.find((row) => row.clinicId === clinicId && row.role === "owner");
+      if (owner?.email) {
+        await sendPlanDecisionEmail({
+          to: owner.email,
+          name: owner.name,
+          clinicName: clinic.name,
+          plan: asked,
+          accepted: false,
+        });
+      }
       return this.clinic(staff, clinicId);
     },
     async updateDoctor(
@@ -382,7 +448,11 @@ export function createAdminClinicService() {
       },
     ) {
       requireSuperadmin(staff);
-      if (!(await findClinicById(clinicId))) throw new AppError(404, "Clinic not found");
+      const clinic = await findClinicById(clinicId);
+      if (!clinic) throw new AppError(404, "Clinic not found");
+      if (input.role === "receptionist" && !PLAN_LIMITS[clinic.plan || "starter"].allowReceptionistLogins) {
+        throw new AppError(400, "Starter includes one doctor and no receptionist login. Move the clinic to Pro first.");
+      }
       if (input.password.length < 8) throw new AppError(400, "Password needs at least 8 characters");
       const email = input.email.trim().toLowerCase();
       if (await findStaffByEmail(email)) throw new AppError(409, "That email is already used");
@@ -488,6 +558,7 @@ export function createAdminClinicService() {
       }
       const clinicId = randomUUID();
       const ownerId = randomUUID();
+      const doctorId = randomUUID();
       const targetCountry = input.country || "IN";
       const phone = input.phone?.trim() ? toE164(input.phone, targetCountry) : null;
       const emergencyPhone = input.emergencyPhone?.trim() ? toE164(input.emergencyPhone, targetCountry) : null;
@@ -527,6 +598,25 @@ export function createAdminClinicService() {
             email,
             passwordHash: hashPassword(input.ownerPassword),
           });
+          // Same start as self-serve signup: one doctor, no receptionist login.
+          await insertDoctor({
+            id: doctorId,
+            clinicId,
+            name: input.ownerName.trim(),
+            specialty: "General Physician",
+            avgConsultMinutes: 10,
+            whatsappPhone: phone,
+            consultationFee: targetCountry === "US" ? 50 : 500,
+          });
+          await replaceSchedules(
+            doctorId,
+            [1, 2, 3, 4, 5, 6].map((weekday) => ({
+              weekday,
+              startTime: "09:00",
+              endTime: "13:00",
+              maxTokens: 30,
+            })),
+          );
         });
       } catch (error) {
         if (isDuplicateKey(error)) throw new AppError(409, "That clinic or email is already used");

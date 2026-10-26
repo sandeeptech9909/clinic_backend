@@ -222,7 +222,7 @@ export async function seedIfEmpty(options: SeedOptions = { demo: true }) {
       phone: "+917900000000",
       plan: "pro",
       subscriptionStatus: "active",
-      trialDays: 30,
+      trialDays: 60,
       trialEndsAt: null,
       timezone: "Asia/Kolkata",
       defaultLanguage: "en",

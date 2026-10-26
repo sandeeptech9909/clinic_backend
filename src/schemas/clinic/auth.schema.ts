@@ -49,7 +49,7 @@ export const settingsResponseSchema = staffSchema.extend({
       phoneCountryCode: z.string().default("+91"),
       subscriptionStatus: z.enum(["trialing", "active", "past_due", "cancelled"]).default("trialing"),
       trialEndsAt: z.string().nullable().optional(),
-      trialDays: z.number().default(30),
+      trialDays: z.number().default(60),
       isTrialExpired: z.boolean().default(false),
       trialDaysRemaining: z.number().default(0),
       allowDedicatedWhatsApp: z.boolean().default(false),
@@ -60,6 +60,7 @@ export const settingsResponseSchema = staffSchema.extend({
       allowDeskCard: z.boolean().default(false),
       allowPrioritySupport: z.boolean().default(false),
       allowStaffInbox: z.boolean().default(false),
+      allowReceptionistLogins: z.boolean().default(false),
       monthlyPrice: z.number().default(1999),
       planPrices: z
         .object({
@@ -77,6 +78,7 @@ export const settingsResponseSchema = staffSchema.extend({
           plan: z.enum(["starter", "pro", "enterprise"]),
           requestedAt: z.string(),
           requestedByName: z.string(),
+          requestedByEmail: z.string().optional(),
         })
         .nullable()
         .optional(),

@@ -40,6 +40,7 @@ export const adminClinicSchema = z.object({
       plan: z.enum(["starter", "pro", "enterprise"]),
       requestedAt: z.string(),
       requestedByName: z.string(),
+      requestedByEmail: z.string().optional(),
     })
     .nullable()
     .optional(),

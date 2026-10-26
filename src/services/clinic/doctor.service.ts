@@ -67,7 +67,7 @@ export function createDoctorService(notifications: NotificationService) {
       if (currentDoctors.length >= limits.maxDoctors) {
         throw new AppError(
           400,
-          `Your ${limits.label} plan allows max ${limits.maxDoctors} doctor seat(s). Upgrade clinic plan in Admin to register additional doctors.`,
+          `Your ${limits.label} plan allows max ${limits.maxDoctors} doctor seat(s). Change the plan in Settings to add more doctors.`,
         );
       }
 

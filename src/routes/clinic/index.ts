@@ -9,6 +9,7 @@ import type { createUploadController } from "../../controllers/clinic/upload.con
 import type { createBillingController } from "../../controllers/clinic/billing.controller.ts";
 import type { createSupportController } from "../../controllers/clinic/support.controller.ts";
 import type { createInboxController } from "../../controllers/clinic/inbox.controller.ts";
+import type { createStaffController } from "../../controllers/clinic/staff.controller.ts";
 
 import { registerAuthRoutes } from "./auth.route.ts";
 import { registerSettingsRoutes } from "./settings.route.ts";
@@ -20,6 +21,7 @@ import { registerUploadRoutes } from "./upload.route.ts";
 import { registerBillingRoutes } from "./billing.route.ts";
 import { registerSupportRoutes } from "./support.route.ts";
 import { registerInboxRoutes } from "./inbox.route.ts";
+import { registerStaffRoutes } from "./staff.route.ts";
 
 export * from "./auth.route.ts";
 export * from "./settings.route.ts";
@@ -31,6 +33,7 @@ export * from "./upload.route.ts";
 export * from "./billing.route.ts";
 export * from "./support.route.ts";
 export * from "./inbox.route.ts";
+export * from "./staff.route.ts";
 
 export function registerClinicRoutes(
   app: AppInstance,
@@ -45,6 +48,7 @@ export function registerClinicRoutes(
     billing: ReturnType<typeof createBillingController>;
     support: ReturnType<typeof createSupportController>;
     inbox: ReturnType<typeof createInboxController>;
+    staff: ReturnType<typeof createStaffController>;
   },
 ) {
   registerAuthRoutes(app, controllers.auth);
@@ -57,4 +61,5 @@ export function registerClinicRoutes(
   registerBillingRoutes(app, controllers.billing);
   registerSupportRoutes(app, controllers.support);
   registerInboxRoutes(app, controllers.inbox);
+  registerStaffRoutes(app, controllers.staff);
 }

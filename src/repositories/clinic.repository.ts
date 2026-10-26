@@ -15,6 +15,12 @@ export type PlanRequest = {
   plan: ClinicPlan;
   requestedAt: string;
   requestedByName: string;
+  requestedByEmail?: string;
+};
+
+export type ExpiryMail = {
+  d2: string | null;
+  d1: string | null;
 };
 
 export type ClinicRecord = {
@@ -51,6 +57,7 @@ export type ClinicRecord = {
   dateFormat: ClinicDateFormat;
   phoneCountryCode: string;
   planRequest: PlanRequest | null;
+  expiryMail: ExpiryMail | null;
   lastPaymentAt: string | null;
   lastPaymentPlan: ClinicPlan | null;
   lastPaymentAmount: number | null;
@@ -92,6 +99,7 @@ type ClinicDoc = {
   dateFormat?: ClinicDateFormat;
   phoneCountryCode?: string;
   planRequest?: PlanRequest | null;
+  expiryMail?: ExpiryMail | null;
   lastPaymentAt?: string | null;
   lastPaymentPlan?: ClinicPlan | null;
   lastPaymentAmount?: number | null;
@@ -141,6 +149,7 @@ function mapClinic(row: ClinicDoc): ClinicRecord {
     dateFormat,
     phoneCountryCode,
     planRequest: row.planRequest ?? null,
+    expiryMail: row.expiryMail ?? null,
     lastPaymentAt: row.lastPaymentAt ?? null,
     lastPaymentPlan: row.lastPaymentPlan ?? null,
     lastPaymentAmount: row.lastPaymentAmount ?? null,
@@ -305,6 +314,7 @@ export async function updateClinic(
     dateFormat?: ClinicDateFormat;
     phoneCountryCode?: string;
     planRequest?: PlanRequest | null;
+    expiryMail?: ExpiryMail | null;
     lastPaymentAt?: string | null;
     lastPaymentPlan?: ClinicPlan | null;
     lastPaymentAmount?: number | null;
@@ -340,8 +350,9 @@ export async function updateClinic(
   if (input.currencySymbol !== undefined) updateFields.currencySymbol = input.currencySymbol;
   if (input.dateFormat !== undefined) updateFields.dateFormat = input.dateFormat;
   if (input.phoneCountryCode !== undefined) updateFields.phoneCountryCode = input.phoneCountryCode;
+  if (input.plan !== undefined && input.planRequest === undefined) updateFields.planRequest = null;
   if (input.planRequest !== undefined) updateFields.planRequest = input.planRequest;
-  if (input.plan !== undefined) updateFields.planRequest = null;
+  if (input.expiryMail !== undefined) updateFields.expiryMail = input.expiryMail;
   if (input.lastPaymentAt !== undefined) updateFields.lastPaymentAt = input.lastPaymentAt;
   if (input.lastPaymentPlan !== undefined) updateFields.lastPaymentPlan = input.lastPaymentPlan;
   if (input.lastPaymentAmount !== undefined) updateFields.lastPaymentAmount = input.lastPaymentAmount;

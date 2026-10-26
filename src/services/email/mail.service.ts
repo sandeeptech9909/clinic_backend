@@ -61,7 +61,7 @@ export async function sendClinicWelcomeEmail(params: SendClinicWelcomeEmailParam
 }> {
   const { clinic, ownerName, ownerEmail, trialEndsAt } = params;
   const expiryFormatted = formatTrialExpiry(trialEndsAt, clinic.dateFormat);
-  const subject = `🏥 Welcome to ClinicTurn, Dr. ${singleLine(ownerName)}! Your 30-Day Free Trial is Active`;
+  const subject = `🏥 Welcome to ClinicTurn, Dr. ${singleLine(ownerName)}! Your 2-month free trial is active`;
 
   // The reception desk lives in the clinic app; the TV display lives in the landing app.
   const deskUrl = process.env.CLINIC_APP_URL || "http://localhost:3002";
@@ -116,13 +116,13 @@ export async function sendClinicWelcomeEmail(params: SendClinicWelcomeEmailParam
 
     <div class="content">
       <div style="text-align: center;">
-        <span class="trial-pill">✨ 30-Day Full Access Free Trial Active</span>
+        <span class="trial-pill">✨ 2-month Pro trial active</span>
       </div>
 
       <div class="salutation">Welcome aboard, Dr. ${escapeHtml(ownerName)}!</div>
       <p class="lead-text">
         Your medical practice <strong>${escapeHtml(clinic.name)}</strong> is now officially provisioned on ClinicTurn. 
-        You have complete, unrestricted access to the Reception Desk, Live Smart TV Lobby, and WhatsApp automated queue tokens for the next 30 days.
+        You have complete, unrestricted access to the Reception Desk, Live Smart TV Lobby, and WhatsApp automated queue tokens for the next 60 days.
       </p>
 
       <a href="${escapeHtml(deskUrl)}/login" class="action-btn">
@@ -149,7 +149,7 @@ export async function sendClinicWelcomeEmail(params: SendClinicWelcomeEmailParam
         </div>
         <div class="meta-row">
           <span class="meta-label">Trial Expiration Date:</span>
-          <span class="meta-val" style="color: #047857;">${expiryFormatted} (30 Days)</span>
+          <span class="meta-val" style="color: #047857;">${expiryFormatted} (60 days)</span>
         </div>
       </div>
 
@@ -195,13 +195,13 @@ export async function sendClinicWelcomeEmail(params: SendClinicWelcomeEmailParam
 
   const contentText = `
 Welcome to ClinicTurn, Dr. ${ownerName}!
-Your 30-Day Free Trial is Active.
+Your 2-month free trial is active.
 
 Practice Name: ${clinic.name}
 WhatsApp Booking Code: BOOK ${clinic.slug}
 Admin Email: ${ownerEmail}
 Market: ${clinic.country === "US" ? "United States (USD $)" : "India (INR ₹)"}
-Trial Valid Until: ${expiryFormatted} (30 Days)
+Trial Valid Until: ${expiryFormatted} (60 days)
 
 Live Access URLs:
 - Reception Desk: ${deskUrl}/login
@@ -363,24 +363,87 @@ export async function sendPlanRequestEmail(input: {
   to: string;
   clinicName: string;
   clinicSlug: string;
+  currentPlan: string;
   requestedPlan: string;
   requestedByName: string;
+  requestedByEmail: string;
+  phone: string;
   adminUrl: string;
 }): Promise<boolean> {
-  const subject = `Plan change requested: ${singleLine(input.clinicName)} → ${singleLine(input.requestedPlan)}`;
+  const subject = `Upgrade request: ${singleLine(input.requestedByName)} wants ${singleLine(input.requestedPlan)}`;
   const html = `
 <!DOCTYPE html>
 <html lang="en"><body style="font-family: sans-serif; color: #0f172a;">
-  <p>${escapeHtml(input.requestedByName)} asked to move ${escapeHtml(input.clinicName)} (${escapeHtml(input.clinicSlug)}) to the ${escapeHtml(input.requestedPlan)} plan.</p>
-  <p>The owner can pay from clinic Settings. You can still apply the plan here if you are comping them.</p>
-  <p><a href="${escapeHtml(input.adminUrl)}">Open admin console</a></p>
+  <p><strong>${escapeHtml(input.requestedByName)}</strong> (${escapeHtml(input.requestedByEmail)}) asked to move <strong>${escapeHtml(input.clinicName)}</strong> from ${escapeHtml(input.currentPlan)} to <strong>${escapeHtml(input.requestedPlan)}</strong>.</p>
+  <p>Clinic code: ${escapeHtml(input.clinicSlug)}<br/>Mobile: ${escapeHtml(input.phone || "not set")}</p>
+  <p>Open the clinic in admin and press Accept. The plan stays unchanged until you accept.</p>
+  <p><a href="${escapeHtml(input.adminUrl)}">Review this request</a></p>
 </body></html>`.trim();
-  const text = `${input.requestedByName} asked to move ${input.clinicName} (${input.clinicSlug}) to ${input.requestedPlan}. Apply it in the admin console.`;
+  const text = `${input.requestedByName} (${input.requestedByEmail}) asked to move ${input.clinicName} (${input.clinicSlug}) from ${input.currentPlan} to ${input.requestedPlan}. Mobile: ${input.phone || "not set"}. Accept it in admin: ${input.adminUrl}`;
   return dispatchMail({
     clinicId: null,
     to: input.to,
     subject,
     template: "plan_request",
+    html,
+    text,
+    storeHtml: true,
+  });
+}
+
+export async function sendPlanDecisionEmail(input: {
+  to: string;
+  name: string;
+  clinicName: string;
+  plan: string;
+  accepted: boolean;
+}): Promise<boolean> {
+  const subject = input.accepted
+    ? `ClinicTurn accepted the ${singleLine(input.plan)} plan for ${singleLine(input.clinicName)}`
+    : `ClinicTurn did not change the plan for ${singleLine(input.clinicName)}`;
+  const html = input.accepted
+    ? `<p>Hello ${escapeHtml(input.name)},</p><p>${escapeHtml(input.clinicName)} is now on the <strong>${escapeHtml(input.plan)}</strong> plan. Sign in to the clinic desk to use it.</p>`
+    : `<p>Hello ${escapeHtml(input.name)},</p><p>The request to change ${escapeHtml(input.clinicName)} was not accepted. The current plan stays as it is. You can send another request from Settings.</p>`;
+  const text = input.accepted
+    ? `Hello ${input.name}, ${input.clinicName} is now on the ${input.plan} plan.`
+    : `Hello ${input.name}, the plan change for ${input.clinicName} was not accepted.`;
+  return dispatchMail({
+    clinicId: null,
+    to: input.to,
+    subject,
+    template: "general",
+    html,
+    text,
+    storeHtml: true,
+  });
+}
+
+export async function sendTrialEndingEmail(input: {
+  to: string;
+  audience: "owner" | "admin";
+  clinicName: string;
+  ownerName: string;
+  ownerEmail: string;
+  phone: string;
+  days: 1 | 2;
+  endsOn: string;
+  adminUrl: string;
+}): Promise<boolean> {
+  const when = input.days === 1 ? "tomorrow" : "in 2 days";
+  const subject = input.audience === "admin"
+    ? `${singleLine(input.clinicName)} trial ends ${when}`
+    : `Your ClinicTurn trial ends ${when}`;
+  const html = input.audience === "admin"
+    ? `<p><strong>${escapeHtml(input.clinicName)}</strong> trial ends ${when} (${escapeHtml(input.endsOn)}).</p><p>Owner: ${escapeHtml(input.ownerName)} (${escapeHtml(input.ownerEmail)})<br/>Mobile: ${escapeHtml(input.phone || "not set")}</p><p>Renew, upgrade, and downgrade stay with you. Accept the request in admin after they ask.</p><p><a href="${escapeHtml(input.adminUrl)}">Open this clinic</a></p>`
+    : `<p>Hello ${escapeHtml(input.ownerName)},</p><p>The Pro trial for <strong>${escapeHtml(input.clinicName)}</strong> ends ${when} (${escapeHtml(input.endsOn)}).</p><p>Open Settings in the clinic desk and ask to renew, upgrade, or downgrade. ClinicTurn will email you when it is accepted.</p>`;
+  const text = input.audience === "admin"
+    ? `${input.clinicName} trial ends ${when} (${input.endsOn}). Owner ${input.ownerName} <${input.ownerEmail}>, mobile ${input.phone || "not set"}. ${input.adminUrl}`
+    : `Hello ${input.ownerName}, the Pro trial for ${input.clinicName} ends ${when} (${input.endsOn}). Ask from Settings to renew, upgrade, or downgrade.`;
+  return dispatchMail({
+    clinicId: null,
+    to: input.to,
+    subject,
+    template: "trial_reminder",
     html,
     text,
     storeHtml: true,

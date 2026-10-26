@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { PLAN_LIMITS, monthlyPlanPrice, type ClinicPlan, type StaffRecord } from "../../domain.ts";
+import { PLAN_LIMITS, TRIAL_DAYS, monthlyPlanPrice, type ClinicPlan, type StaffRecord } from "../../domain.ts";
 import { transaction } from "../../db/database.ts";
 import { clinicOf } from "../../lib/access.ts";
 import { AppError } from "../../lib/errors.ts";
@@ -7,7 +7,7 @@ import { hashPassword, verifyDecoyPassword, verifyPasswordAsync } from "../../li
 import { readToken, signToken } from "../../lib/token.ts";
 import { detectCountryFromPhone, getCountryDefaults, toE164 } from "../../lib/phone.ts";
 import { isValidTimeZone } from "../../lib/dates.ts";
-import { findClinicById, findClinicBySlug, insertClinic, updateClinic } from "../../repositories/clinic.repository.ts";
+import { findClinicById, findClinicByPhone, findClinicBySlug, insertClinic, updateClinic } from "../../repositories/clinic.repository.ts";
 import { insertDoctor, listDoctors, replaceSchedules } from "../../repositories/doctor.repository.ts";
 import { consumePasswordReset, issuePasswordReset } from "../../repositories/password-reset.repository.ts";
 import { findStaffByEmail, findStaffById, insertStaff, listDirectory, rotatePassword } from "../../repositories/staff.repository.ts";
@@ -34,6 +34,9 @@ export function createAuthService(secret: string) {
           const statusWord = clinic.status === "suspended" ? "suspended" : "inactive";
           const reason = clinic.statusReason ? `: ${clinic.statusReason}` : ". Please contact your administrator.";
           throw new AppError(403, `This clinic account is currently ${statusWord}${reason}`);
+        }
+        if (staff.role === "receptionist" && !PLAN_LIMITS[clinic?.plan || "starter"].allowReceptionistLogins) {
+          throw new AppError(403, "Reception logins need Pro or Enterprise. This clinic is on Starter.");
         }
       }
       return { token: signToken(staff.id, secret, staff.tokenVersion), staff: publicStaff(staff) };
@@ -67,6 +70,9 @@ export function createAuthService(secret: string) {
         if (clinic.status !== "active") {
           const statusWord = clinic.status === "suspended" ? "suspended" : "inactive";
           throw new AppError(403, `This clinic account is currently ${statusWord}. Please contact your administrator.`);
+        }
+        if (staff.role === "receptionist" && !PLAN_LIMITS[clinic.plan || "starter"].allowReceptionistLogins) {
+          throw new AppError(403, "Reception logins need Pro or Enterprise. This clinic is on Starter.");
         }
       }
       return staff;
@@ -113,23 +119,36 @@ export function createAuthService(secret: string) {
       if (staff.role !== "owner") throw new AppError(403, "Only the owner can request a plan change");
       const clinic = await findClinicById(clinicOf(staff));
       if (!clinic) throw new AppError(404, "Clinic not found");
-      if (clinic.plan === plan) throw new AppError(400, "The clinic is already on that plan");
+      const alreadyPaid = clinic.plan === plan && clinic.subscriptionStatus === "active" && !isTrialExpired(clinic);
+      if (alreadyPaid) throw new AppError(400, "The clinic is already on that plan");
       if (clinic.planRequest?.plan === plan) {
         return this.settings(staff);
       }
       await updateClinic(clinic.id, {
-        planRequest: { plan, requestedAt: new Date().toISOString(), requestedByName: staff.name },
+        planRequest: {
+          plan,
+          requestedAt: new Date().toISOString(),
+          requestedByName: staff.name,
+          requestedByEmail: staff.email,
+        },
       });
-      const admins = (await listDirectory()).filter((row) => row.role === "superadmin" && row.email);
+      const directory = await listDirectory();
       const adminUrl = (process.env.ADMIN_APP_URL || "http://localhost:3003").replace(/\/$/, "");
+      const recipients = new Set<string>(["info@buildbysandeep.dev"]);
+      for (const admin of directory) {
+        if (admin.role === "superadmin" && admin.email) recipients.add(admin.email.trim().toLowerCase());
+      }
       await Promise.all(
-        admins.map((admin) =>
+        [...recipients].map((to) =>
           sendPlanRequestEmail({
-            to: admin.email,
+            to,
             clinicName: clinic.name,
             clinicSlug: clinic.slug,
+            currentPlan: clinic.plan || "starter",
             requestedPlan: plan,
             requestedByName: staff.name,
+            requestedByEmail: staff.email,
+            phone: clinic.phone || "",
             adminUrl: `${adminUrl}/clinics/${clinic.id}`,
           }),
         ),
@@ -290,6 +309,7 @@ export function createAuthService(secret: string) {
           allowDeskCard: limits.allowDeskCard,
           allowPrioritySupport: limits.allowPrioritySupport,
           allowStaffInbox: limits.allowStaffInbox,
+          allowReceptionistLogins: limits.allowReceptionistLogins,
           monthlyPrice: monthlyPlanPrice(clinic.plan || "starter", clinic.currency),
           planPrices: {
             starter: monthlyPlanPrice("starter", clinic.currency),
@@ -330,7 +350,7 @@ export function createAuthService(secret: string) {
 
       const email = input.ownerEmail.trim().toLowerCase();
       if (await findStaffByEmail(email)) {
-        throw new AppError(409, "An account with this email address already exists. Please log in.");
+        throw new AppError(409, "This email already has a ClinicTurn account. Each email gets one free trial. Please log in.");
       }
       if (input.ownerPassword.length < 8) {
         throw new AppError(400, "Password must be at least 8 characters");
@@ -340,6 +360,9 @@ export function createAuthService(secret: string) {
       const country = input.country || detectedCountry;
       const defaults = getCountryDefaults(country);
       const normalizedPhone = toE164(input.phone, country);
+      if (await findClinicByPhone(normalizedPhone)) {
+        throw new AppError(409, "This mobile number already has a ClinicTurn clinic. Each mobile number gets one free trial. Sign in with that account.");
+      }
       const currency = input.currency || defaults.currency;
       const currencySymbol = input.currencySymbol || defaults.currencySymbol;
       const dateFormat = input.dateFormat || defaults.dateFormat;
@@ -349,11 +372,11 @@ export function createAuthService(secret: string) {
       const clinicId = randomUUID();
       const ownerId = randomUUID();
       const doctorId = randomUUID();
-      const trialDays = 30;
+      const trialDays = TRIAL_DAYS;
       const trialEndsAt = new Date(Date.now() + trialDays * 24 * 60 * 60 * 1000).toISOString();
 
       await transaction(async () => {
-        // 1. Provision Medical Clinic Tenant with 30-Day Free Trial on Pro Plan
+        // 1. Provision the clinic on a 2-month Pro trial. One trial per email and mobile.
         await insertClinic({
           id: clinicId,
           slug,

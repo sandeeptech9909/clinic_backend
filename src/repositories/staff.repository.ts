@@ -72,6 +72,16 @@ export async function rotatePassword(staffId: string, passwordHash: string): Pro
   return updated?.tokenVersion ?? 1;
 }
 
+export async function listClinicStaff(clinicId: string) {
+  const rows = await collection<StaffDoc>("staff").find({ clinicId }, mongoOptions()).toArray();
+  return rows.map((row) => ({
+    id: row._id,
+    name: row.name,
+    email: row.email,
+    role: row.role,
+  }));
+}
+
 export async function listDirectory() {
   const rows = await collection<StaffDoc>("staff").find({}, mongoOptions()).toArray();
   return rows.map((row) => ({

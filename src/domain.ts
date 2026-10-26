@@ -10,6 +10,9 @@ export type ClinicCountry = "IN" | "US";
 export type ClinicCurrency = "INR" | "USD";
 export type ClinicDateFormat = "DD/MM/YYYY" | "MM/DD/YYYY";
 
+/** Self-serve Pro trial. One per owner email and one per clinic mobile. */
+export const TRIAL_DAYS = 60;
+
 export type PatientVitals = {
   bpSystolic?: number | null;
   bpDiastolic?: number | null;
@@ -73,6 +76,8 @@ export type PlanLimits = {
   allowDeskCard: boolean;
   allowPrioritySupport: boolean;
   allowStaffInbox: boolean;
+  /** Extra front-desk logins. Starter stays owner plus one doctor. */
+  allowReceptionistLogins: boolean;
 };
 
 export const PLAN_PRICES: Record<ClinicPlan, { INR: number; USD: number }> = {
@@ -93,6 +98,7 @@ export const PLAN_LIMITS: Record<ClinicPlan, PlanLimits> = {
     allowDeskCard: false,
     allowPrioritySupport: false,
     allowStaffInbox: false,
+    allowReceptionistLogins: false,
   },
   pro: {
     label: "Pro",
@@ -105,6 +111,7 @@ export const PLAN_LIMITS: Record<ClinicPlan, PlanLimits> = {
     allowDeskCard: false,
     allowPrioritySupport: false,
     allowStaffInbox: true,
+    allowReceptionistLogins: true,
   },
   enterprise: {
     label: "Enterprise",
@@ -117,6 +124,7 @@ export const PLAN_LIMITS: Record<ClinicPlan, PlanLimits> = {
     allowDeskCard: true,
     allowPrioritySupport: true,
     allowStaffInbox: true,
+    allowReceptionistLogins: true,
   },
 };
 

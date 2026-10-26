@@ -67,6 +67,10 @@ export function createAdminClinicController(adminClinic: AdminClinicService, act
         phoneCountryCode?: string;
       },
     ) => adminClinic.updateClinic(await actor(header), clinicId, body),
+    acceptPlanRequest: async (header: string | undefined, clinicId: string) =>
+      adminClinic.acceptPlanRequest(await actor(header), clinicId),
+    declinePlanRequest: async (header: string | undefined, clinicId: string) =>
+      adminClinic.declinePlanRequest(await actor(header), clinicId),
     adminCreateStaff: async (
       header: string | undefined,
       clinicId: string,

@@ -31,6 +31,8 @@ import { createSupportService } from "../services/clinic/support.service.ts";
 import { createAdminSupportController } from "../controllers/admin/admin-support.controller.ts";
 import { createAdminSupportService } from "../services/admin/admin-support.service.ts";
 import { createInboxController } from "../controllers/clinic/inbox.controller.ts";
+import { createStaffController } from "../controllers/clinic/staff.controller.ts";
+import { createStaffService } from "../services/clinic/staff.service.ts";
 import { createInboxService } from "../services/clinic/inbox.service.ts";
 import { createAdminInboxController } from "../controllers/admin/admin-inbox.controller.ts";
 import { createAdminInboxService } from "../services/admin/admin-inbox.service.ts";
@@ -77,6 +79,7 @@ export function registerApiRoutes(app: AppInstance, services: Services) {
   const supportCtrl = createSupportController(createSupportService(), actor);
   const adminSupportCtrl = createAdminSupportController(createAdminSupportService(), actor);
   const inboxCtrl = createInboxController(createInboxService(), actor);
+  const staffCtrl = createStaffController(createStaffService(), actor);
   const adminInboxCtrl = createAdminInboxController(createAdminInboxService(), actor);
   const whatsappCtrl = createWhatsAppController(services.bot, services.notifications, actor);
   const cronCtrl = createCronController(services.cron, services.env.CRON_SECRET);
@@ -105,6 +108,7 @@ export function registerApiRoutes(app: AppInstance, services: Services) {
     billing: billingCtrl,
     support: supportCtrl,
     inbox: inboxCtrl,
+    staff: staffCtrl,
   });
 
   // Public Queue

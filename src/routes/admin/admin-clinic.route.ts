@@ -105,6 +105,28 @@ export function registerAdminClinicRoutes(app: AppInstance, controller: AdminCli
     async (request) => controller.adminUpdateClinic(header(request.headers.authorization), request.params.clinicId, request.body),
   );
 
+  app.post(
+    "/admin/clinics/:clinicId/plan-request/accept",
+    {
+      schema: {
+        params: z.object({ clinicId: z.string().uuid() }),
+        response: { 200: adminClinicResponseSchema },
+      },
+    },
+    async (request) => controller.acceptPlanRequest(header(request.headers.authorization), request.params.clinicId),
+  );
+
+  app.post(
+    "/admin/clinics/:clinicId/plan-request/decline",
+    {
+      schema: {
+        params: z.object({ clinicId: z.string().uuid() }),
+        response: { 200: adminClinicResponseSchema },
+      },
+    },
+    async (request) => controller.declinePlanRequest(header(request.headers.authorization), request.params.clinicId),
+  );
+
   app.patch(
     "/admin/clinics/:clinicId/doctors/:doctorId",
     {
