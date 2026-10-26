@@ -25,7 +25,18 @@ export interface SendClinicWelcomeEmailParams {
 }
 
 const SUPPORT_EMAIL = "support@clinicturn.com";
-const DEFAULT_EMAIL_FROM = `ClinicTurn <${SUPPORT_EMAIL}>`;
+const DEFAULT_EMAIL_FROM = "ClinicTurn <noreply@support.clinicturn.com>";
+
+/** Resend has verified support.clinicturn.com, not the apex clinicturn.com address. */
+function mailFrom() {
+  const raw = (process.env.EMAIL_FROM || DEFAULT_EMAIL_FROM).trim() || DEFAULT_EMAIL_FROM;
+  const address = raw.match(/<([^>]+)>/)?.[1]?.trim() || raw;
+  if (/@clinicturn\.com$/i.test(address) && !/@support\.clinicturn\.com$/i.test(address)) {
+    const fixed = address.replace(/@clinicturn\.com$/i, "@support.clinicturn.com");
+    return raw.includes("<") ? raw.replace(address, fixed) : `ClinicTurn <${fixed}>`;
+  }
+  return raw;
+}
 
 function escapeHtml(value: string) {
   return value
@@ -223,28 +234,13 @@ Need help? Contact ${SUPPORT_EMAIL} or reply directly to this email.
   // If RESEND_API_KEY is configured in production, dispatch via Resend HTTP API
   let delivered = false;
   if (process.env.RESEND_API_KEY) {
-    try {
-      const res = await fetch("https://api.resend.com/emails", {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          from: process.env.EMAIL_FROM || DEFAULT_EMAIL_FROM,
-          to: [ownerEmail],
-          subject,
-          html: contentHtml,
-          text: contentText,
-        }),
-        signal: AbortSignal.timeout(8_000),
-      });
-      if (res.ok) {
-        delivered = true;
-      }
-    } catch (err) {
-      console.error(`[EMAIL SERVICE] Resend dispatch error: ${err instanceof Error ? err.name : "error"}`);
-    }
+    delivered = await postToResend({
+      from: mailFrom(),
+      to: [ownerEmail],
+      subject,
+      html: contentHtml,
+      text: contentText,
+    });
   }
 
   // Record in MongoDB Outbox for audit & retry resilience
@@ -258,7 +254,7 @@ Need help? Contact ${SUPPORT_EMAIL} or reply directly to this email.
         template: "welcome_trial",
         contentHtml,
         contentText,
-        status: delivered ? "delivered" : "sent",
+        status: delivered ? "delivered" : process.env.RESEND_API_KEY ? "failed" : "sent",
         sentAt,
         metadata: {
           ownerName,
@@ -280,6 +276,34 @@ Need help? Contact ${SUPPORT_EMAIL} or reply directly to this email.
   return { id, to: ownerEmail, subject, delivered };
 }
 
+async function postToResend(body: { from: string; to: string[]; subject: string; html: string; text: string }) {
+  if (!process.env.RESEND_API_KEY) return false;
+  try {
+    const res = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(8_000),
+    });
+    if (res.ok) return true;
+    const detail = await res.text();
+    let message = detail.slice(0, 180);
+    try {
+      const parsed = JSON.parse(detail) as { message?: string };
+      if (parsed.message) message = parsed.message.slice(0, 180);
+    } catch {
+      // Keep the short raw body.
+    }
+    console.error(`[EMAIL SERVICE] Resend rejected the message (${res.status}): ${message}`);
+  } catch (err) {
+    console.error(`[EMAIL SERVICE] Resend dispatch error: ${err instanceof Error ? err.name : "error"}`);
+  }
+  return false;
+}
+
 async function dispatchMail(input: {
   clinicId: string | null;
   to: string;
@@ -291,26 +315,13 @@ async function dispatchMail(input: {
 }): Promise<boolean> {
   let delivered = false;
   if (process.env.RESEND_API_KEY) {
-    try {
-      const res = await fetch("https://api.resend.com/emails", {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          from: process.env.EMAIL_FROM || DEFAULT_EMAIL_FROM,
-          to: [input.to],
-          subject: input.subject,
-          html: input.html,
-          text: input.text,
-        }),
-        signal: AbortSignal.timeout(8_000),
-      });
-      if (res.ok) delivered = true;
-    } catch (err) {
-      console.error(`[EMAIL SERVICE] Resend dispatch error: ${err instanceof Error ? err.name : "error"}`);
-    }
+    delivered = await postToResend({
+      from: mailFrom(),
+      to: [input.to],
+      subject: input.subject,
+      html: input.html,
+      text: input.text,
+    });
   }
 
   try {
@@ -323,7 +334,7 @@ async function dispatchMail(input: {
         template: input.template,
         contentHtml: input.storeHtml ? input.html : "",
         contentText: input.storeHtml ? input.text : "sent",
-        status: delivered ? "delivered" : "sent",
+        status: delivered ? "delivered" : process.env.RESEND_API_KEY ? "failed" : "sent",
         sentAt: new Date().toISOString(),
       },
       mongoOptions(),
@@ -336,17 +347,18 @@ async function dispatchMail(input: {
   return delivered;
 }
 
-export async function sendClinicVerifyEmail(input: { to: string; clinicName: string; verifyUrl: string }): Promise<boolean> {
+export async function sendClinicVerifyEmail(input: { to: string; clinicName: string; verifyUrl: string; code: string }): Promise<boolean> {
   const clinicName = singleLine(input.clinicName);
-  const subject = `Verify ${clinicName} on ClinicTurn`;
+  const code = singleLine(input.code);
+  const subject = `${code} is your ClinicTurn code`;
   const html = `
 <!DOCTYPE html>
 <html lang="en"><body style="font-family: sans-serif; color: #0f172a;">
-  <p>Confirm this address as the clinic login for <strong>${escapeHtml(clinicName)}</strong>.</p>
-  <p><a href="${escapeHtml(input.verifyUrl)}">Verify clinic email</a></p>
-  <p>The link expires in 24 hours. After it opens, sign in with this clinic email and choose a plan. Doctors are added later from inside the desk.</p>
+  <p>Enter this code on the ClinicTurn registration page for <strong>${escapeHtml(clinicName)}</strong>.</p>
+  <p style="font-size: 32px; letter-spacing: 8px; font-weight: 700;">${escapeHtml(code)}</p>
+  <p>The code expires in 15 minutes. You can also <a href="${escapeHtml(input.verifyUrl)}">open this verification link</a>.</p>
 </body></html>`.trim();
-  const text = `Confirm ${clinicName} on ClinicTurn.\nVerify this clinic email within 24 hours:\n${input.verifyUrl}\nThen sign in with this clinic email and choose a plan. Doctors are added from inside the desk.`;
+  const text = `Your ClinicTurn code for ${clinicName} is ${code}.\nEnter it on the registration page. It expires in 15 minutes.\nOr open: ${input.verifyUrl}`;
   return dispatchMail({
     clinicId: null,
     to: input.to,

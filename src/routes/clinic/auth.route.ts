@@ -76,11 +76,28 @@ export function registerAuthRoutes(app: AppInstance, controller: AuthController)
   );
 
   app.post(
+    "/auth/verify-code",
+    {
+      schema: {
+        body: z.object({ email: emailField, code: z.string().regex(/^\d{6}$/) }),
+        response: { 200: loginResponseSchema },
+      },
+    },
+    async (request, reply) => {
+      assertRateLimit(`verify-code:ip:${request.ip}`, 20, 10 * 60_000);
+      assertRateLimit(`verify-code:acct:${request.body.email.trim().toLowerCase()}`, 8, 10 * 60_000);
+      const result = await controller.verifyEmailCode(request.body.email, request.body.code);
+      reply.header("Set-Cookie", sessionCookie(result.token, request));
+      return result;
+    },
+  );
+
+  app.post(
     "/auth/resend-verification",
     {
       schema: {
         body: z.object({ email: emailField }),
-        response: { 200: okResponseSchema },
+        response: { 200: z.object({ ok: z.literal(true), sent: z.boolean() }) },
       },
     },
     async (request) => {

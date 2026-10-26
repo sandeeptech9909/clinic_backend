@@ -8,7 +8,7 @@ import { readToken, signToken } from "../../lib/token.ts";
 import { detectCountryFromPhone, getCountryDefaults, toE164 } from "../../lib/phone.ts";
 import { isValidTimeZone } from "../../lib/dates.ts";
 import { findClinicById, findClinicByPhone, findClinicBySlug, insertClinic, updateClinic } from "../../repositories/clinic.repository.ts";
-import { consumeEmailVerification, hasPendingEmailVerification, issueEmailVerification } from "../../repositories/email-verification.repository.ts";
+import { consumeEmailCode, consumeEmailVerification, hasDeliveredPendingVerification, hasPendingEmailVerification, issueEmailVerification, markVerificationDelivered } from "../../repositories/email-verification.repository.ts";
 import { consumePasswordReset, issuePasswordReset } from "../../repositories/password-reset.repository.ts";
 import { findStaffByEmail, findStaffById, insertStaff, listDirectory, rotatePassword } from "../../repositories/staff.repository.ts";
 import { listDoctors } from "../../repositories/doctor.repository.ts";
@@ -39,7 +39,7 @@ export function createAuthService(secret: string) {
         if (staff.role === "receptionist" && !PLAN_LIMITS[clinic?.plan || "starter"].allowReceptionistLogins) {
           throw new AppError(403, "Reception logins need Pro or Enterprise. This clinic is on Starter.");
         }
-        if (await hasPendingEmailVerification(staff.id)) {
+        if (await hasDeliveredPendingVerification(staff.id)) {
           throw new AppError(403, "Verify the clinic email before signing in. Open the link we sent, or ask for a new one from the sign-in page.");
         }
       }
@@ -413,15 +413,17 @@ export function createAuthService(secret: string) {
       const clinic = await findClinicById(clinicId);
       if (!clinic) throw new AppError(500, "Clinic creation could not be verified");
 
-      const token = await issueEmailVerification(ownerId);
+      const issued = await issueEmailVerification(ownerId);
       const appBase = (process.env.CLINIC_APP_URL || "http://localhost:3002").replace(/\/$/, "");
       let verificationEmailSent = false;
       try {
         verificationEmailSent = await sendClinicVerifyEmail({
           to: email,
           clinicName: clinic.name,
-          verifyUrl: `${appBase}/verify-email?token=${encodeURIComponent(token)}`,
+          code: issued.code,
+          verifyUrl: `${appBase}/verify-email?token=${encodeURIComponent(issued.token)}`,
         });
+        if (verificationEmailSent) await markVerificationDelivered(ownerId);
       } catch (err) {
         console.error("[AUTH SERVICE] Could not dispatch verification email:", err);
       }
@@ -432,6 +434,18 @@ export function createAuthService(secret: string) {
         clinicName: clinic.name,
         verificationEmailSent,
       };
+    },
+    async verifyEmailCode(email: string, code: string) {
+      const staff = await findStaffByEmail(email.trim());
+      if (!staff) {
+        await verifyDecoyPassword(code);
+        throw new AppError(400, "That code is not correct.");
+      }
+      const result = await consumeEmailCode(staff.id, code.replace(/\D/g, ""));
+      if (result === "expired") throw new AppError(400, "That code has expired. Send a new one.");
+      if (result === "locked") throw new AppError(429, "Too many tries. Send a new code.");
+      if (result !== "ok") throw new AppError(400, "That code is not correct.");
+      return { token: signToken(staff.id, secret, staff.tokenVersion), staff: publicStaff(staff) };
     },
     async verifyEmail(token: string) {
       const staffId = await consumeEmailVerification(token);
@@ -444,17 +458,19 @@ export function createAuthService(secret: string) {
       const staff = await findStaffByEmail(email.trim());
       if (!staff || !(await hasPendingEmailVerification(staff.id))) {
         await verifyDecoyPassword(email);
-        return { ok: true as const };
+        return { ok: true as const, sent: false };
       }
       const clinic = staff.clinicId ? await findClinicById(staff.clinicId) : undefined;
-      const token = await issueEmailVerification(staff.id);
+      const issued = await issueEmailVerification(staff.id);
       const appBase = (process.env.CLINIC_APP_URL || "http://localhost:3002").replace(/\/$/, "");
-      await sendClinicVerifyEmail({
+      const sent = await sendClinicVerifyEmail({
         to: staff.email,
         clinicName: clinic?.name || "your clinic",
-        verifyUrl: `${appBase}/verify-email?token=${encodeURIComponent(token)}`,
+        code: issued.code,
+        verifyUrl: `${appBase}/verify-email?token=${encodeURIComponent(issued.token)}`,
       });
-      return { ok: true as const };
+      if (sent) await markVerificationDelivered(staff.id);
+      return { ok: true as const, sent };
     },
     async choosePlan(staff: StaffRecord, plan: ClinicPlan) {
       if (staff.role !== "owner") throw new AppError(403, "Only the clinic owner can choose a plan");
