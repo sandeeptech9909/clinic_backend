@@ -123,6 +123,9 @@ export function productionProblems(env: Env): string[] {
   if (env.REDIS_URL.includes("127.0.0.1") || env.REDIS_URL.includes("localhost") || env.REDIS_URL.includes("REPLACE_")) {
     problems.push("REDIS_URL is empty or still a placeholder. Set the hosted Redis connection URL");
   }
+  if (env.MONGODB_URI.includes("127.0.0.1") || env.MONGODB_URI.includes("localhost")) {
+    problems.push("MONGODB_URI is missing. Set the Atlas connection string");
+  }
   return problems;
 }
 

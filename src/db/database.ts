@@ -63,6 +63,9 @@ export async function openDatabase(options: { uri?: string; ephemeral?: boolean 
     } catch {
       await probe.close().catch(() => undefined);
       if (options.uri.includes("127.0.0.1") || options.uri.includes("localhost")) {
+        if (process.env.NODE_ENV === "production") {
+          throw new Error("MONGODB_URI is missing. Set the Atlas connection string");
+        }
         console.log("[database] Local MongoDB on 127.0.0.1:27017 not detected. Starting automatic embedded MongoDB replica set...");
         client = await connectLocal();
       } else {
