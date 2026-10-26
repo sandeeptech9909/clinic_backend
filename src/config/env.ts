@@ -64,6 +64,41 @@ function nodeEnv(value: string | undefined): "development" | "test" | "productio
   return "development";
 }
 
+function filled(value: string | undefined): string | undefined {
+  if (value === undefined) return undefined;
+  const trimmed = value.trim();
+  if (!trimmed) return undefined;
+  const quoted =
+    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+    (trimmed.startsWith("'") && trimmed.endsWith("'"));
+  if (!quoted) return trimmed;
+  const inner = trimmed.slice(1, -1).trim();
+  return inner || undefined;
+}
+
+function firstFilled(source: NodeJS.ProcessEnv, names: string[]): string | undefined {
+  for (const name of names) {
+    const value = filled(source[name]);
+    if (value) return value;
+  }
+  return undefined;
+}
+
+// A blank REDIS_URL is set, not missing, so ?? does not replace it. Railway also
+// exposes the connection as separate host, port, and password variables.
+export function resolveRedisUrl(source: NodeJS.ProcessEnv = process.env): string {
+  const direct = firstFilled(source, ["REDIS_URL", "REDIS_PRIVATE_URL", "REDIS_PUBLIC_URL"]);
+  if (direct) return direct;
+  const host = firstFilled(source, ["REDISHOST", "REDIS_HOST"]);
+  const port = firstFilled(source, ["REDISPORT", "REDIS_PORT"]);
+  const password = firstFilled(source, ["REDISPASSWORD", "REDIS_PASSWORD"]);
+  const user = firstFilled(source, ["REDISUSER", "REDIS_USER"]) ?? "default";
+  if (host && port && password) {
+    return `redis://${encodeURIComponent(user)}:${encodeURIComponent(password)}@${host}:${port}`;
+  }
+  return "redis://127.0.0.1:6379";
+}
+
 /**
  * Refuse to boot in production with development defaults. Returns the problems found.
  */
@@ -85,6 +120,9 @@ export function productionProblems(env: Env): string[] {
   if (env.WEB_ORIGINS.some((origin) => origin.startsWith("http://localhost") || origin.startsWith("http://127."))) {
     problems.push("WEB_ORIGIN must list the deployed web app origins, not localhost");
   }
+  if (env.REDIS_URL.includes("127.0.0.1") || env.REDIS_URL.includes("localhost") || env.REDIS_URL.includes("REPLACE_")) {
+    problems.push("REDIS_URL is empty or still a placeholder. Set the hosted Redis connection URL");
+  }
   return problems;
 }
 
@@ -102,7 +140,7 @@ export function loadEnv(): Env {
     CRON_SECRET: process.env.CRON_SECRET ?? LOCAL_CRON_SECRET,
     CRON_INTERVAL_MINUTES: cronInterval(process.env.CRON_INTERVAL_MINUTES),
     MONGODB_URI: process.env.MONGODB_URI ?? "mongodb://127.0.0.1:27017/clinic_queue?replicaSet=testset",
-    REDIS_URL: process.env.REDIS_URL ?? "redis://127.0.0.1:6379",
+    REDIS_URL: resolveRedisUrl(process.env),
     TRUST_PROXY: flag(process.env.TRUST_PROXY),
     PUBLIC_QUEUE_EXPOSE_NAMES: flag(process.env.PUBLIC_QUEUE_EXPOSE_NAMES),
     BOOTSTRAP_ADMIN_EMAIL: blankToUndefined(process.env.BOOTSTRAP_ADMIN_EMAIL),

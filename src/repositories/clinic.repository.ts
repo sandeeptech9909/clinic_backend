@@ -222,10 +222,13 @@ export async function insertClinic(input: {
   const dateFormat = (input.dateFormat || (country === "US" ? "MM/DD/YYYY" : "DD/MM/YYYY")) as ClinicDateFormat;
   const phoneCountryCode = input.phoneCountryCode || (country === "US" ? "+1" : "+91");
   const timezone = input.timezone || (country === "US" ? "America/New_York" : "Asia/Kolkata");
-  const trialDays = input.trialDays ?? 30;
-  const defaultTrialEndsAt = new Date(Date.now() + trialDays * 24 * 60 * 60 * 1000).toISOString();
-  const trialEndsAt = input.trialEndsAt !== undefined ? input.trialEndsAt : defaultTrialEndsAt;
-  const subscriptionStatus = input.subscriptionStatus || "trialing";
+  const plan = input.plan || "starter";
+  let subscriptionStatus = input.subscriptionStatus || (plan === "pro" ? "trialing" : "active");
+  if (subscriptionStatus === "trialing" && plan !== "pro") subscriptionStatus = "past_due";
+  const proTrial = plan === "pro" && subscriptionStatus === "trialing";
+  const trialDays = proTrial ? (input.trialDays ?? 30) : 0;
+  const defaultTrialEndsAt = new Date(Date.now() + Math.max(trialDays, 30) * 24 * 60 * 60 * 1000).toISOString();
+  const trialEndsAt = proTrial ? (input.trialEndsAt !== undefined ? input.trialEndsAt : defaultTrialEndsAt) : null;
 
   await collection<ClinicDoc & { createdAt: string }>("clinics").insertOne(
     {
@@ -238,7 +241,7 @@ export async function insertClinic(input: {
       defaultLanguage: "en",
       turnAlertAhead: 2,
       retentionDays: 365,
-      plan: input.plan || "starter",
+      plan,
       status: input.status || "active",
       statusReason: input.statusReason ?? null,
       subscriptionStatus,

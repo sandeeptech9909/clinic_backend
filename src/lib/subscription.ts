@@ -20,6 +20,10 @@ function trialEndMs(clinic: ClinicRecord): number | null {
 /**
  * Checks whether a clinic's 30-day free trial has expired.
  */
+function isProPlan(clinic: ClinicRecord): boolean {
+  return (clinic.plan || "starter") === "pro";
+}
+
 export function isTrialExpired(clinic: ClinicRecord): boolean {
   if (clinic.subscriptionStatus === "active") {
     return false;
@@ -28,6 +32,7 @@ export function isTrialExpired(clinic: ClinicRecord): boolean {
     return true;
   }
   if (clinic.subscriptionStatus === "trialing") {
+    if (!isProPlan(clinic)) return true;
     const expiresAt = trialEndMs(clinic);
     return expiresAt !== null && expiresAt < Date.now();
   }
@@ -39,7 +44,7 @@ export function isTrialExpired(clinic: ClinicRecord): boolean {
  * Missing trialEndsAt falls back to createdAt + trialDays — never a fake 30.
  */
 export function getTrialDaysRemaining(clinic: ClinicRecord): number {
-  if (clinic.subscriptionStatus === "active") return 0;
+  if (!isProPlan(clinic) || clinic.subscriptionStatus !== "trialing") return 0;
   const expiresAt = trialEndMs(clinic);
   if (expiresAt === null) return 0;
   return Math.max(0, Math.ceil((expiresAt - Date.now()) / MS_PER_DAY));
@@ -59,10 +64,13 @@ export function getEffectiveSubscriptionStatus(clinic: ClinicRecord): ClinicSubs
  * Guard that blocks queue operations (new visits, calls, bookings) if trial has expired.
  */
 export function assertActiveSubscription(clinic: ClinicRecord): void {
+  if (clinic.subscriptionStatus === "trialing" && !isProPlan(clinic)) {
+    throw new AppError(403, "A free trial is only available on the Pro plan.");
+  }
   if (isTrialExpired(clinic)) {
     throw new AppError(
       403,
-      "Your 30-day free trial has expired. Please upgrade to a paid subscription to continue patient queue operations.",
+      "Your 30-day Pro trial has expired. Please upgrade to a paid subscription to continue patient queue operations.",
     );
   }
 }

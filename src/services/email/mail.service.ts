@@ -24,6 +24,9 @@ export interface SendClinicWelcomeEmailParams {
   trialEndsAt: string;
 }
 
+const SUPPORT_EMAIL = "support@clinicturn.com";
+const DEFAULT_EMAIL_FROM = `ClinicTurn <${SUPPORT_EMAIL}>`;
+
 function escapeHtml(value: string) {
   return value
     .replace(/&/g, "&amp;")
@@ -179,7 +182,7 @@ export async function sendClinicWelcomeEmail(params: SendClinicWelcomeEmailParam
     <div class="footer">
       <p style="margin: 0 0 8px;">
         Need assistance setting up your dedicated WhatsApp business line or TV lobby display?<br>
-        Reply directly to this email or contact medical engineering support at <a href="mailto:support@clinicturn.com">support@clinicturn.com</a>.
+        Reply directly to this email or contact medical engineering support at <a href="mailto:${SUPPORT_EMAIL}">${SUPPORT_EMAIL}</a>.
       </p>
       <p style="margin: 0; color: #94a3b8;">
         © ${new Date().getFullYear()} ClinicTurn Technologies Inc. All rights reserved.
@@ -210,7 +213,7 @@ Quick Launch Steps:
 2. Open ${tvUrl} on any waiting room TV or tablet.
 3. Start issuing walk-in patient queue passes.
 
-Need help? Contact support@clinicturn.com or reply directly to this email.
+Need help? Contact ${SUPPORT_EMAIL} or reply directly to this email.
 © ${new Date().getFullYear()} ClinicTurn Technologies.
   `.trim();
 
@@ -228,7 +231,7 @@ Need help? Contact support@clinicturn.com or reply directly to this email.
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
-          from: process.env.EMAIL_FROM || "ClinicTurn Team <welcome@clinicturn.com>",
+          from: process.env.EMAIL_FROM || DEFAULT_EMAIL_FROM,
           to: [ownerEmail],
           subject,
           html: contentHtml,
@@ -296,7 +299,7 @@ async function dispatchMail(input: {
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
-          from: process.env.EMAIL_FROM || "ClinicTurn Team <welcome@clinicturn.com>",
+          from: process.env.EMAIL_FROM || DEFAULT_EMAIL_FROM,
           to: [input.to],
           subject: input.subject,
           html: input.html,

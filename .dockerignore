@@ -1,0 +1,12 @@
+.git
+node_modules
+data
+coverage
+*.log
+.DS_Store
+
+# Live image must not contain env files or tests.
+.env
+.env.*
+**/*.test.ts
+**/*.test.js
