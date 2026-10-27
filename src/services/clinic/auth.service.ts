@@ -7,6 +7,7 @@ import { hashPassword, verifyDecoyPassword, verifyPasswordAsync } from "../../li
 import { readToken, signSetupToken, signToken } from "../../lib/token.ts";
 import { detectCountryFromPhone, getCountryDefaults, toE164 } from "../../lib/phone.ts";
 import { isValidTimeZone } from "../../lib/dates.ts";
+import { clinicPasswordError } from "../../lib/validation.ts";
 import { findClinicById, findClinicByPhone, findClinicBySlug, insertClinic, updateClinic } from "../../repositories/clinic.repository.ts";
 import { consumeEmailCode, consumeEmailVerification, hasDeliveredPendingVerification, hasPendingEmailVerification, issueEmailVerification, markVerificationDelivered } from "../../repositories/email-verification.repository.ts";
 import { consumePasswordReset, issuePasswordReset } from "../../repositories/password-reset.repository.ts";
@@ -27,7 +28,7 @@ export function createAuthService(secret: string) {
         throw new AppError(403, "This login has been removed. Ask ClinicTurn to restore it.");
       }
       if (staff && !staff.passwordSet) {
-        throw new AppError(403, "Finish clinic setup. Enter the code from the clinic email, then choose a password.");
+        throw new AppError(403, "Finish clinic setup. Open the verification link in the clinic email, then choose a password.");
       }
       const passwordOk = staff
         ? await verifyPasswordAsync(password, staff.passwordHash)
@@ -49,7 +50,7 @@ export function createAuthService(secret: string) {
           throw new AppError(403, "Reception logins need Pro or Enterprise. This clinic is on Starter.");
         }
         if (await hasDeliveredPendingVerification(staff.id)) {
-          throw new AppError(403, "Verify the clinic email before signing in. Enter the code on this page, or send a new one.");
+          throw new AppError(403, "Verify the clinic email before signing in. Open the link we sent, or send a new one from registration.");
         }
       }
       return { token: signToken(staff.id, secret, staff.tokenVersion), staff: publicStaff(staff) };
@@ -370,7 +371,7 @@ export function createAuthService(secret: string) {
         if (existing.deletedAt || existing.passwordSet) {
           throw new AppError(409, "This clinic email is already set up. Sign in with it.", "account_ready");
         }
-        throw new AppError(409, "This clinic email is waiting for its verification code.", "verification_pending");
+        throw new AppError(409, "This clinic email is waiting for its verification link.", "verification_pending");
       }
 
       const detectedCountry = detectCountryFromPhone(input.phone);
@@ -434,7 +435,6 @@ export function createAuthService(secret: string) {
         verificationEmailSent = await sendClinicVerifyEmail({
           to: email,
           clinicName: clinic.name,
-          code: issued.code,
           verifyUrl: `${appBase}/verify-email?token=${encodeURIComponent(issued.token)}`,
         });
         if (verificationEmailSent) await markVerificationDelivered(ownerId);
@@ -463,11 +463,19 @@ export function createAuthService(secret: string) {
       if (result !== "ok") throw new AppError(400, "That code is not correct.");
       return this.afterEmailConfirmed(staff);
     },
-    async verifyEmail(token: string) {
+    async verifyEmail(token: string, password?: string) {
+      if (password !== undefined) {
+        const problem = clinicPasswordError(password);
+        if (problem) throw new AppError(400, problem);
+      }
       const staffId = await consumeEmailVerification(token);
       if (!staffId) throw new AppError(400, "This verification link is invalid or has expired");
       const staff = await findStaffById(staffId);
       if (!staff) throw new AppError(400, "This verification link is invalid or has expired");
+      if (password !== undefined) {
+        if (staff.passwordSet) throw new AppError(409, "This clinic already has a password. Sign in.");
+        return this.finishPassword(staff, password);
+      }
       return this.afterEmailConfirmed(staff);
     },
     afterEmailConfirmed(staff: StaffRecord) {
@@ -481,15 +489,19 @@ export function createAuthService(secret: string) {
       return { token: signToken(staff.id, secret, staff.tokenVersion), staff: publicStaff(staff) };
     },
     async setupPassword(setupToken: string, password: string) {
-      if (password.length < 8) throw new AppError(400, "Password must be at least 8 characters");
+      const problem = clinicPasswordError(password);
+      if (problem) throw new AppError(400, problem);
       const payload = readToken(setupToken, secret);
-      if (payload.purpose !== "setup") throw new AppError(401, "This setup link is not valid. Send a new code.");
+      if (payload.purpose !== "setup") throw new AppError(401, "This setup link is not valid. Send a new verification link.");
       const staff = await findStaffById(payload.staffId);
-      if (!staff || (payload.v ?? 0) !== staff.tokenVersion) throw new AppError(401, "Send a new code and try again.");
+      if (!staff || (payload.v ?? 0) !== staff.tokenVersion) throw new AppError(401, "Send a new verification link and try again.");
       if (staff.passwordSet) throw new AppError(409, "This clinic already has a password. Sign in.");
+      return this.finishPassword(staff, password);
+    },
+    async finishPassword(staff: StaffRecord, password: string) {
       const tokenVersion = await rotatePassword(staff.id, hashPassword(password));
       const latest = await findStaffById(staff.id);
-      if (!latest) throw new AppError(401, "Send a new code and try again.");
+      if (!latest) throw new AppError(401, "Send a new verification link and try again.");
       const clinic = latest.clinicId ? await findClinicById(latest.clinicId) : undefined;
       if (clinic) {
         try {
@@ -537,7 +549,6 @@ export function createAuthService(secret: string) {
       const sent = await sendClinicVerifyEmail({
         to: staff.email,
         clinicName: clinic?.name || "your clinic",
-        code: issued.code,
         verifyUrl: `${appBase}/verify-email?token=${encodeURIComponent(issued.token)}`,
       });
       if (sent) await markVerificationDelivered(staff.id);

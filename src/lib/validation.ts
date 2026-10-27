@@ -20,6 +20,16 @@ export const optionalHttpUrl = z
 export const timeZoneField = z.string().max(64).refine(isValidTimeZone, "Unknown time zone");
 
 export const passwordField = z.string().min(8).max(128);
+
+/** First clinic password: length, both letter cases, a number, and a symbol. */
+export function clinicPasswordError(password: string): string | null {
+  if (password.length < 8 || password.length > 128) return "Use 8 to 128 characters.";
+  if (!/[a-z]/.test(password)) return "Add a lowercase letter.";
+  if (!/[A-Z]/.test(password)) return "Add an uppercase letter.";
+  if (!/[0-9]/.test(password)) return "Add a number.";
+  if (!/[^A-Za-z0-9]/.test(password)) return "Add a symbol, such as ! or @.";
+  return null;
+}
 export const emailField = z.string().max(254).pipe(z.email());
 
 /** A real calendar date written as YYYY-MM-DD. */

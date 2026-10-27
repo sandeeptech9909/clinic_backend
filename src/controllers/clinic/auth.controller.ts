@@ -8,7 +8,7 @@ export function createAuthController(auth: AuthService, actor: ActorFn) {
   return {
     login: (email: string, password: string) => auth.login(email, password),
     register: (body: Parameters<AuthService["registerClinic"]>[0]) => auth.registerClinic(body),
-    verifyEmail: (token: string) => auth.verifyEmail(token),
+    verifyEmail: (token: string, password?: string) => auth.verifyEmail(token, password),
     verifyEmailCode: (email: string, code: string) => auth.verifyEmailCode(email, code),
     setupPassword: (setupToken: string, password: string) => auth.setupPassword(setupToken, password),
     registrationStatus: (email: string) => auth.registrationStatus(email),

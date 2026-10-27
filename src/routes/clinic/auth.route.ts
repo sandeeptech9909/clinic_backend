@@ -64,13 +64,13 @@ export function registerAuthRoutes(app: AppInstance, controller: AuthController)
     "/auth/verify-email",
     {
       schema: {
-        body: z.object({ token: z.string().min(20).max(200) }),
+        body: z.object({ token: z.string().min(20).max(200), password: z.string().min(1).max(128).optional() }),
         response: { 200: verifyOutcomeSchema },
       },
     },
     async (request, reply) => {
       assertRateLimit(`verify:ip:${request.ip}`, 20, 60 * 60_000);
-      const result = await controller.verifyEmail(request.body.token);
+      const result = await controller.verifyEmail(request.body.token, request.body.password);
       if ("token" in result && result.token) reply.header("Set-Cookie", sessionCookie(result.token, request));
       return result;
     },
