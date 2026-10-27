@@ -50,6 +50,13 @@ function mapPatient(row: PatientDoc): PatientRecord {
   };
 }
 
+export async function findPatientsByPhone(clinicId: string, phone: string) {
+  const rows = await collection<PatientDoc>("patients")
+    .find({ clinicId, phoneE164: phone, deletedAt: null }, mongoOptions())
+    .toArray();
+  return rows.map(mapPatient);
+}
+
 export async function findPatientByPhoneAndName(clinicId: string, phone: string, name: string) {
   const row = await collection<PatientDoc>("patients").findOne(
     { clinicId, phoneE164: phone, nameKey: name.trim().toLowerCase(), deletedAt: null },

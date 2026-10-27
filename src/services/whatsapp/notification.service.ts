@@ -36,10 +36,10 @@ export function createNotificationService(
         to: input.to,
       });
     },
-    async queueText(input: { clinicId: string; to: string; text: string }) {
+    async queueText(input: { clinicId: string; to: string; text: string; appointmentId?: string | null }) {
       return enqueueOutbound({
         clinicId: input.clinicId,
-        appointmentId: null,
+        appointmentId: input.appointmentId ?? null,
         template: null,
         body: input.text,
         to: input.to,

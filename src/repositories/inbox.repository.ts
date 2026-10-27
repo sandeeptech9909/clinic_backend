@@ -1,12 +1,14 @@
 import { collection, mongoOptions } from "../db/database.ts";
 
-export type InboxAudience = "clinic" | "admin";
+export type InboxAudience = "clinic" | "admin" | "doctor";
 export type InboxType = "booking" | "arrival" | "whatsapp_failed" | "support" | "plan";
 
 export type InboxItem = {
   id: string;
   audience: InboxAudience;
   clinicId: string | null;
+  doctorId: string | null;
+  appointmentId: string | null;
   type: InboxType;
   title: string;
   body: string;
@@ -19,6 +21,8 @@ type InboxDoc = {
   _id: string;
   audience: InboxAudience;
   clinicId: string | null;
+  doctorId?: string | null;
+  appointmentId?: string | null;
   type: InboxType;
   title: string;
   body: string;
@@ -32,6 +36,8 @@ function mapItem(row: InboxDoc): InboxItem {
     id: row._id,
     audience: row.audience,
     clinicId: row.clinicId,
+    doctorId: row.doctorId ?? null,
+    appointmentId: row.appointmentId ?? null,
     type: row.type,
     title: row.title,
     body: row.body,
@@ -45,6 +51,8 @@ export async function insertInboxItem(input: {
   id: string;
   audience: InboxAudience;
   clinicId: string | null;
+  doctorId?: string | null;
+  appointmentId?: string | null;
   type: InboxType;
   title: string;
   body: string;
@@ -55,6 +63,8 @@ export async function insertInboxItem(input: {
     _id: input.id,
     audience: input.audience,
     clinicId: input.clinicId,
+    doctorId: input.doctorId ?? null,
+    appointmentId: input.appointmentId ?? null,
     type: input.type,
     title: input.title,
     body: input.body,
@@ -69,12 +79,15 @@ export async function insertInboxItem(input: {
 export async function listInboxItems(filter: {
   audience: InboxAudience;
   clinicId?: string;
+  doctorId?: string;
   limit?: number;
 }): Promise<InboxItem[]> {
   const query =
     filter.audience === "clinic"
       ? { audience: "clinic" as const, clinicId: filter.clinicId }
-      : { audience: "admin" as const };
+      : filter.audience === "doctor"
+        ? { audience: "doctor" as const, clinicId: filter.clinicId, doctorId: filter.doctorId }
+        : { audience: "admin" as const };
   const rows = await collection<InboxDoc>("inbox_items")
     .find(query, mongoOptions())
     .sort({ createdAt: -1 })
@@ -83,11 +96,17 @@ export async function listInboxItems(filter: {
   return rows.map(mapItem);
 }
 
-export async function countUnreadInbox(filter: { audience: InboxAudience; clinicId?: string }): Promise<number> {
+export async function countUnreadInbox(filter: {
+  audience: InboxAudience;
+  clinicId?: string;
+  doctorId?: string;
+}): Promise<number> {
   const query =
     filter.audience === "clinic"
       ? { audience: "clinic" as const, clinicId: filter.clinicId, readAt: null }
-      : { audience: "admin" as const, readAt: null };
+      : filter.audience === "doctor"
+        ? { audience: "doctor" as const, clinicId: filter.clinicId, doctorId: filter.doctorId, readAt: null }
+        : { audience: "admin" as const, readAt: null };
   return collection<InboxDoc>("inbox_items").countDocuments(query, mongoOptions());
 }
 
@@ -106,12 +125,26 @@ export async function markInboxRead(id: string): Promise<InboxItem | undefined> 
   return findInboxItem(id);
 }
 
-export async function markInboxReadAll(filter: { audience: InboxAudience; clinicId?: string }): Promise<number> {
+export async function hasOpenDoctorAlert(clinicId: string, doctorId: string, appointmentId: string) {
+  const row = await collection<InboxDoc>("inbox_items").findOne(
+    { audience: "doctor", clinicId, doctorId, appointmentId, readAt: null },
+    mongoOptions(),
+  );
+  return Boolean(row);
+}
+
+export async function markInboxReadAll(filter: {
+  audience: InboxAudience;
+  clinicId?: string;
+  doctorId?: string;
+}): Promise<number> {
   const now = new Date().toISOString();
   const query =
     filter.audience === "clinic"
       ? { audience: "clinic" as const, clinicId: filter.clinicId, readAt: null }
-      : { audience: "admin" as const, readAt: null };
+      : filter.audience === "doctor"
+        ? { audience: "doctor" as const, clinicId: filter.clinicId, doctorId: filter.doctorId, readAt: null }
+        : { audience: "admin" as const, readAt: null };
   const result = await collection<InboxDoc>("inbox_items").updateMany(query, { $set: { readAt: now } }, mongoOptions());
   return result.modifiedCount;
 }

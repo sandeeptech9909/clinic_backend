@@ -367,7 +367,7 @@ export function createQueueService(
           patientAge: r.patientAge,
           patientPhoneMasked: maskPhone(r.patientPhone),
           source: r.source,
-          status: r.status,
+          status: r.rescheduledToDate ? "rescheduled" : r.status,
           visitDate: r.visitDate,
           estWaitMinutes,
           avgConsultMinutes: r.avgConsultMinutes || 8,
@@ -419,13 +419,20 @@ export function createQueueService(
         );
         if (!changed) throw new AppError(409, "This visit was just updated by someone else. Refresh and try again.");
         if (status === "arrived") {
-          const { pushClinicInbox } = await import("../inbox.notify.ts");
+          const { pushClinicInbox, pushDoctorWaiting } = await import("../inbox.notify.ts");
           await pushClinicInbox({
             clinicId: clinicOf(staff),
             type: "arrival",
             title: "Patient arrived",
             body: `Token ${appointment.tokenNo} · ${appointment.patientName}`,
             href: "/app/queue",
+          });
+          await pushDoctorWaiting({
+            clinicId: clinicOf(staff),
+            doctorId: appointment.doctorId,
+            appointmentId: appointment.id,
+            tokenNo: appointment.tokenNo,
+            patientName: appointment.patientName,
           });
         }
         if (status === "done" || status === "no_show" || status === "cancelled") {
@@ -624,8 +631,23 @@ export function createQueueService(
         await recordFollowUp(appointment.id, computedDate, rxInput.advice ?? null);
       }
 
-      // Prescriptions stay on the clinic record. Visit reason, diagnosis, and medicines are not
-      // sent on WhatsApp (SPEC: do not put a visit reason in a WhatsApp message).
+      if (appointment.patientPhone) {
+        await notifications.queueText({
+          clinicId: clinicOf(staff),
+          appointmentId: appointment.id,
+          to: appointment.patientPhone,
+          text: prescriptionWhatsAppText({
+            clinicName: rxClinic?.name || "Your clinic",
+            patientName: appointment.patientName,
+            doctorName: rx.doctorName || appointment.doctorName,
+            diagnosis: rx.diagnosis,
+            advice: rx.advice,
+            followUpDays: rx.followUpDays,
+            medicines: rx.medicines,
+          }),
+        });
+        await notifications.deliverQueued(clinicOf(staff));
+      }
 
       return { ok: true as const, appointmentId, rx };
     },
@@ -679,7 +701,7 @@ export function createQueueService(
         gender: patient.gender ?? null,
         age: patient.age,
         phoneMasked: maskPhone(patient.phoneE164),
-        visits: await listPatientVisits(clinicOf(staff), patient.id),
+        visits: await listPatientVisits(clinicOf(staff), patient.id, patient.phoneE164),
       };
     },
 
@@ -882,6 +904,38 @@ function toCard(row: ReturnType<typeof orderedActive>[number], active: ReturnTyp
     vitals: row.vitals ?? null,
     digitalRx: row.digitalRx ?? null,
   };
+}
+
+function prescriptionWhatsAppText(input: {
+  clinicName: string;
+  patientName: string;
+  doctorName: string;
+  diagnosis?: string | null;
+  advice?: string | null;
+  followUpDays?: number | null;
+  medicines: PrescriptionItem[];
+}) {
+  const lines = [
+    input.clinicName,
+    `Prescription for ${input.patientName}`,
+    `From ${input.doctorName}`,
+  ];
+  const diagnosis = input.diagnosis?.trim();
+  if (diagnosis) lines.push("", `Diagnosis: ${diagnosis}`);
+  if (input.medicines.length > 0) {
+    lines.push("", "Medicines:");
+    input.medicines.forEach((med, index) => {
+      lines.push(`${index + 1}. ${med.medicineName.trim()}`);
+      const detail = [med.dosage, med.duration, med.instruction].map((part) => part.trim()).filter(Boolean).join(" · ");
+      if (detail) lines.push(detail);
+    });
+  }
+  const advice = input.advice?.trim();
+  if (advice) lines.push("", `Advice: ${advice}`);
+  if (input.followUpDays && input.followUpDays > 0) {
+    lines.push("", `Follow-up in ${input.followUpDays} day${input.followUpDays === 1 ? "" : "s"}.`);
+  }
+  return lines.join("\n").slice(0, 4000);
 }
 
 async function doctorForStaff(staff: StaffRecord, doctorId: string) {

@@ -16,6 +16,7 @@ import {
   findActiveForPatient,
   findAppointment,
   insertAppointment,
+  linkReschedule,
   listDayAppointments,
   nextToken,
   updateStatus,
@@ -30,7 +31,7 @@ import {
   type DoctorRecord,
 } from "../../repositories/doctor.repository.ts";
 import { hasTemplate } from "../../repositories/message.repository.ts";
-import { findPatientByPhoneAndName, insertPatient, updatePatientDetails } from "../../repositories/patient.repository.ts";
+import { findPatientByPhoneAndName, findPatientsByPhone, insertPatient, updatePatientDetails } from "../../repositories/patient.repository.ts";
 import type { NotificationService } from "../whatsapp/notification.service.ts";
 
 const ACTIVE = new Set(["booked", "arrived", "in_consultation"]);
@@ -83,7 +84,9 @@ async function bookInside(notifications: NotificationService, input: BookingInpu
   const name = (input.name?.trim() || `${computedFirstName} ${computedLastName}`).trim();
   if (name.length < 2) throw new AppError(400, "Enter the patient name");
   const age = input.age !== undefined ? input.age : null;
-  const existingPatient = await findPatientByPhoneAndName(input.clinicId, phone, name);
+  const namedPatient = await findPatientByPhoneAndName(input.clinicId, phone, name);
+  const sameNumber = namedPatient ? [] : await findPatientsByPhone(input.clinicId, phone);
+  const existingPatient = namedPatient ?? (sameNumber.length === 1 ? sameNumber[0] : undefined);
   // A returning minor keeps the guardian already on file (rescheduling does not re-ask for it).
   const guardianName = input.guardianName?.trim() || existingPatient?.guardianName || null;
   if (age !== null && (age < 0 || age > 120)) throw new AppError(400, "Enter a valid age");
@@ -135,7 +138,7 @@ async function bookInside(notifications: NotificationService, input: BookingInpu
       consentAt: now,
       consentVersion: CONSENT_VERSION,
     });
-  } else {
+  } else if (namedPatient) {
     await updatePatientDetails(input.clinicId, patientId, {
       firstName: computedFirstName || existingPatient.firstName,
       lastName: computedLastName || existingPatient.lastName,
@@ -175,6 +178,16 @@ async function bookInside(notifications: NotificationService, input: BookingInpu
     body: `Token ${tokenNo} · ${name} · ${input.source === "walkin" ? "Walk-in" : "WhatsApp"}`,
     href: "/app/queue",
   });
+  if (input.visitDate === getClinicToday(clinic.timezone)) {
+    const { pushDoctorWaiting } = await import("../inbox.notify.ts");
+    await pushDoctorWaiting({
+      clinicId: input.clinicId,
+      doctorId: doctor.id,
+      appointmentId,
+      tokenNo,
+      patientName: name,
+    });
+  }
   return appointmentId;
 }
 
@@ -238,7 +251,7 @@ export function createBookingService(notifications: NotificationService) {
           appointment.status,
         );
         if (!changed) throw new AppError(409, "This visit was just updated by someone else. Refresh and try again.");
-        return bookInside(notifications, {
+        const newId = await bookInside(notifications, {
           clinicId,
           doctorId: appointment.doctorId,
           visitDate,
@@ -248,12 +261,28 @@ export function createBookingService(notifications: NotificationService) {
           gender: appointment.patientGender,
           phone: appointment.patientPhone,
           age: appointment.patientAge,
-          timeSlot: null,
+          timeSlot: appointment.timeSlot ?? null,
           priority: appointment.priority,
           guardianName: null,
           source: appointment.source,
           consent: true,
+          consultationFee: appointment.consultationFee ?? null,
+          paymentStatus: appointment.paymentStatus,
+          paymentMode: appointment.paymentMode ?? null,
+          vitals: appointment.vitals ?? null,
         });
+        const created = await findAppointment(clinicId, newId);
+        if (created) {
+          await linkReschedule({
+            fromId: appointment.id,
+            toId: created.id,
+            fromDate: appointment.visitDate,
+            fromToken: appointment.tokenNo,
+            toDate: created.visitDate,
+            toToken: created.tokenNo,
+          });
+        }
+        return newId;
       });
     },
     async flush(clinicId: string) {

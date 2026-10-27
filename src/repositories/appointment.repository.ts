@@ -39,6 +39,10 @@ export type AppointmentRecord = {
   paymentMode?: PaymentMode | null;
   vitals?: PatientVitals | null;
   digitalRx?: DigitalRx | null;
+  rescheduledFromDate?: string | null;
+  rescheduledFromToken?: number | null;
+  rescheduledToDate?: string | null;
+  rescheduledToToken?: number | null;
 };
 
 type AppointmentDoc = {
@@ -66,6 +70,10 @@ type AppointmentDoc = {
   paymentMode?: PaymentMode | null;
   vitals?: PatientVitals | null;
   digitalRx?: DigitalRx | null;
+  rescheduledFromDate?: string | null;
+  rescheduledFromToken?: number | null;
+  rescheduledToDate?: string | null;
+  rescheduledToToken?: number | null;
 };
 
 type PatientDoc = {
@@ -126,6 +134,10 @@ async function hydrate(rows: AppointmentDoc[]): Promise<AppointmentRecord[]> {
         paymentMode: row.paymentMode ?? null,
         vitals: row.vitals ?? null,
         digitalRx: row.digitalRx ?? null,
+        rescheduledFromDate: row.rescheduledFromDate ?? null,
+        rescheduledFromToken: row.rescheduledFromToken ?? null,
+        rescheduledToDate: row.rescheduledToDate ?? null,
+        rescheduledToToken: row.rescheduledToToken ?? null,
       },
     ];
   });
@@ -392,10 +404,18 @@ export async function listBookedOnDate(doctorId: string, visitDate: string) {
   return hydrate(rows);
 }
 
-export async function listPatientVisits(clinicId: string, patientId: string) {
+export async function listPatientVisits(clinicId: string, patientId: string, phone?: string) {
+  const ids = new Set([patientId]);
+  if (phone) {
+    const sameNumber = await collection<PatientDoc>("patients")
+      .find({ clinicId, phoneE164: phone, deletedAt: null }, mongoOptions())
+      .project<{ _id: string }>({ _id: 1 })
+      .toArray();
+    for (const row of sameNumber) ids.add(row._id);
+  }
   const rows = await collection<AppointmentDoc>("appointments")
-    .find({ clinicId, patientId }, mongoOptions())
-    .sort({ visitDate: -1, tokenNo: -1 })
+    .find({ clinicId, patientId: { $in: [...ids] } }, mongoOptions())
+    .sort({ visitDate: -1, createdAt: -1 })
     .toArray();
   const doctors = await collection<DoctorDoc>("doctors")
     .find({ _id: { $in: rows.map((row) => row.doctorId) } }, mongoOptions())
@@ -404,9 +424,37 @@ export async function listPatientVisits(clinicId: string, patientId: string) {
   return rows.map((row) => ({
     visitDate: row.visitDate,
     tokenNo: row.tokenNo,
-    status: row.status,
+    status: row.rescheduledToDate ? "rescheduled" : row.status,
     doctorName: names.get(row.doctorId) ?? "",
+    source: row.source,
+    timeSlot: row.timeSlot ?? null,
+    consultationFee: row.consultationFee ?? null,
+    paymentStatus: row.paymentStatus ?? null,
+    rescheduledFromDate: row.rescheduledFromDate ?? null,
+    rescheduledFromToken: row.rescheduledFromToken ?? null,
+    rescheduledToDate: row.rescheduledToDate ?? null,
+    rescheduledToToken: row.rescheduledToToken ?? null,
   }));
+}
+
+export async function linkReschedule(input: {
+  fromId: string;
+  toId: string;
+  fromDate: string;
+  fromToken: number;
+  toDate: string;
+  toToken: number;
+}) {
+  await collection<AppointmentDoc>("appointments").updateOne(
+    { _id: input.fromId },
+    { $set: { rescheduledToDate: input.toDate, rescheduledToToken: input.toToken } },
+    mongoOptions(),
+  );
+  await collection<AppointmentDoc>("appointments").updateOne(
+    { _id: input.toId },
+    { $set: { rescheduledFromDate: input.fromDate, rescheduledFromToken: input.fromToken } },
+    mongoOptions(),
+  );
 }
 
 export async function findActiveForPatient(doctorId: string, visitDate: string, patientId: string) {
