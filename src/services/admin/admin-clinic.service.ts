@@ -13,6 +13,7 @@ import {
   findClinicBySlug,
   findClinicByWhatsappPhoneNumberId,
   insertClinic,
+  isClinicPhoneTaken,
   listClinics,
   updateClinic,
 } from "../../repositories/clinic.repository.ts";
@@ -272,6 +273,12 @@ export function createAdminClinicService() {
       const phone = input.phone?.trim() ? toE164(input.phone, targetCountry) : null;
       const emergencyPhone = input.emergencyPhone?.trim() ? toE164(input.emergencyPhone, targetCountry) : null;
       const whatsappDisplayPhone = input.whatsappDisplayPhone?.trim() ? toE164(input.whatsappDisplayPhone, targetCountry) : null;
+      if (phone && (await isClinicPhoneTaken(phone, clinicId))) {
+        throw new AppError(409, "This mobile number already belongs to another ClinicTurn clinic.");
+      }
+      if (whatsappDisplayPhone && (await isClinicPhoneTaken(whatsappDisplayPhone, clinicId))) {
+        throw new AppError(409, "This WhatsApp display number already belongs to another ClinicTurn clinic.");
+      }
 
       // Plan downgrade: force shared WA channel when dedicated is not allowed.
       const nextPlan = input.plan || existingClinic.plan || "starter";
@@ -643,6 +650,12 @@ export function createAdminClinicService() {
       const phone = input.phone?.trim() ? toE164(input.phone, targetCountry) : null;
       const emergencyPhone = input.emergencyPhone?.trim() ? toE164(input.emergencyPhone, targetCountry) : null;
       const whatsappDisplayPhone = input.whatsappDisplayPhone?.trim() ? toE164(input.whatsappDisplayPhone, targetCountry) : null;
+      if (phone && (await isClinicPhoneTaken(phone))) {
+        throw new AppError(409, "This mobile number already belongs to another ClinicTurn clinic.");
+      }
+      if (whatsappDisplayPhone && (await isClinicPhoneTaken(whatsappDisplayPhone))) {
+        throw new AppError(409, "This WhatsApp display number already belongs to another ClinicTurn clinic.");
+      }
       try {
         await transaction(async () => {
           await insertClinic({
@@ -652,6 +665,9 @@ export function createAdminClinicService() {
             address: input.address?.trim() || null,
             phone,
             plan: input.plan || "starter",
+            ...(input.plan === "pro"
+              ? { subscriptionStatus: "trialing" as const, trialDays: 60 }
+              : { subscriptionStatus: "active" as const, trialDays: 0 }),
             googleMapsUrl: input.googleMapsUrl?.trim() || null,
             googleReviewUrl: input.googleReviewUrl?.trim() || null,
             operatingHours: input.operatingHours?.trim() || null,

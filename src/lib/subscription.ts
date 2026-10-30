@@ -62,8 +62,8 @@ export function isTrialExpired(clinic: ClinicRecord): boolean {
 }
 
 /**
- * Calculates remaining days in the 30-day free trial from the real end date.
- * Missing trialEndsAt falls back to createdAt + trialDays — never a fake 30.
+ * Calculates remaining days in the Pro free trial from the real end date.
+ * Missing trialEndsAt falls back to createdAt + trialDays — never a fake window.
  */
 export function getTrialDaysRemaining(clinic: ClinicRecord, now = new Date()): number {
   const days = daysUntilTrialEnd(clinic, now);

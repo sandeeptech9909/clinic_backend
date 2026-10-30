@@ -1,6 +1,10 @@
 import { PLAN_LIMITS, type ClinicPlan } from "../domain.ts";
 import { findClinicById, updateClinic } from "../repositories/clinic.repository.ts";
-import { clearDoctorWhatsappPhones, listDoctors } from "../repositories/doctor.repository.ts";
+import {
+  clearDoctorWhatsappPhones,
+  enforceDoctorActiveSeats,
+  listDoctors,
+} from "../repositories/doctor.repository.ts";
 
 export type PlanComplianceResult = {
   plan: ClinicPlan;
@@ -34,8 +38,8 @@ export async function applyPlanCompliance(clinicId: string): Promise<PlanComplia
 
   const plan = (clinic.plan || "starter") as ClinicPlan;
   const limits = PLAN_LIMITS[plan];
-  const doctors = await listDoctors(clinicId);
-  const activeDoctors = doctors.filter((d) => d.isActive).length;
+  let doctors = await listDoctors(clinicId);
+  let activeDoctors = doctors.filter((d) => d.isActive).length;
 
   let clearedDedicatedWhatsApp = false;
   let clearedGoogleReview = false;
@@ -62,6 +66,18 @@ export async function applyPlanCompliance(clinicId: string): Promise<PlanComplia
   if (!limits.allowGoogleReview && clinic.googleReviewUrl) {
     clinicPatch.googleReviewUrl = null;
     clearedGoogleReview = true;
+  }
+
+  // Downgrade: keep the first N active seats (by name), deactivate the rest so booking limits apply.
+  if (activeDoctors > limits.maxDoctors) {
+    const keepActiveIds = doctors
+      .filter((d) => d.isActive)
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .slice(0, limits.maxDoctors)
+      .map((d) => d.id);
+    await enforceDoctorActiveSeats(clinicId, keepActiveIds);
+    doctors = await listDoctors(clinicId);
+    activeDoctors = doctors.filter((d) => d.isActive).length;
   }
 
   if (Object.keys(clinicPatch).length > 0) {

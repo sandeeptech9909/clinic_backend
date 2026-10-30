@@ -133,9 +133,10 @@ function mapClinic(row: ClinicDoc): ClinicRecord {
     plan: row.plan || "starter",
     status: row.status || "active",
     statusReason: row.statusReason ?? null,
-    subscriptionStatus: (row.subscriptionStatus || "trialing") as ClinicSubscriptionStatus,
+    subscriptionStatus: (row.subscriptionStatus ||
+      ((row.plan || "starter") === "pro" ? "trialing" : "active")) as ClinicSubscriptionStatus,
     trialEndsAt: row.trialEndsAt ?? null,
-    trialDays: row.trialDays ?? 30,
+    trialDays: row.trialDays ?? ((row.plan || "starter") === "pro" ? 60 : 0),
     createdAt: row.createdAt ?? null,
     googleMapsUrl: row.googleMapsUrl ?? null,
     googleReviewUrl: row.googleReviewUrl ?? null,
@@ -184,6 +185,7 @@ export async function findClinicByPhone(phone: string): Promise<ClinicRecord | u
   const clean = phone.replace(/\D/g, "");
   const row = await collection<ClinicDoc>("clinics").findOne(
     {
+      deletedAt: null,
       $or: [
         { phone },
         { phone: `+${clean}` },
@@ -194,6 +196,26 @@ export async function findClinicByPhone(phone: string): Promise<ClinicRecord | u
     mongoOptions(),
   );
   return row ? mapClinic(row) : undefined;
+}
+
+/** True when another live clinic already owns this mobile / WhatsApp display number. */
+export async function isClinicPhoneTaken(phone: string, excludeClinicId?: string): Promise<boolean> {
+  const clean = phone.replace(/\D/g, "");
+  if (!clean) return false;
+  const row = await collection<ClinicDoc>("clinics").findOne(
+    {
+      deletedAt: null,
+      ...(excludeClinicId ? { _id: { $ne: excludeClinicId } } : {}),
+      $or: [
+        { phone },
+        { phone: `+${clean}` },
+        { whatsappDisplayPhone: phone },
+        { whatsappDisplayPhone: `+${clean}` },
+      ],
+    },
+    mongoOptions(),
+  );
+  return Boolean(row);
 }
 
 export async function listClinics(): Promise<ClinicRecord[]> {
@@ -241,10 +263,11 @@ export async function insertClinic(input: {
   const timezone = input.timezone || (country === "US" ? "America/New_York" : "Asia/Kolkata");
   const plan = input.plan || "starter";
   let subscriptionStatus = input.subscriptionStatus || (plan === "pro" ? "trialing" : "active");
-  if (subscriptionStatus === "trialing" && plan !== "pro") subscriptionStatus = "past_due";
+  if (subscriptionStatus === "trialing" && plan !== "pro") subscriptionStatus = "active";
   const proTrial = plan === "pro" && subscriptionStatus === "trialing";
-  const trialDays = proTrial ? (input.trialDays ?? 30) : 0;
-  const defaultTrialEndsAt = new Date(Date.now() + Math.max(trialDays, 30) * 24 * 60 * 60 * 1000).toISOString();
+  // Keep in sync with domain TRIAL_DAYS (60). Admin/self-serve Pro trials must match product rules.
+  const trialDays = proTrial ? (input.trialDays ?? 60) : 0;
+  const defaultTrialEndsAt = new Date(Date.now() + Math.max(trialDays, 1) * 24 * 60 * 60 * 1000).toISOString();
   const trialEndsAt = proTrial ? (input.trialEndsAt !== undefined ? input.trialEndsAt : defaultTrialEndsAt) : null;
 
   await collection<ClinicDoc & { createdAt: string }>("clinics").insertOne(

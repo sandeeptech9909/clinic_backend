@@ -100,6 +100,25 @@ export async function listAllDoctors(options?: { includeArchived?: boolean }): P
   return rows.map(mapDoctor);
 }
 
+export async function findDoctorByRegistration(
+  clinicId: string,
+  registrationNumber: string,
+  options?: { excludeDoctorId?: string },
+): Promise<DoctorRecord | undefined> {
+  const reg = registrationNumber.trim();
+  if (!reg) return undefined;
+  const row = await collection<DoctorDoc>("doctors").findOne(
+    {
+      clinicId,
+      deletedAt: null,
+      registrationNumber: reg,
+      ...(options?.excludeDoctorId ? { _id: { $ne: options.excludeDoctorId } } : {}),
+    },
+    mongoOptions(),
+  );
+  return row ? mapDoctor(row) : undefined;
+}
+
 export async function findDoctor(clinicId: string, doctorId: string): Promise<DoctorRecord | undefined> {
   const row = await collection<DoctorDoc>("doctors").findOne({ _id: doctorId, clinicId, deletedAt: null }, mongoOptions());
   return row ? mapDoctor(row) : undefined;
@@ -183,6 +202,15 @@ export async function insertDoctor(input: {
     },
     mongoOptions(),
   );
+}
+
+export async function softDeleteDoctor(clinicId: string, doctorId: string, deletedAt: string) {
+  const result = await collection<DoctorDoc>("doctors").updateOne(
+    { _id: doctorId, clinicId, deletedAt: null },
+    { $set: { deletedAt, isActive: false } },
+    mongoOptions(),
+  );
+  return result.matchedCount > 0;
 }
 
 export async function updateDoctor(input: {

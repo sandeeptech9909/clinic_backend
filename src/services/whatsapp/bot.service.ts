@@ -1,4 +1,4 @@
-import { CONSENT_TEXT } from "../../domain.ts";
+import { CONSENT_TEXT, PLAN_LIMITS } from "../../domain.ts";
 import { AppError } from "../../lib/errors.ts";
 import { addDays, formatClinicDate, getClinicToday, isValidIsoDate, kolkataToday } from "../../lib/dates.ts";
 import { toE164FromWhatsApp } from "../../lib/phone.ts";
@@ -72,11 +72,18 @@ async function resolveClinic(
   }
   const match = text.match(/^BOOK\s+([a-z0-9-]+)/i);
   if (match?.[1]) return findClinicBySlug(match[1].toLowerCase());
+
   const existing = await findConversationByPhone(phone);
-  if (existing) return findClinicById(existing.clinicId);
+  // Mid-booking replies (day/doctor/name) must stick to the open conversation.
+  // Idle START chats fall through so a single open visit can route correctly across clinics.
+  if (existing && existing.state !== "START") {
+    return findClinicById(existing.clinicId);
+  }
+
   const active = await activeAppointmentsForPhone(phone);
-  const first = active[0];
-  if (active.length === 1 && first) return findClinicById(first.clinicId);
+  const clinicIds = [...new Set(active.map((row) => row.clinicId))];
+  if (clinicIds.length === 1) return findClinicById(clinicIds[0]);
+  if (existing) return findClinicById(existing.clinicId);
   return undefined;
 }
 
@@ -161,7 +168,8 @@ async function faqFor(clinic: ClinicRecord, text: string): Promise<string | unde
   // 5-Star Reputation Engine: Smart Rating Filter
   const trimmed = text.trim();
   if (/^(5|4|\*{4,5}|⭐{4,5}|5\s*stars?|4\s*stars?)$/i.test(trimmed)) {
-    const reviewUrl = clinic.googleReviewUrl;
+    const reviewUrl =
+      PLAN_LIMITS[clinic.plan || "starter"].allowGoogleReview ? clinic.googleReviewUrl : null;
     if (reviewUrl) {
       return `🌟 *Thank you so much for your 5-Star Rating!*\n\nOur doctors and medical team are delighted to hear about your experience. Could you please take 15 seconds to share your kind review on our official Google Maps listing? It means the world to our clinic:\n\n👉 ${reviewUrl}\n\n_Thank you for trusting ${clinic.name}!_`;
     }
@@ -435,12 +443,13 @@ async function doctorsListReply(clinic: ClinicRecord) {
 }
 
 async function reviewReply(clinic: ClinicRecord) {
+  const allowReview = PLAN_LIMITS[clinic.plan || "starter"].allowGoogleReview;
   const parts: string[] = [`⭐ *Rate & Review ${clinic.name}:*`];
   parts.push("\nHow was your recent consultation? Reply *5* for Excellent or *1 to 3* for Private Feedback.");
-  if (clinic.googleReviewUrl) {
+  if (allowReview && clinic.googleReviewUrl) {
     parts.push(`\n👉 *Or tap here to leave a 5-Star Google Review directly:*\n${clinic.googleReviewUrl}`);
   } else {
-    parts.push("\nPlease search for our clinic on Google Maps to leave your review and rating. Thank you!");
+    parts.push("\nPlease share your feedback with our reception desk. Thank you!");
   }
   return parts.join("\n");
 }

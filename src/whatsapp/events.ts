@@ -24,6 +24,23 @@ export function readWhatsAppEvents(body: unknown) {
   return { messages, statuses };
 }
 
+function inboundText(message: object): string | undefined {
+  if ("text" in message && message.text && typeof message.text === "object" && "body" in message.text && typeof message.text.body === "string") {
+    return message.text.body;
+  }
+  if ("button" in message && message.button && typeof message.button === "object" && "text" in message.button && typeof message.button.text === "string") {
+    return message.button.text;
+  }
+  if ("interactive" in message && message.interactive && typeof message.interactive === "object") {
+    const interactive = message.interactive;
+    const button = "button_reply" in interactive ? interactive.button_reply : undefined;
+    const list = "list_reply" in interactive ? interactive.list_reply : undefined;
+    const reply = button ?? list;
+    if (reply && typeof reply === "object" && "title" in reply && typeof reply.title === "string") return reply.title;
+  }
+  return undefined;
+}
+
 function collect(value: unknown, messages: WhatsAppInbound[], statuses: WhatsAppStatus[]) {
   if (!value || typeof value !== "object") return;
   const metadata = "metadata" in value && value.metadata && typeof value.metadata === "object" ? value.metadata : undefined;
@@ -41,12 +58,12 @@ function collect(value: unknown, messages: WhatsAppInbound[], statuses: WhatsApp
       if (!message || typeof message !== "object") continue;
       if (!("id" in message) || typeof message.id !== "string") continue;
       if (!("from" in message) || typeof message.from !== "string") continue;
-      if (!("text" in message) || !message.text || typeof message.text !== "object") continue;
-      if (!("body" in message.text) || typeof message.text.body !== "string") continue;
+      const body = inboundText(message);
+      if (!body) continue;
       messages.push({
         id: message.id,
         from: message.from,
-        text: { body: message.text.body },
+        text: { body },
         phoneNumberId,
         displayPhoneNumber,
       });

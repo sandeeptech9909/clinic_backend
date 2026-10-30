@@ -55,5 +55,7 @@ export function createDoctorController(doctors: DoctorService, actor: ActorFn) {
       doctors.addLeave(await actor(header), doctorId, leaveDate, reason),
     deleteLeave: async (header: string | undefined, doctorId: string, leaveDate: string) =>
       doctors.deleteLeave(await actor(header), doctorId, leaveDate),
+    deleteDoctor: async (header: string | undefined, doctorId: string) =>
+      doctors.remove(await actor(header), doctorId),
   };
 }

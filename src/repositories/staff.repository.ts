@@ -32,9 +32,43 @@ async function mapStaff(row: StaffDoc): Promise<StaffRecord> {
   };
 }
 
-export async function findStaffByEmail(email: string): Promise<StaffRecord | undefined> {
-  const row = await collection<StaffDoc>("staff").findOne({ emailKey: email.trim().toLowerCase() }, mongoOptions());
+export async function findStaffByEmail(
+  email: string,
+  options?: { includeDeleted?: boolean },
+): Promise<StaffRecord | undefined> {
+  const row = await collection<StaffDoc>("staff").findOne(
+    {
+      emailKey: email.trim().toLowerCase(),
+      ...(options?.includeDeleted ? {} : { deletedAt: null }),
+    },
+    mongoOptions(),
+  );
   return row ? mapStaff(row) : undefined;
+}
+
+/** Soft-deleted login still occupying an email — needed to revive or permanently free the address. */
+export async function findDeletedStaffByEmail(email: string): Promise<StaffRecord | undefined> {
+  const row = await collection<StaffDoc>("staff").findOne(
+    { emailKey: email.trim().toLowerCase(), deletedAt: { $ne: null } },
+    mongoOptions(),
+  );
+  return row ? mapStaff(row) : undefined;
+}
+
+export async function restoreStaffLogin(staffId: string, input: { name: string; passwordHash: string }) {
+  await collection<StaffDoc>("staff").updateOne(
+    { _id: staffId },
+    {
+      $set: {
+        name: input.name.trim(),
+        passwordHash: input.passwordHash,
+        passwordSet: true,
+        deletedAt: null,
+      },
+      $inc: { tokenVersion: 1 },
+    },
+    mongoOptions(),
+  );
 }
 
 export async function findStaffById(id: string): Promise<StaffRecord | undefined> {
@@ -66,6 +100,15 @@ export async function insertStaff(input: {
     },
     mongoOptions(),
   );
+}
+
+export async function softDeleteStaff(staffId: string, deletedAt: string) {
+  const result = await collection<StaffDoc>("staff").updateOne(
+    { _id: staffId, deletedAt: null },
+    { $set: { deletedAt }, $inc: { tokenVersion: 1 } },
+    mongoOptions(),
+  );
+  return result.matchedCount > 0;
 }
 
 export async function rotatePassword(staffId: string, passwordHash: string): Promise<number> {

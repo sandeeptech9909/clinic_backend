@@ -1,6 +1,7 @@
 export type OutboundMessage = {
   to: string;
   templateName?: string;
+  templateParams?: string[];
   text: string;
   fromPhoneNumberId?: string;
 };
@@ -24,4 +25,6 @@ const templateBodies: Record<string, string> = {
   follow_up_recall: "Namaste {{1}}, Dr. {{2}} recommended a follow-up consultation. Notes: {{3}}. Tap here to book your slot: {{4}}",
   chamber_handoff: "Namaste {{1}}, Dr. {{2}} has referred you to {{3}}. Your priority token is #{{4}}. Please proceed directly to the chamber.",
   nps_feedback: "Namaste {{1}}, how was your consultation with Dr. {{2}} today? Please rate your experience from 1 to 5 stars: {{3}}",
+  prescription_summary:
+    "{{1}}\nHello {{2}}, {{3}} sent your prescription.\nMedicines: {{4}}\n{{5}}",
 };

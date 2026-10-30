@@ -150,4 +150,15 @@ export function registerDoctorRoutes(app: AppInstance, controller: DoctorControl
     async (request) =>
       controller.deleteLeave(request.headers.authorization, request.params.doctorId, request.params.leaveDate),
   );
+
+  app.delete(
+    "/doctors/:doctorId",
+    {
+      schema: {
+        params: z.object({ doctorId: z.string().max(64) }),
+        response: { 200: okResponseSchema },
+      },
+    },
+    async (request) => controller.deleteDoctor(request.headers.authorization, request.params.doctorId),
+  );
 }

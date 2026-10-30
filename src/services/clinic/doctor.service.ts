@@ -9,6 +9,7 @@ import { toE164 } from "../../lib/phone.ts";
 import { findClinicById } from "../../repositories/clinic.repository.ts";
 import {
   findDoctor,
+  findDoctorByRegistration,
   insertDoctorForStaff,
   type DoctorRecord,
   insertLeave,
@@ -17,11 +18,19 @@ import {
   listLeaves,
   listSchedules,
   replaceSchedules,
+  softDeleteDoctor,
   updateDoctor,
   enforceDoctorActiveSeats,
 } from "../../repositories/doctor.repository.ts";
-import { listBookedOnDate } from "../../repositories/appointment.repository.ts";
-import { findStaffByEmail, insertStaff } from "../../repositories/staff.repository.ts";
+import { countOpenAppointmentsForDoctor, listBookedOnDate } from "../../repositories/appointment.repository.ts";
+import { writeAudit } from "../../repositories/audit.repository.ts";
+import {
+  findDeletedStaffByEmail,
+  findStaffByEmail,
+  insertStaff,
+  restoreStaffLogin,
+  softDeleteStaff,
+} from "../../repositories/staff.repository.ts";
 import { sendDoctorLoginEmail } from "../email/mail.service.ts";
 import type { NotificationService } from "../whatsapp/notification.service.ts";
 
@@ -80,21 +89,36 @@ export function createDoctorService(notifications: NotificationService) {
       }
       const phone = input.whatsappPhone?.trim() ? toE164(input.whatsappPhone, clinic?.country || "IN") : null;
       const email = input.email.trim().toLowerCase();
+      const registrationNumber = input.registrationNumber?.trim() || null;
+      if (registrationNumber && (await findDoctorByRegistration(clinicId, registrationNumber))) {
+        throw new AppError(409, "A doctor with this registration number is already on the roster.");
+      }
       if (await findStaffByEmail(email)) {
+        throw new AppError(409, "This email already has a ClinicTurn login. Use the doctor's own email.");
+      }
+      const deletedLogin = await findDeletedStaffByEmail(email);
+      if (deletedLogin && (deletedLogin.clinicId !== clinicId || deletedLogin.role !== "doctor")) {
         throw new AppError(409, "This email already has a ClinicTurn login. Use the doctor's own email.");
       }
       const password = temporaryPassword();
       const id = crypto.randomUUID();
-      const staffId = crypto.randomUUID();
+      const staffId = deletedLogin?.id ?? crypto.randomUUID();
       await transaction(async () => {
-        await insertStaff({
-          id: staffId,
-          clinicId,
-          role: "doctor",
-          name: input.name.trim(),
-          email,
-          passwordHash: hashPassword(password),
-        });
+        if (deletedLogin) {
+          await restoreStaffLogin(staffId, {
+            name: input.name.trim(),
+            passwordHash: hashPassword(password),
+          });
+        } else {
+          await insertStaff({
+            id: staffId,
+            clinicId,
+            role: "doctor",
+            name: input.name.trim(),
+            email,
+            passwordHash: hashPassword(password),
+          });
+        }
         await insertDoctorForStaff({
           id,
           clinicId,
@@ -105,7 +129,7 @@ export function createDoctorService(notifications: NotificationService) {
           whatsappPhone: phone,
           qualification: input.qualification?.trim() || null,
           experienceYears: input.experienceYears ?? null,
-          registrationNumber: input.registrationNumber?.trim() || null,
+          registrationNumber,
           consultationFee: input.consultationFee ?? null,
           followUpFee: input.followUpFee ?? null,
           roomNumber: input.roomNumber?.trim() || null,
@@ -209,6 +233,10 @@ export function createDoctorService(notifications: NotificationService) {
       if (input.whatsappPhone?.trim() && !limits.allowDedicatedWhatsApp) {
         throw new AppError(400, `Dedicated doctor WhatsApp lines require Pro or Enterprise. Your ${limits.label} plan uses the shared reception line.`);
       }
+      const registrationNumber = input.registrationNumber?.trim() || null;
+      if (registrationNumber && (await findDoctorByRegistration(clinicId, registrationNumber, { excludeDoctorId: doctorId }))) {
+        throw new AppError(409, "A doctor with this registration number is already on the roster.");
+      }
       const phone = input.whatsappPhone !== undefined
         ? (input.whatsappPhone?.trim() ? toE164(input.whatsappPhone, clinic?.country || "IN") : null)
         : undefined;
@@ -222,7 +250,7 @@ export function createDoctorService(notifications: NotificationService) {
         ...(phone !== undefined ? { whatsappPhone: phone } : {}),
         qualification: input.qualification?.trim() || null,
         experienceYears: input.experienceYears ?? null,
-        registrationNumber: input.registrationNumber?.trim() || null,
+        registrationNumber,
         consultationFee: input.consultationFee ?? null,
         followUpFee: input.followUpFee ?? null,
         roomNumber: input.roomNumber?.trim() || null,
@@ -281,6 +309,36 @@ export function createDoctorService(notifications: NotificationService) {
       const doctor = await findDoctor(clinicOf(staff), doctorId);
       if (!doctor) throw new AppError(404, "Doctor not found");
       await deleteLeave(doctorId, leaveDate);
+      return { ok: true as const };
+    },
+
+    async remove(staff: StaffRecord, doctorId: string) {
+      assertOwner(staff);
+      const clinicId = clinicOf(staff);
+      const doctor = await findDoctor(clinicId, doctorId);
+      if (!doctor) throw new AppError(404, "Doctor not found");
+
+      const openVisits = await countOpenAppointmentsForDoctor(doctor.id);
+      if (openVisits > 0) {
+        throw new AppError(
+          400,
+          `Finish or cancel ${openVisits} open visit${openVisits === 1 ? "" : "s"} for this doctor before deleting.`,
+        );
+      }
+
+      const now = new Date().toISOString();
+      await transaction(async () => {
+        const removed = await softDeleteDoctor(clinicId, doctor.id, now);
+        if (!removed) throw new AppError(404, "Doctor not found");
+        if (doctor.staffId) await softDeleteStaff(doctor.staffId, now);
+      });
+      await writeAudit({
+        clinicId,
+        actor: staff.id,
+        action: "delete_doctor",
+        entity: "doctor",
+        entityId: doctor.id,
+      });
       return { ok: true as const };
     },
   };

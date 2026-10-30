@@ -8,7 +8,7 @@ import {
 } from "../../repositories/appointment.repository.ts";
 import { findClinicById, listClinicIds } from "../../repositories/clinic.repository.ts";
 import { listDoctors, listSchedules } from "../../repositories/doctor.repository.ts";
-import { purgeMessagesBefore } from "../../repositories/message.repository.ts";
+import { hasTemplate, purgeMessagesBefore } from "../../repositories/message.repository.ts";
 import { purgeOrphanPatients } from "../../repositories/patient.repository.ts";
 import type { NotificationService } from "../whatsapp/notification.service.ts";
 import { sendPlanExpiryNotices } from "./plan-expiry.ts";
@@ -62,7 +62,9 @@ export function createCronService(notifications: NotificationService) {
 
         // 3. Automated WhatsApp Follow-Up Recall (Due Today)
         const pendingRecalls = await findPendingFollowUpRecalls(clinic.id, local.date, addDays(local.date, -7));
+        const recallIds: string[] = [];
         for (const appt of pendingRecalls) {
+          if (!appt.patientPhone) continue;
           await notifications.queueTemplate({
             clinicId: clinic.id,
             appointmentId: appt.id,
@@ -75,10 +77,16 @@ export function createCronService(notifications: NotificationService) {
               notifications.queueLink(clinic.slug, appt.doctorId),
             ],
           });
-          await markFollowUpRecalled(appt.id);
+          recallIds.push(appt.id);
         }
 
         await notifications.deliverQueued(clinic.id);
+        // Only mark recalled when WhatsApp actually sent — failed rows stay pending for retry.
+        for (const id of recallIds) {
+          if (await hasTemplate(id, "follow_up_recall")) {
+            await markFollowUpRecalled(id);
+          }
+        }
         await purgeClinicRetention(clinic.id, clinic.retentionDays, now);
       }
       return { ok: true as const };

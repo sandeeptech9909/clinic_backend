@@ -52,8 +52,12 @@ export function createNotificationService(
           await jobs.enqueue(message.id);
         } catch (error) {
           const text = error instanceof Error ? error.message : "";
-          if (!/already exists|duplicate|jobid/i.test(text)) {
-            console.error(`whatsapp enqueue failed ${message.id}`);
+          if (/already exists|duplicate|jobid/i.test(text)) continue;
+          console.error(`whatsapp enqueue failed ${message.id}`);
+          try {
+            await this.sendOne(message.id);
+          } catch {
+            // sendOne already stored the failure on the message row.
           }
         }
       }
@@ -63,26 +67,30 @@ export function createNotificationService(
       if (!message || message.direction !== "out" || message.status === "sent" || message.status === "failed") return;
       const appointment = message.appointmentId ? await findAppointment(message.clinicId, message.appointmentId) : undefined;
       const clinic = await findClinicById(message.clinicId);
-      const to = (message as { to?: string | null }).to || appointment?.patientPhone || clinic?.phone || "";
+      // Never fall back to the clinic reception line — that mis-delivers patient templates.
+      const to = ((message as { to?: string | null }).to || appointment?.patientPhone || "").trim();
       const text = message.template
         ? renderTemplate(message.template, message.templateParams ?? [])
         : (message.body ?? "");
       if (!to || !text) {
-        await markMessageFailed(message.id, "Missing destination");
-        throw new UnrecoverableError("Missing destination");
+        await markMessageFailed(message.id, "Missing patient destination");
+        throw new UnrecoverableError("Missing patient destination");
       }
       try {
         const sent = await provider.send({
           to,
           text,
-          ...(message.template ? { templateName: message.template } : {}),
+          ...(message.template
+            ? { templateName: message.template, templateParams: message.templateParams ?? [] }
+            : {}),
           ...(clinic?.whatsappChannelType === "dedicated" && clinic.whatsappPhoneNumberId
             ? { fromPhoneNumberId: clinic.whatsappPhoneNumberId }
             : {}),
         });
         await markMessageSent(message.id, sent.id);
-      } catch {
-        await markMessageFailed(message.id, "Send failed");
+      } catch (error) {
+        const reason = error instanceof Error ? error.message.slice(0, 180) : "Send failed";
+        await markMessageFailed(message.id, reason);
         const current = await findOutbound(messageId);
         if (current?.status === "failed") {
           const { pushClinicInbox } = await import("../inbox.notify.ts");

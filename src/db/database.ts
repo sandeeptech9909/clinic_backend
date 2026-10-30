@@ -167,13 +167,31 @@ async function ensureIndexes() {
   }
   await collection<Document & { _id: string }>("conversations").createIndex({ clinicId: 1, phoneE164: 1 }, { unique: true });
   await collection<Document & { _id: string }>("conversations").createIndex({ phoneE164: 1, updatedAt: -1 });
+  // Drop the older narrower unique index if present, then recreate with the full once-only set.
+  try {
+    await collection<Document & { _id: string }>("messages").dropIndex("appointmentId_1_template_1");
+  } catch {
+    // ignore if already gone
+  }
   await collection<Document & { _id: string }>("messages").createIndex(
     { appointmentId: 1, template: 1 },
     {
       unique: true,
       partialFilterExpression: {
         direction: "out",
-        template: { $in: ["booking_confirmation", "reminder_evening", "reminder_morning", "turn_alert", "leave_notice"] },
+        template: {
+          $in: [
+            "booking_confirmation",
+            "reminder_evening",
+            "reminder_morning",
+            "turn_alert",
+            "leave_notice",
+            "nps_feedback",
+            "chamber_handoff",
+            "prescription_summary",
+            "follow_up_recall",
+          ],
+        },
       },
     },
   );

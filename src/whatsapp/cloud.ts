@@ -1,36 +1,102 @@
 import type { OutboundMessage, WhatsAppProvider } from "./provider.ts";
 
+const TEMPLATE_LANGUAGES = ["en", "en_US"];
+/** Meta codes that mean this template name or language is not approved. Text can still go inside a 24-hour chat. */
+const MISSING_TEMPLATE = new Set(["132000", "132001", "132005", "132007", "132012"]);
+
+export class WhatsAppSendError extends Error {
+  readonly status: number;
+  readonly metaCode: string | undefined;
+  constructor(status: number, metaCode: string | undefined) {
+    super(`WhatsApp API failed (${status}${metaCode ? ` code ${metaCode}` : ""})`);
+    this.status = status;
+    this.metaCode = metaCode;
+  }
+}
+
 export function createCloudProvider(input: { token: string; phoneNumberId: string }): WhatsAppProvider {
   return {
     async send(message: OutboundMessage) {
       const senderPhoneId = message.fromPhoneNumberId || input.phoneNumberId;
-      const response = await fetch(`https://graph.facebook.com/v22.0/${senderPhoneId}/messages`, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${input.token}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          messaging_product: "whatsapp",
-          to: message.to.replace(/^\+/, ""),
-          type: "text",
-          text: { preview_url: false, body: message.text },
-        }),
-        // Never let a stuck Meta connection hold a queue worker forever.
-        signal: AbortSignal.timeout(15_000),
-      });
-      if (!response.ok) {
-        // The error body can echo the recipient number, so only the status and Meta error code are kept.
-        const code = readErrorCode(await response.json().catch(() => null));
-        console.error(`WhatsApp Cloud API error: status ${response.status}${code ? ` code ${code}` : ""}`);
-        throw new Error(`WhatsApp API failed (${response.status})`);
+      if (message.templateName) {
+        let missing = false;
+        for (const language of TEMPLATE_LANGUAGES) {
+          try {
+            return await post(input.token, senderPhoneId, templateBody(message, language));
+          } catch (error) {
+            if (error instanceof WhatsAppSendError && error.metaCode && MISSING_TEMPLATE.has(error.metaCode)) {
+              missing = true;
+              continue;
+            }
+            throw error;
+          }
+        }
+        if (missing) return await post(input.token, senderPhoneId, textBody(message));
       }
-      const payload: unknown = await response.json();
-      const id = readMessageId(payload);
-      if (!id) throw new Error("Failed to read message ID from Meta response");
-      return { id };
+      return await post(input.token, senderPhoneId, textBody(message));
     },
   };
+}
+
+export function templateBody(message: OutboundMessage, language: string) {
+  const parameters = (message.templateParams ?? []).map((value) => ({
+    type: "text" as const,
+    text: templateParam(value),
+  }));
+  return {
+    messaging_product: "whatsapp",
+    recipient_type: "individual",
+    to: digits(message.to),
+    type: "template",
+    template: {
+      name: message.templateName,
+      language: { code: language },
+      ...(parameters.length > 0
+        ? { components: [{ type: "body", parameters }] }
+        : {}),
+    },
+  };
+}
+
+export function textBody(message: OutboundMessage) {
+  return {
+    messaging_product: "whatsapp",
+    recipient_type: "individual",
+    to: digits(message.to),
+    type: "text",
+    text: { preview_url: false, body: message.text.slice(0, 4096) },
+  };
+}
+
+/** WhatsApp template parameters reject newlines, tabs, and empty text. */
+export function templateParam(value: string) {
+  const clean = value.replace(/[\n\r\t]+/g, " ").replace(/ {5,}/g, "    ").trim();
+  return (clean || "-").slice(0, 900);
+}
+
+function digits(to: string) {
+  return to.replace(/\D/g, "");
+}
+
+async function post(token: string, senderPhoneId: string, body: unknown) {
+  const response = await fetch(`https://graph.facebook.com/v22.0/${senderPhoneId}/messages`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (!response.ok) {
+    const code = readErrorCode(await response.json().catch(() => null));
+    console.error(`WhatsApp Cloud API error: status ${response.status}${code ? ` code ${code}` : ""}`);
+    throw new WhatsAppSendError(response.status, code);
+  }
+  const payload: unknown = await response.json();
+  const id = readMessageId(payload);
+  if (!id) throw new Error("Failed to read message ID from Meta response");
+  return { id };
 }
 
 function readMessageId(payload: unknown) {

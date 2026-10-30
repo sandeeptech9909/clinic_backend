@@ -8,7 +8,14 @@ import { readToken, signSetupToken, signToken } from "../../lib/token.ts";
 import { detectCountryFromPhone, getCountryDefaults, toE164 } from "../../lib/phone.ts";
 import { isValidTimeZone } from "../../lib/dates.ts";
 import { clinicPasswordError } from "../../lib/validation.ts";
-import { findClinicById, findClinicByPhone, findClinicBySlug, insertClinic, updateClinic } from "../../repositories/clinic.repository.ts";
+import {
+  findClinicById,
+  findClinicByPhone,
+  findClinicBySlug,
+  insertClinic,
+  isClinicPhoneTaken,
+  updateClinic,
+} from "../../repositories/clinic.repository.ts";
 import { consumeEmailCode, consumeEmailVerification, hasDeliveredPendingVerification, hasPendingEmailVerification, issueEmailVerification, markVerificationDelivered } from "../../repositories/email-verification.repository.ts";
 import { consumePasswordReset, issuePasswordReset } from "../../repositories/password-reset.repository.ts";
 import { findStaffByEmail, findStaffById, insertStaff, listDirectory, rotatePassword } from "../../repositories/staff.repository.ts";
@@ -23,7 +30,7 @@ import {
 export function createAuthService(secret: string) {
   return {
     async login(email: string, password: string) {
-      const staff = await findStaffByEmail(email.trim());
+      const staff = await findStaffByEmail(email.trim(), { includeDeleted: true });
       if (staff?.deletedAt) {
         throw new AppError(403, "This login has been removed. Ask ClinicTurn to restore it.");
       }
@@ -208,11 +215,15 @@ export function createAuthService(secret: string) {
       }
 
       const limits = PLAN_LIMITS[existing.plan || "starter"];
+      const nextPhone = input.phone?.trim() ? toE164(input.phone, targetCountry) : null;
+      if (nextPhone && (await isClinicPhoneTaken(nextPhone, clinicId))) {
+        throw new AppError(409, "This mobile number already belongs to another ClinicTurn clinic.");
+      }
       const updates: Parameters<typeof updateClinic>[1] = {
         name: input.name.trim(),
         turnAlertAhead: input.turnAlertAhead,
         address: input.address?.trim() || null,
-        phone: input.phone?.trim() ? toE164(input.phone, targetCountry) : null,
+        phone: nextPhone,
       };
       // Optional fields: omitted means "keep what is stored"; null or empty means "clear".
       const text = (value: string | null | undefined) => value?.trim() || null;
@@ -238,9 +249,13 @@ export function createAuthService(secret: string) {
       // Dedicated WhatsApp trunk only on Pro / Enterprise.
       if (limits.allowDedicatedWhatsApp) {
         if (input.whatsappDisplayPhone !== undefined) {
-          updates.whatsappDisplayPhone = input.whatsappDisplayPhone?.trim()
+          const display = input.whatsappDisplayPhone?.trim()
             ? toE164(input.whatsappDisplayPhone, targetCountry)
             : null;
+          if (display && (await isClinicPhoneTaken(display, clinicId))) {
+            throw new AppError(409, "This WhatsApp display number already belongs to another ClinicTurn clinic.");
+          }
+          updates.whatsappDisplayPhone = display;
         }
         if (input.whatsappPhoneNumberId !== undefined) {
           updates.whatsappPhoneNumberId = text(input.whatsappPhoneNumberId);
@@ -298,8 +313,9 @@ export function createAuthService(secret: string) {
               ? `https://wa.me/${clinic.whatsappDisplayPhone.replace(/\D/g, "")}?text=${encodeURIComponent("Hi")}`
               : `https://wa.me/${(process.env.WHATSAPP_SHARED_PHONE || clinic.phone || "").replace(/\D/g, "")}?text=${encodeURIComponent(`BOOK ${clinic.slug}`)}`,
           whatsappChannelType: clinic.whatsappChannelType ?? "shared",
-          whatsappPhoneNumberId: clinic.whatsappPhoneNumberId ?? null,
-          whatsappBusinessAccountId: clinic.whatsappBusinessAccountId ?? null,
+          // Meta phone-number credentials stay owner-only — reception/doctor sessions don't need them.
+          whatsappPhoneNumberId: staff.role === "owner" ? clinic.whatsappPhoneNumberId ?? null : null,
+          whatsappBusinessAccountId: staff.role === "owner" ? clinic.whatsappBusinessAccountId ?? null : null,
           whatsappDisplayPhone: clinic.whatsappDisplayPhone ?? null,
           googleMapsUrl: clinic.googleMapsUrl ?? null,
           googleReviewUrl: clinic.googleReviewUrl ?? null,
@@ -366,9 +382,16 @@ export function createAuthService(secret: string) {
       }
 
       const email = input.ownerEmail.trim().toLowerCase();
-      const existing = await findStaffByEmail(email);
+      const existing = await findStaffByEmail(email, { includeDeleted: true });
       if (existing) {
-        if (existing.deletedAt || existing.passwordSet) {
+        if (existing.deletedAt) {
+          throw new AppError(
+            409,
+            "This email already opened a ClinicTurn clinic. One trial per email — sign in if you still have access, or contact support to reopen it.",
+            "account_ready",
+          );
+        }
+        if (existing.passwordSet) {
           throw new AppError(409, "This clinic email is already set up. Sign in with it.", "account_ready");
         }
         throw new AppError(409, "This clinic email is waiting for its verification link.", "verification_pending");
@@ -530,10 +553,10 @@ export function createAuthService(secret: string) {
       return { token: signToken(latest.id, secret, tokenVersion), staff: publicStaff(latest) };
     },
     async registrationStatus(email: string) {
-      const staff = await findStaffByEmail(email.trim());
-      if (!staff || staff.deletedAt || staff.passwordSet) {
-        return { state: staff && !staff.deletedAt && staff.passwordSet ? "ready" as const : "new" as const };
-      }
+      const staff = await findStaffByEmail(email.trim(), { includeDeleted: true });
+      if (!staff) return { state: "new" as const };
+      if (staff.deletedAt) return { state: "archived" as const };
+      if (staff.passwordSet) return { state: "ready" as const };
       return { state: "pending" as const };
     },
     async resendVerification(email: string) {

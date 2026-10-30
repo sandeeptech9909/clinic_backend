@@ -114,7 +114,7 @@ export function registerAuthRoutes(app: AppInstance, controller: AuthController)
     {
       schema: {
         body: z.object({ email: emailField }),
-        response: { 200: z.object({ state: z.enum(["new", "pending", "ready"]) }) },
+        response: { 200: z.object({ state: z.enum(["new", "pending", "ready", "archived"]) }) },
       },
     },
     async (request) => {

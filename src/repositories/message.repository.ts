@@ -1,12 +1,20 @@
 import { collection, isDuplicateKey, mongoOptions } from "../db/database.ts";
 
+/** Once-per-appointment templates. Failed rows can be re-queued; sent rows stay locked. */
 const IDEMPOTENT_TEMPLATES = new Set([
   "booking_confirmation",
   "reminder_evening",
   "reminder_morning",
   "turn_alert",
   "leave_notice",
+  "nps_feedback",
+  "chamber_handoff",
+  "prescription_summary",
+  "follow_up_recall",
 ]);
+
+/** Delay can be updated mid-day — replace queued/failed, allow a fresh notice after a prior send. */
+const REPLACEABLE_TEMPLATES = new Set(["delay_notice"]);
 
 type MessageDoc = {
   _id: string;
@@ -33,12 +41,42 @@ export async function enqueueOutbound(input: {
   to?: string | null;
 }) {
   const messages = collection<MessageDoc>("messages");
+  if (input.template && input.appointmentId && REPLACEABLE_TEMPLATES.has(input.template)) {
+    await messages.deleteMany(
+      {
+        appointmentId: input.appointmentId,
+        template: input.template,
+        direction: "out",
+        status: { $in: ["queued", "failed"] },
+      },
+      mongoOptions(),
+    );
+  }
   if (input.template && input.appointmentId && IDEMPOTENT_TEMPLATES.has(input.template)) {
     const existing = await messages.findOne(
       { appointmentId: input.appointmentId, template: input.template, direction: "out" },
       mongoOptions(),
     );
-    if (existing) return { id: existing._id, created: false };
+    if (existing) {
+      // Failed once-only templates must be retryable (unique index otherwise blocks forever).
+      if (existing.status === "failed") {
+        await messages.updateOne(
+          { _id: existing._id },
+          {
+            $set: {
+              status: "queued",
+              error: null,
+              attempts: 0,
+              to: input.to ?? existing.to ?? null,
+              templateParams: input.templateParams ?? existing.templateParams ?? null,
+            },
+          },
+          mongoOptions(),
+        );
+        return { id: existing._id, created: true };
+      }
+      return { id: existing._id, created: false };
+    }
   }
   const id = crypto.randomUUID();
   try {
@@ -73,6 +111,22 @@ export async function enqueueOutbound(input: {
         { appointmentId: input.appointmentId, template: input.template, direction: "out" },
         mongoOptions(),
       );
+      if (winner?.status === "failed") {
+        await messages.updateOne(
+          { _id: winner._id },
+          {
+            $set: {
+              status: "queued",
+              error: null,
+              attempts: 0,
+              to: input.to ?? winner.to ?? null,
+              templateParams: input.templateParams ?? winner.templateParams ?? null,
+            },
+          },
+          mongoOptions(),
+        );
+        return { id: winner._id, created: true };
+      }
       if (winner) return { id: winner._id, created: false };
     }
     throw error;

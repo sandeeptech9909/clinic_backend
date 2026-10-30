@@ -16,12 +16,13 @@ import {
 import { clinicOf } from "../../lib/access.ts";
 import { AppError } from "../../lib/errors.ts";
 import { assertActiveSubscription } from "../../lib/subscription.ts";
-import { addDays, getClinicToday, isValidIsoDate } from "../../lib/dates.ts";
+import { addDays, getClinicToday, isValidIsoDate, weekdayOf } from "../../lib/dates.ts";
 import { assertRateLimit } from "../../lib/rate-limit.ts";
 import { createTtlCache } from "../../lib/ttl-cache.ts";
 import { maskPhone, toE164 } from "../../lib/phone.ts";
 import {
   autoClosePastAppointments,
+  countActive,
   findAppointment,
   insertAppointment,
   listClinicAppointments,
@@ -38,7 +39,7 @@ import {
 } from "../../repositories/appointment.repository.ts";
 import { writeAudit } from "../../repositories/audit.repository.ts";
 import { findClinicById, findClinicBySlug } from "../../repositories/clinic.repository.ts";
-import { findDoctor, listDoctors, setDelay } from "../../repositories/doctor.repository.ts";
+import { findDoctor, findLeave, listDoctors, listSchedules, setDelay } from "../../repositories/doctor.repository.ts";
 import {
   findPatient,
   findPatientByPhoneAndName,
@@ -281,7 +282,12 @@ export function createQueueService(
         paymentMode: input.paymentMode,
         vitals: input.vitals,
       });
-      return { id: appointment.id, tokenNo: appointment.tokenNo };
+      return {
+        id: appointment.id,
+        tokenNo: appointment.tokenNo,
+        patientId: appointment.patientId,
+        status: appointment.status,
+      };
     },
 
     async bookAppointment(
@@ -506,13 +512,23 @@ export function createQueueService(
       if (targetDoctor.id === sourceAppt.doctorId) throw new AppError(400, "Choose a different doctor");
 
       const today = getClinicToday(clinic?.timezone || "Asia/Kolkata");
-      const token = await nextToken(targetDoctor.id, today);
+      const daySchedules = (await listSchedules(targetDoctor.id)).filter((row) => row.weekday === weekdayOf(today));
+      if (daySchedules.length === 0) throw new AppError(400, "The destination doctor does not work today");
+      if (await findLeave(targetDoctor.id, today)) throw new AppError(400, "The destination doctor is on leave today");
+      const totalMaxTokens = daySchedules.reduce((sum, s) => sum + s.maxTokens, 0);
+      if ((await countActive(targetDoctor.id, today)) >= totalMaxTokens) {
+        throw new AppError(409, "The destination doctor's day is full");
+      }
+
       const newId = crypto.randomUUID();
       const now = new Date().toISOString();
+      let token = 0;
 
       await transaction(async () => {
-        const closed = await updateStatus(sourceAppt.id, "done", { completedAt: now }, sourceAppt.status);
+        // Close as cancelled so handoff does not inflate "done" consult stats.
+        const closed = await updateStatus(sourceAppt.id, "cancelled", { completedAt: now }, sourceAppt.status);
         if (!closed) throw new AppError(409, "This visit was just updated by someone else. Refresh and try again.");
+        token = await nextToken(targetDoctor.id, today);
         await insertAppointment({
           id: newId,
           clinicId: clinicOf(staff),
@@ -521,10 +537,17 @@ export function createQueueService(
           visitDate: today,
           tokenNo: token,
           priority: "high",
-          source: "walkin",
+          source: sourceAppt.source,
           createdAt: now,
+          consultationFee: sourceAppt.consultationFee ?? null,
+          paymentStatus: sourceAppt.paymentStatus ?? "pending",
+          paymentMode: sourceAppt.paymentMode ?? null,
+          vitals: sourceAppt.vitals ?? null,
           followUpNotes: input.notes ? `Referred from Dr. ${sourceAppt.doctorName}: ${input.notes}` : null,
         });
+        if ((await countActive(targetDoctor.id, today)) > totalMaxTokens) {
+          throw new AppError(409, "The destination doctor's day is full");
+        }
 
         await notifications.queueTemplate({
           clinicId: clinicOf(staff),
@@ -632,19 +655,29 @@ export function createQueueService(
       }
 
       if (appointment.patientPhone) {
-        await notifications.queueText({
+        const medicines = rx.medicines
+          .map((med) => [med.medicineName, med.dosage, med.duration, med.instruction].map((part) => part.trim()).filter(Boolean).join(" "))
+          .filter(Boolean)
+          .join("; ");
+        const detail = [
+          rx.diagnosis?.trim() ? `Diagnosis: ${rx.diagnosis.trim()}` : "",
+          rx.advice?.trim() ? `Advice: ${rx.advice.trim()}` : "",
+          rx.followUpDays && rx.followUpDays > 0 ? `Follow-up in ${rx.followUpDays} days.` : "",
+        ]
+          .filter(Boolean)
+          .join(" ");
+        await notifications.queueTemplate({
           clinicId: clinicOf(staff),
           appointmentId: appointment.id,
+          template: "prescription_summary",
           to: appointment.patientPhone,
-          text: prescriptionWhatsAppText({
-            clinicName: rxClinic?.name || "Your clinic",
-            patientName: appointment.patientName,
-            doctorName: rx.doctorName || appointment.doctorName,
-            diagnosis: rx.diagnosis,
-            advice: rx.advice,
-            followUpDays: rx.followUpDays,
-            medicines: rx.medicines,
-          }),
+          params: [
+            rxClinic?.name || "Your clinic",
+            appointment.patientName,
+            rx.doctorName || appointment.doctorName,
+            medicines || "As advised at the clinic",
+            detail || "Please follow the clinic advice.",
+          ],
         });
         await notifications.deliverQueued(clinicOf(staff));
       }
@@ -756,7 +789,8 @@ export function createQueueService(
     },
 
     async revealPhone(staff: StaffRecord, patientId: string) {
-      // Every reveal is audited. The cap stops one account from harvesting the whole phone book.
+      // Desk (owner/reception) only — doctors must not unmask the whole clinic directory.
+      assertDesk(staff);
       assertRateLimit(`reveal:${staff.id}`, 60, 60 * 60_000);
       const patient = await findPatient(clinicOf(staff), patientId);
       if (!patient) throw new AppError(404, "Patient not found");
@@ -772,11 +806,22 @@ export function createQueueService(
 
     async removePatient(staff: StaffRecord, patientId: string) {
       if (staff.role !== "owner") throw new AppError(403, "Only the owner can delete a patient");
-      const patient = await findPatient(clinicOf(staff), patientId);
+      const clinicId = clinicOf(staff);
+      const patient = await findPatient(clinicId, patientId);
       if (!patient) throw new AppError(404, "Patient not found");
-      await softDeletePatient(clinicOf(staff), patient.id, new Date().toISOString());
+      const openVisits = await listPatientVisits(clinicId, patient.id, patient.phoneE164);
+      const openCount = openVisits.filter((row) =>
+        row.status === "booked" || row.status === "arrived" || row.status === "in_consultation",
+      ).length;
+      if (openCount > 0) {
+        throw new AppError(
+          400,
+          `Finish or cancel ${openCount} open visit${openCount === 1 ? "" : "s"} for this patient before deleting.`,
+        );
+      }
+      await softDeletePatient(clinicId, patient.id, new Date().toISOString());
       await writeAudit({
-        clinicId: clinicOf(staff),
+        clinicId,
         actor: staff.id,
         action: "delete_patient",
         entity: "patient",
@@ -906,38 +951,6 @@ function toCard(row: ReturnType<typeof orderedActive>[number], active: ReturnTyp
   };
 }
 
-function prescriptionWhatsAppText(input: {
-  clinicName: string;
-  patientName: string;
-  doctorName: string;
-  diagnosis?: string | null;
-  advice?: string | null;
-  followUpDays?: number | null;
-  medicines: PrescriptionItem[];
-}) {
-  const lines = [
-    input.clinicName,
-    `Prescription for ${input.patientName}`,
-    `From ${input.doctorName}`,
-  ];
-  const diagnosis = input.diagnosis?.trim();
-  if (diagnosis) lines.push("", `Diagnosis: ${diagnosis}`);
-  if (input.medicines.length > 0) {
-    lines.push("", "Medicines:");
-    input.medicines.forEach((med, index) => {
-      lines.push(`${index + 1}. ${med.medicineName.trim()}`);
-      const detail = [med.dosage, med.duration, med.instruction].map((part) => part.trim()).filter(Boolean).join(" · ");
-      if (detail) lines.push(detail);
-    });
-  }
-  const advice = input.advice?.trim();
-  if (advice) lines.push("", `Advice: ${advice}`);
-  if (input.followUpDays && input.followUpDays > 0) {
-    lines.push("", `Follow-up in ${input.followUpDays} day${input.followUpDays === 1 ? "" : "s"}.`);
-  }
-  return lines.join("\n").slice(0, 4000);
-}
-
 async function doctorForStaff(staff: StaffRecord, doctorId: string) {
   if (staff.role === "doctor") {
     if (!staff.doctorId || staff.doctorId !== doctorId) throw new AppError(403, "You can only open your own queue");
@@ -957,7 +970,10 @@ function assertDeskPaymentMode(
   paymentStatus?: PaymentStatus,
   paymentMode?: PaymentMode | null,
 ) {
-  if (paymentStatus !== "paid" || !paymentMode) return;
+  if (paymentStatus !== "paid") return;
+  if (!paymentMode) {
+    throw new AppError(400, "Choose how the fee was collected (cash, UPI, card, …).");
+  }
   if (!isDeskModeAllowed(plan || "starter", country || "IN", paymentMode)) {
     throw new AppError(403, "That payment mode is not included in this clinic's plan.");
   }

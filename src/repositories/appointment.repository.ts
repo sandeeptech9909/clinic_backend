@@ -104,6 +104,8 @@ async function hydrate(rows: AppointmentDoc[]): Promise<AppointmentRecord[]> {
     const patient = patientById.get(row.patientId);
     const doctor = doctorById.get(row.doctorId);
     if (!patient || !doctor) return [];
+    // Soft-deleted patients must leave the live queue and must not receive WhatsApp.
+    if (patient.deletedAt && ACTIVE_STATUSES.includes(row.status)) return [];
     return [
       {
         id: row._id,
@@ -118,7 +120,7 @@ async function hydrate(rows: AppointmentDoc[]): Promise<AppointmentRecord[]> {
         patientFirstName: patient.firstName ?? null,
         patientLastName: patient.lastName ?? null,
         patientGender: patient.gender ?? null,
-        patientPhone: patient.phoneE164,
+        patientPhone: patient.deletedAt ? "" : patient.phoneE164,
         patientAge: patient.age,
         doctorName: doctor.name,
         avgConsultMinutes: doctor.avgConsultMinutes,
@@ -209,7 +211,15 @@ export async function findAppointment(clinicId: string, appointmentId: string) {
 
 export async function countActive(doctorId: string, visitDate: string) {
   return collection<AppointmentDoc>("appointments").countDocuments(
-    { doctorId, visitDate, status: { $in: ACTIVE_STATUSES } },
+    { doctorId, visitDate, status: { $in: ACTIVE_STATUSES }, deletedAt: null },
+    mongoOptions(),
+  );
+}
+
+/** Open visits still in the queue for this doctor (any day). */
+export async function countOpenAppointmentsForDoctor(doctorId: string) {
+  return collection<AppointmentDoc>("appointments").countDocuments(
+    { doctorId, status: { $in: ACTIVE_STATUSES }, deletedAt: null },
     mongoOptions(),
   );
 }
@@ -238,31 +248,26 @@ export async function autoClosePastAppointments(clinicId: string, todayDate: str
 }
 
 export async function nextToken(doctorId: string, visitDate: string) {
-  // Check maximum existing tokenNo on this specific visitDate for this doctor
+  const counterId = `${doctorId}:${visitDate}`;
+  // Align counter with any tokens already on the day, then $inc atomically so concurrent
+  // bookings cannot both compute the same Math.max(seq, maxExisting+1).
   const latest = await collection<AppointmentDoc>("appointments")
     .find({ doctorId, visitDate, deletedAt: null }, mongoOptions())
     .sort({ tokenNo: -1 })
     .limit(1)
     .toArray();
   const maxExisting = latest[0]?.tokenNo ?? 0;
-
-  // Each doctor + date gets its own independent counter key (`${doctorId}:${visitDate}`)
-  // ensuring tokens reset to #1 every new day!
+  await collection<CounterDoc>("token_counters").updateOne(
+    { _id: counterId },
+    [{ $set: { seq: { $max: [{ $ifNull: ["$seq", 0] }, maxExisting] } } }],
+    { upsert: true, ...mongoOptions() },
+  );
   const row = await collection<CounterDoc>("token_counters").findOneAndUpdate(
-    { _id: `${doctorId}:${visitDate}` },
+    { _id: counterId },
     { $inc: { seq: 1 } },
     { upsert: true, returnDocument: "after", ...mongoOptions() },
   );
-
-  const nextSeq = Math.max(row?.seq ?? 1, maxExisting + 1);
-  if ((row?.seq ?? 0) < nextSeq) {
-    await collection<CounterDoc>("token_counters").updateOne(
-      { _id: `${doctorId}:${visitDate}` },
-      { $set: { seq: nextSeq } },
-      mongoOptions(),
-    );
-  }
-  return nextSeq;
+  return row?.seq ?? maxExisting + 1;
 }
 
 export async function insertAppointment(input: {
@@ -459,7 +464,7 @@ export async function linkReschedule(input: {
 
 export async function findActiveForPatient(doctorId: string, visitDate: string, patientId: string) {
   const row = await collection<AppointmentDoc>("appointments").findOne(
-    { doctorId, visitDate, patientId, status: { $in: ACTIVE_STATUSES } },
+    { doctorId, visitDate, patientId, status: { $in: ACTIVE_STATUSES }, deletedAt: null },
     mongoOptions(),
   );
   const [mapped] = row ? await hydrate([row]) : [];

@@ -35,6 +35,8 @@ import { findPatientByPhoneAndName, findPatientsByPhone, insertPatient, updatePa
 import type { NotificationService } from "../whatsapp/notification.service.ts";
 
 const ACTIVE = new Set(["booked", "arrived", "in_consultation"]);
+/** Missed visits can still be moved to a new day; completed/cancelled cannot. */
+const RESCHEDULABLE = new Set(["booked", "arrived", "in_consultation", "no_show"]);
 
 export type BookingInput = {
   clinicId: string;
@@ -67,12 +69,13 @@ async function bookInside(notifications: NotificationService, input: BookingInpu
     throw new AppError(403, `This clinic is currently ${clinic.status}${reason}. New appointments cannot be booked.`);
   }
   assertActiveSubscription(clinic);
-  if (
-    input.paymentStatus === "paid" &&
-    input.paymentMode &&
-    !isDeskModeAllowed(clinic.plan || "starter", clinic.country || "IN", input.paymentMode)
-  ) {
-    throw new AppError(403, "That payment mode is not included in this clinic's plan.");
+  if (input.paymentStatus === "paid") {
+    if (!input.paymentMode) {
+      throw new AppError(400, "Choose how the fee was collected (cash, UPI, card, …).");
+    }
+    if (!isDeskModeAllowed(clinic.plan || "starter", clinic.country || "IN", input.paymentMode)) {
+      throw new AppError(403, "That payment mode is not included in this clinic's plan.");
+    }
   }
 
   if (!isValidIsoDate(input.visitDate)) throw new AppError(400, "Choose a valid visit date");
@@ -147,7 +150,10 @@ async function bookInside(notifications: NotificationService, input: BookingInpu
     });
   }
   if (await findActiveForPatient(doctor.id, input.visitDate, patientId)) {
-    throw new AppError(409, "This patient already has a visit that day");
+    throw new AppError(
+      409,
+      "This patient already has an open visit with this doctor that day. Finish or cancel it before booking again.",
+    );
   }
 
   const tokenNo = await nextToken(doctor.id, input.visitDate);
@@ -168,6 +174,10 @@ async function bookInside(notifications: NotificationService, input: BookingInpu
     paymentMode: input.paymentMode ?? null,
     vitals: input.vitals ?? null,
   });
+  // Re-check after insert so concurrent bookings inside a transaction cannot both overfill the day.
+  if ((await countActive(doctor.id, input.visitDate)) > totalMaxTokens) {
+    throw new AppError(409, "That day is full");
+  }
   await queueTurnAlerts(notifications, input.clinicId, doctor.id, input.visitDate);
   await queueConfirmation(notifications, input.clinicId, appointmentId);
   const { pushClinicInbox } = await import("../inbox.notify.ts");
@@ -243,7 +253,13 @@ export function createBookingService(notifications: NotificationService) {
 
     reschedule(clinicId: string, appointmentId: string, visitDate: string, onlyDoctorId?: string) {
       return transaction(async () => {
-        const appointment = await requireActive(clinicId, appointmentId, onlyDoctorId);
+        const appointment = await requireReschedulable(clinicId, appointmentId, onlyDoctorId);
+        if (!isValidIsoDate(visitDate)) throw new AppError(400, "Choose a valid visit date");
+        const clinic = await findClinicById(clinicId);
+        const today = getClinicToday(clinic?.timezone || "Asia/Kolkata");
+        if (visitDate < today) throw new AppError(400, "Visits cannot be moved to a past date");
+
+        // Close the old row first so the same patient can take a fresh token on the new day.
         const changed = await updateStatus(
           appointment.id,
           "cancelled",
@@ -367,6 +383,27 @@ async function requireActive(clinicId: string, appointmentId: string, onlyDoctor
     throw new AppError(403, "You can only change visits in your own queue");
   }
   if (!ACTIVE.has(appointment.status)) throw new AppError(400, "That visit can no longer be changed");
+  return appointment;
+}
+
+async function requireReschedulable(clinicId: string, appointmentId: string, onlyDoctorId?: string) {
+  const appointment = await findAppointment(clinicId, appointmentId);
+  if (!appointment) throw new AppError(404, "Visit not found");
+  if (onlyDoctorId && appointment.doctorId !== onlyDoctorId) {
+    throw new AppError(403, "You can only change visits in your own queue");
+  }
+  if (appointment.rescheduledToDate) {
+    throw new AppError(400, "This visit was already moved. Open the new date instead.");
+  }
+  if (appointment.status === "done") {
+    throw new AppError(400, "This visit is already completed. Book a new appointment for the next visit.");
+  }
+  if (appointment.status === "cancelled") {
+    throw new AppError(400, "This visit was cancelled. Book a new appointment instead.");
+  }
+  if (!RESCHEDULABLE.has(appointment.status)) {
+    throw new AppError(400, "That visit can no longer be changed");
+  }
   return appointment;
 }
 
