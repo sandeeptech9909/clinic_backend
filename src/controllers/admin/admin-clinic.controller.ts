@@ -162,5 +162,7 @@ export function createAdminClinicController(adminClinic: AdminClinicService, act
       adminClinic.destroyStaff(await actor(header), clinicId, staffId),
     restoreStaff: async (header: string | undefined, clinicId: string, staffId: string) =>
       adminClinic.restoreArchivedStaff(await actor(header), clinicId, staffId),
+    resetStaffPassword: async (header: string | undefined, clinicId: string, staffId: string) =>
+      adminClinic.resetStaffPassword(await actor(header), clinicId, staffId),
   };
 }

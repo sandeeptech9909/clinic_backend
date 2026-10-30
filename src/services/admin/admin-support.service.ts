@@ -74,7 +74,7 @@ export function createAdminSupportService() {
         type: "support",
         title: "Support replied",
         body: next.subject,
-        href: "/app/support",
+        href: `/app/support?ticketId=${next.id}`,
       });
       return { ticket: withClinicName(next, clinic?.name ?? "Clinic") };
     },
@@ -85,6 +85,16 @@ export function createAdminSupportService() {
       const next = await updateSupportStatus(ticket.id, status);
       if (!next) throw new AppError(404, "Ticket not found");
       const clinic = await findClinicById(next.clinicId);
+      if (status === "resolved") {
+        const { pushClinicInbox } = await import("../inbox.notify.ts");
+        await pushClinicInbox({
+          clinicId: next.clinicId,
+          type: "support",
+          title: "Support ticket resolved",
+          body: next.subject,
+          href: `/app/support?ticketId=${next.id}`,
+        });
+      }
       return { ticket: withClinicName(next, clinic?.name ?? "Clinic") };
     },
   };

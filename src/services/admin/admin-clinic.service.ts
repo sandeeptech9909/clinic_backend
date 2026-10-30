@@ -4,7 +4,7 @@ import { isDuplicateKey, transaction } from "../../db/database.ts";
 import { AppError } from "../../lib/errors.ts";
 import { applyPlanCompliance } from "../../lib/plan-compliance.ts";
 import { getEffectiveSubscriptionStatus, getTrialDaysRemaining, isTrialExpired } from "../../lib/subscription.ts";
-import { hashPassword } from "../../lib/password.ts";
+import { hashPassword, temporaryPassword } from "../../lib/password.ts";
 import { toE164 } from "../../lib/phone.ts";
 import { isValidIsoDate, isValidTimeZone, timeToMinutes } from "../../lib/dates.ts";
 import { sendPlanDecisionEmail } from "../email/mail.service.ts";
@@ -30,7 +30,7 @@ import {
   replaceSchedules,
   updateDoctor,
 } from "../../repositories/doctor.repository.ts";
-import { findStaffByEmail, insertStaff, listDirectory } from "../../repositories/staff.repository.ts";
+import { findStaffByEmail, findStaffById, insertStaff, listDirectory, rotatePassword } from "../../repositories/staff.repository.ts";
 import {
   applyClinicAccessHold,
   hardDeleteClinic,
@@ -398,6 +398,19 @@ export function createAdminClinicService() {
       if (clinic.deletedAt) throw new AppError(409, "Restore the clinic first");
       await restoreStaff(clinicId, staffId);
       return { ok: true as const };
+    },
+    async resetStaffPassword(actor: StaffRecord, clinicId: string, staffId: string) {
+      requireSuperadmin(actor);
+      const clinic = await findClinicById(clinicId);
+      if (!clinic) throw new AppError(404, "Clinic not found");
+      if (clinic.deletedAt) throw new AppError(409, "Restore the clinic before resetting a login");
+      const target = await findStaffById(staffId);
+      if (!target || target.clinicId !== clinicId) throw new AppError(404, "Staff not found");
+      if (target.deletedAt) throw new AppError(409, "Restore this staff login before resetting the password");
+      if (target.role === "superadmin") throw new AppError(403, "Superadmin passwords are managed separately");
+      const password = temporaryPassword();
+      await rotatePassword(target.id, hashPassword(password));
+      return { id: target.id, email: target.email, password };
     },
     async acceptPlanRequest(staff: StaffRecord, clinicId: string) {
       requireSuperadmin(staff);

@@ -77,7 +77,7 @@ export function createSupportService() {
         type: "support",
         title: "New support ticket",
         body: `${clinic.name} · ${ticket.subject}`,
-        href: "/support",
+        href: `/support?ticketId=${ticket.id}`,
       });
       return { ticket: publicTicket(ticket) };
     },
@@ -88,7 +88,7 @@ export function createSupportService() {
       return { ticket: publicTicket(ticket) };
     },
     async reply(staff: StaffRecord, ticketId: string, body: string) {
-      const { clinicId } = await requireEnterprise(staff);
+      const { clinicId, clinic } = await requireEnterprise(staff);
       const ticket = await findSupportTicket(ticketId);
       if (!ticket || ticket.clinicId !== clinicId) throw new AppError(404, "Ticket not found");
       if (ticket.status === "resolved") throw new AppError(400, "This ticket is resolved. Open a new one if you still need help.");
@@ -105,6 +105,14 @@ export function createSupportService() {
         "open",
       );
       if (!next) throw new AppError(404, "Ticket not found");
+      const { pushAdminInbox } = await import("../inbox.notify.ts");
+      await pushAdminInbox({
+        clinicId,
+        type: "support",
+        title: "Clinic replied on support",
+        body: `${clinic.name} · ${next.subject}`,
+        href: `/support?ticketId=${next.id}`,
+      });
       return { ticket: publicTicket(next) };
     },
   };

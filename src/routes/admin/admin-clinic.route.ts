@@ -6,7 +6,12 @@ import {
   adminClinicsResponseSchema,
   adminDoctorsResponseSchema,
 } from "../../schemas/admin/admin-clinic.schema.ts";
-import { createdAccountResponseSchema, createdResponseSchema, okResponseSchema } from "../../schemas/common.schema.ts";
+import {
+  createdAccountResponseSchema,
+  createdResponseSchema,
+  okResponseSchema,
+  resetStaffPasswordResponseSchema,
+} from "../../schemas/common.schema.ts";
 import type { createAdminClinicController } from "../../controllers/admin/admin-clinic.controller.ts";
 
 type AdminClinicController = ReturnType<typeof createAdminClinicController>;
@@ -365,6 +370,18 @@ export function registerAdminClinicRoutes(app: AppInstance, controller: AdminCli
       },
     },
     async (request) => controller.restoreStaff(header(request.headers.authorization), request.params.clinicId, request.params.staffId),
+  );
+
+  app.post(
+    "/admin/clinics/:clinicId/staff/:staffId/reset-password",
+    {
+      schema: {
+        params: z.object({ clinicId: z.string().uuid(), staffId: z.string().uuid() }),
+        response: { 200: resetStaffPasswordResponseSchema },
+      },
+    },
+    async (request) =>
+      controller.resetStaffPassword(header(request.headers.authorization), request.params.clinicId, request.params.staffId),
   );
 
   app.delete(
