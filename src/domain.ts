@@ -111,7 +111,8 @@ export const PLAN_LIMITS: Record<ClinicPlan, PlanLimits> = {
     allowGoogleReview: true,
     allowDigitalRx: true,
     allowDeskUpi: true,
-    allowDeskCard: false,
+    // Desk card is a POS confirmation record (no gateway) — same as UPI confirm on Pro.
+    allowDeskCard: true,
     allowPrioritySupport: false,
     allowStaffInbox: true,
     allowReceptionistLogins: true,
@@ -140,10 +141,8 @@ export function allowedDeskModes(plan: ClinicPlan, country: ClinicCountry = "IN"
   const modes: PaymentMode[] = ["cash"];
   if (country === "US") {
     if (limits.allowDeskUpi) modes.push("zelle");
-    if (limits.allowDeskCard) {
-      modes.push("card");
-      modes.push("insurance");
-    }
+    if (limits.allowDeskCard) modes.push("card");
+    if (plan === "enterprise") modes.push("insurance");
   } else {
     if (limits.allowDeskUpi) modes.push("upi");
     if (limits.allowDeskCard) modes.push("card");

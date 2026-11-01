@@ -68,6 +68,10 @@ export async function applyPlanCompliance(clinicId: string): Promise<PlanComplia
     clearedGoogleReview = true;
   }
 
+  if (!limits.allowDeskUpi && clinic.deskUpiVpa) {
+    clinicPatch.deskUpiVpa = null;
+  }
+
   // Downgrade: keep the first N active seats (by name), deactivate the rest so booking limits apply.
   if (activeDoctors > limits.maxDoctors) {
     const keepActiveIds = doctors

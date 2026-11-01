@@ -15,6 +15,7 @@ export function createSettingsController(auth: AuthService, actor: ActorFn) {
         turnAlertAhead: number;
         googleMapsUrl?: string | null;
         googleReviewUrl?: string | null;
+        deskUpiVpa?: string | null;
         operatingHours?: string | null;
         facilities?: string | null;
         emergencyPhone?: string | null;

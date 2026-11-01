@@ -136,6 +136,7 @@ export const appointmentItemSchema = z.object({
   estWaitMinutes: z.number(),
   avgConsultMinutes: z.number(),
   followUpDate: z.string().nullable().optional(),
+  timeSlot: z.string().nullable().optional(),
   priority: z.enum(["normal", "high", "emergency"]).default("normal"),
   isHold: z.boolean().default(false),
   holdReason: z.string().nullable().optional(),
@@ -201,6 +202,7 @@ export const dashboardLaneSchema = z.object({
   nowServing: cardSchema.nullable(),
   waiting: z.array(cardSchema),
   done: z.array(cardSchema),
+  patientsCheckedTotal: z.number().default(0),
 });
 
 export const dashboardOverviewResponseSchema = z.object({
@@ -216,6 +218,7 @@ export const dashboardOverviewResponseSchema = z.object({
     totalToday: z.number(),
     completionRate: z.number(),
     avgConsultMinutes: z.number(),
+    patientsCheckedTotal: z.number().default(0),
   }),
   serving: z.array(
     z.object({

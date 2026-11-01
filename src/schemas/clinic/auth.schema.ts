@@ -36,6 +36,7 @@ export const settingsResponseSchema = staffSchema.extend({
       whatsappDisplayPhone: z.string().nullable().optional(),
       googleMapsUrl: z.string().nullable().optional(),
       googleReviewUrl: z.string().nullable().optional(),
+      deskUpiVpa: z.string().nullable().optional(),
       operatingHours: z.string().nullable().optional(),
       facilities: z.string().nullable().optional(),
       emergencyPhone: z.string().nullable().optional(),

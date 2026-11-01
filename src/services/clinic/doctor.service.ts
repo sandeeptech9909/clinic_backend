@@ -288,11 +288,12 @@ export function createDoctorService(notifications: NotificationService) {
         throw new AppError(400, "Leave cannot start in the past");
       }
       const booked = await listBookedOnDate(doctorId, leaveDate);
+      const clinicId = clinicOf(staff);
       await transaction(async () => {
         await insertLeave(doctorId, leaveDate, reason);
         for (const appointment of booked) {
           await notifications.queueTemplate({
-            clinicId: clinicOf(staff),
+            clinicId,
             appointmentId: appointment.id,
             template: "leave_notice",
             to: appointment.patientPhone,
@@ -300,7 +301,18 @@ export function createDoctorService(notifications: NotificationService) {
           });
         }
       });
-      await notifications.deliverQueued(clinicOf(staff));
+      await notifications.deliverQueued(clinicId);
+      const { pushClinicInbox } = await import("../inbox.notify.ts");
+      await pushClinicInbox({
+        clinicId,
+        type: "leave",
+        title: `${doctor.name} on leave`,
+        body:
+          booked.length > 0
+            ? `Unavailable on ${leaveDate}. WhatsApp leave notice queued for ${booked.length} booking${booked.length === 1 ? "" : "s"}.`
+            : `Unavailable on ${leaveDate}. No bookings needed a WhatsApp leave notice.`,
+        href: `/app/doctors/${doctorId}`,
+      });
       return { sent: booked.length };
     },
 

@@ -6,6 +6,7 @@ export const publicQueueResponseSchema = z.object({
   doctorName: z.string(),
   doctorSpecialty: z.string().nullable().optional(),
   doctorPhotoUrl: z.string().nullable().optional(),
+  roomNumber: z.string().nullable().optional(),
   nowServing: z.number().nullable(),
   nowServingPatientName: z.string().nullable().optional(),
   waitingTokens: z.array(z.number()),
@@ -16,6 +17,10 @@ export const publicQueueResponseSchema = z.object({
         patientName: z.string(),
         gender: z.string().nullable().optional(),
         age: z.number().nullable().optional(),
+        status: z.string().optional(),
+        position: z.number().optional(),
+        priority: z.string().optional(),
+        isHold: z.boolean().optional(),
       }),
     )
     .optional(),

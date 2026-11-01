@@ -224,6 +224,34 @@ export async function countOpenAppointmentsForDoctor(doctorId: string) {
   );
 }
 
+/** Lifetime completed consultations (`done`) per doctor — not day-scoped. */
+export async function countCompletedByDoctorIds(doctorIds: string[]) {
+  const counts = new Map<string, number>();
+  for (const id of doctorIds) counts.set(id, 0);
+  if (doctorIds.length === 0) return counts;
+
+  const rows = await collection<AppointmentDoc>("appointments")
+    .aggregate<{ _id: string; count: number }>(
+      [
+        {
+          $match: {
+            doctorId: { $in: doctorIds },
+            status: "done",
+            deletedAt: null,
+          },
+        },
+        { $group: { _id: "$doctorId", count: { $sum: 1 } } },
+      ],
+      mongoOptions(),
+    )
+    .toArray();
+
+  for (const row of rows) {
+    counts.set(row._id, row.count);
+  }
+  return counts;
+}
+
 export async function autoClosePastAppointments(clinicId: string, todayDate: string) {
   // Automatically rollover/close uncompleted visits from past days when clinic opens today
   await collection<AppointmentDoc>("appointments").updateMany(
@@ -477,7 +505,13 @@ export async function listClinicAppointments(
   clinicId: string,
   filter: { doctorId?: string; visitDate?: string; fromDate?: string; toDate?: string },
 ) {
-  const query: Record<string, unknown> = { clinicId, deletedAt: null };
+  // Desk list shows the live booking only. Visits moved via reschedule keep a
+  // cancelled row with rescheduledToDate for history — hide that superseded row here.
+  const query: Record<string, unknown> = {
+    clinicId,
+    deletedAt: null,
+    $or: [{ rescheduledToDate: { $exists: false } }, { rescheduledToDate: null }],
+  };
   if (filter.doctorId && filter.doctorId !== "all") query.doctorId = filter.doctorId;
   if (filter.visitDate) query.visitDate = filter.visitDate;
   else if (filter.fromDate && filter.toDate) {

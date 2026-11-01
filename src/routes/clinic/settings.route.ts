@@ -18,6 +18,7 @@ export function registerSettingsRoutes(app: AppInstance, controller: SettingsCon
           turnAlertAhead: z.number().int().min(1).max(5),
           googleMapsUrl: optionalHttpUrl.nullable().optional(),
           googleReviewUrl: optionalHttpUrl.nullable().optional(),
+          deskUpiVpa: z.string().max(320).nullable().optional(),
           operatingHours: z.string().max(200).nullable().optional(),
           facilities: z.string().max(500).nullable().optional(),
           emergencyPhone: z.string().max(32).nullable().optional(),

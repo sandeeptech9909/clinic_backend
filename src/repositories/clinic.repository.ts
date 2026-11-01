@@ -42,6 +42,8 @@ export type ClinicRecord = {
   createdAt: string | null;
   googleMapsUrl: string | null;
   googleReviewUrl: string | null;
+  /** Clinic UPI VPA used to mint desk walk-in / payment QR codes. */
+  deskUpiVpa: string | null;
   operatingHours: string | null;
   facilities: string | null;
   emergencyPhone: string | null;
@@ -87,6 +89,7 @@ type ClinicDoc = {
   createdAt?: string;
   googleMapsUrl?: string | null;
   googleReviewUrl?: string | null;
+  deskUpiVpa?: string | null;
   operatingHours?: string | null;
   facilities?: string | null;
   emergencyPhone?: string | null;
@@ -140,6 +143,7 @@ function mapClinic(row: ClinicDoc): ClinicRecord {
     createdAt: row.createdAt ?? null,
     googleMapsUrl: row.googleMapsUrl ?? null,
     googleReviewUrl: row.googleReviewUrl ?? null,
+    deskUpiVpa: row.deskUpiVpa ?? null,
     operatingHours: row.operatingHours ?? null,
     facilities: row.facilities ?? null,
     emergencyPhone: row.emergencyPhone ?? null,
@@ -331,6 +335,7 @@ export async function updateClinic(
     trialDays?: number;
     googleMapsUrl?: string | null;
     googleReviewUrl?: string | null;
+    deskUpiVpa?: string | null;
     operatingHours?: string | null;
     facilities?: string | null;
     emergencyPhone?: string | null;
@@ -370,6 +375,7 @@ export async function updateClinic(
   if (input.trialDays !== undefined) updateFields.trialDays = input.trialDays;
   if (input.googleMapsUrl !== undefined) updateFields.googleMapsUrl = input.googleMapsUrl;
   if (input.googleReviewUrl !== undefined) updateFields.googleReviewUrl = input.googleReviewUrl;
+  if (input.deskUpiVpa !== undefined) updateFields.deskUpiVpa = input.deskUpiVpa;
   if (input.operatingHours !== undefined) updateFields.operatingHours = input.operatingHours;
   if (input.facilities !== undefined) updateFields.facilities = input.facilities;
   if (input.emergencyPhone !== undefined) updateFields.emergencyPhone = input.emergencyPhone;

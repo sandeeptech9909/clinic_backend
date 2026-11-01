@@ -37,11 +37,14 @@ export function createAuthService(secret: string) {
       if (staff && !staff.passwordSet) {
         throw new AppError(403, "Finish clinic setup. Open the verification link in the clinic email, then choose a password.");
       }
-      const passwordOk = staff
-        ? await verifyPasswordAsync(password, staff.passwordHash)
-        : await verifyDecoyPassword(password);
-      if (!staff || !passwordOk) {
-        throw new AppError(401, "Email or password is wrong");
+      if (!staff) {
+        // Keep timing close to a real password check so missing emails are not free.
+        await verifyDecoyPassword(password);
+        throw new AppError(401, "No account found for this email");
+      }
+      const passwordOk = await verifyPasswordAsync(password, staff.passwordHash);
+      if (!passwordOk) {
+        throw new AppError(401, "Password is wrong");
       }
       if (staff.role !== "superadmin" && staff.clinicId) {
         const clinic = await findClinicById(staff.clinicId);
@@ -187,6 +190,7 @@ export function createAuthService(secret: string) {
         turnAlertAhead: number;
         googleMapsUrl?: string | null;
         googleReviewUrl?: string | null;
+        deskUpiVpa?: string | null;
         operatingHours?: string | null;
         facilities?: string | null;
         emergencyPhone?: string | null;
@@ -232,6 +236,15 @@ export function createAuthService(secret: string) {
         updates.googleReviewUrl = limits.allowGoogleReview ? text(input.googleReviewUrl) : null;
       } else if (!limits.allowGoogleReview) {
         updates.googleReviewUrl = null;
+      }
+      if (input.deskUpiVpa !== undefined) {
+        const vpa = text(input.deskUpiVpa);
+        if (vpa && !/^[a-zA-Z0-9.\-_]{2,256}@[a-zA-Z][a-zA-Z0-9.\-]{1,63}$/.test(vpa)) {
+          throw new AppError(400, "Enter a valid UPI ID (example: yourclinic@oksbi)");
+        }
+        updates.deskUpiVpa = limits.allowDeskUpi ? vpa : null;
+      } else if (!limits.allowDeskUpi) {
+        updates.deskUpiVpa = null;
       }
       if (input.operatingHours !== undefined) updates.operatingHours = text(input.operatingHours);
       if (input.facilities !== undefined) updates.facilities = text(input.facilities);
@@ -319,6 +332,7 @@ export function createAuthService(secret: string) {
           whatsappDisplayPhone: clinic.whatsappDisplayPhone ?? null,
           googleMapsUrl: clinic.googleMapsUrl ?? null,
           googleReviewUrl: clinic.googleReviewUrl ?? null,
+          deskUpiVpa: clinic.deskUpiVpa ?? null,
           operatingHours: clinic.operatingHours ?? null,
           facilities: clinic.facilities ?? null,
           emergencyPhone: clinic.emergencyPhone ?? null,

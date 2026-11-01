@@ -23,6 +23,7 @@ import { maskPhone, toE164 } from "../../lib/phone.ts";
 import {
   autoClosePastAppointments,
   countActive,
+  countCompletedByDoctorIds,
   findAppointment,
   insertAppointment,
   listClinicAppointments,
@@ -72,10 +73,20 @@ type PublicSnapshot = {
     doctorName: string;
     doctorSpecialty: string | null;
     doctorPhotoUrl: string | null;
+    roomNumber: string | null;
     nowServing: number | null;
     nowServingPatientName: string | null;
     waitingTokens: number[];
-    waitingList: Array<{ tokenNo: number; patientName: string; gender: string | null; age: number | null }>;
+    waitingList: Array<{
+      tokenNo: number;
+      patientName: string;
+      gender: string | null;
+      age: number | null;
+      status: string;
+      position: number;
+      priority: string;
+      isHold: boolean;
+    }>;
   };
   rows: Array<{ id: string; tokenNo: number; status: string; activeIndex: number }>;
 };
@@ -159,6 +170,8 @@ export function createQueueService(
       let totalConsultMinutes = 0;
 
       const days = await Promise.all(scopedDoctors.map((doctor) => describeDay(clinicId, doctor.id, date)));
+      const completedTotals = await countCompletedByDoctorIds(scopedDoctors.map((doctor) => doctor.id));
+      let patientsCheckedTotal = 0;
       for (const [index, doctor] of scopedDoctors.entries()) {
         const day = days[index];
         if (!day) continue;
@@ -170,6 +183,8 @@ export function createQueueService(
         const done = day.rows
           .filter((row) => row.status === "done" || row.status === "no_show" || row.status === "cancelled")
           .map((row) => toCard(row, active, day.delay));
+        const patientsChecked = completedTotals.get(doctor.id) ?? 0;
+        patientsCheckedTotal += patientsChecked;
 
         const docSummary = {
           id: doctor.id,
@@ -200,6 +215,7 @@ export function createQueueService(
           nowServing: nowServingCard,
           waiting,
           done,
+          patientsCheckedTotal: patientsChecked,
         });
       }
 
@@ -228,6 +244,7 @@ export function createQueueService(
           totalToday,
           completionRate,
           avgConsultMinutes,
+          patientsCheckedTotal,
         },
         serving: servingList,
         nextUp,
@@ -358,7 +375,8 @@ export function createQueueService(
       assertDesk(staff);
       const clinicId = clinicOf(staff);
       const rows = await listClinicAppointments(clinicId, filter);
-      return rows.map((r) => {
+      // Extra guard: never surface a visit that was replaced by a newer booking.
+      return rows.filter((r) => !r.rescheduledToDate).map((r) => {
         const estWaitMinutes = Math.max(0, (r.tokenNo - 1) * (r.avgConsultMinutes || 8));
         return {
           id: r.id,
@@ -373,11 +391,12 @@ export function createQueueService(
           patientAge: r.patientAge,
           patientPhoneMasked: maskPhone(r.patientPhone),
           source: r.source,
-          status: r.rescheduledToDate ? "rescheduled" : r.status,
+          status: r.status,
           visitDate: r.visitDate,
           estWaitMinutes,
           avgConsultMinutes: r.avgConsultMinutes || 8,
           followUpDate: r.followUpDate ?? null,
+          timeSlot: r.timeSlot ?? null,
           priority: r.priority ?? "normal",
           isHold: r.isHold ?? false,
           holdReason: r.holdReason ?? null,
@@ -462,6 +481,8 @@ export function createQueueService(
         }
       });
       await notifications.deliverQueued(clinicOf(staff));
+      // Lobby TV / public queue poll from a short TTL cache — drop it when the desk moves a visit.
+      publicSnapshots.clear();
       return { ok: true as const };
     },
 
@@ -489,7 +510,44 @@ export function createQueueService(
       if (computedDate || followUp.notes) {
         await recordFollowUp(appointmentId, computedDate, followUp.notes ?? null);
       }
-      return { ok: true as const, appointmentId, followUpDate: computedDate };
+
+      // When a recall date is set, also book the next visit (completed visit stays on record).
+      let nextAppointmentId: string | null = null;
+      let nextTokenNo: number | null = null;
+      let nextBooked = false;
+      if (computedDate) {
+        try {
+          const next = await booking.bookAndNotify({
+            clinicId: clinicOf(staff),
+            doctorId: appointment.doctorId,
+            visitDate: computedDate,
+            name: appointment.patientName,
+            firstName: appointment.patientFirstName,
+            lastName: appointment.patientLastName,
+            gender: appointment.patientGender,
+            phone: appointment.patientPhone,
+            age: appointment.patientAge,
+            source: "web",
+            consent: true,
+            timeSlot: null,
+          });
+          nextAppointmentId = next.id;
+          nextTokenNo = next.tokenNo;
+          nextBooked = true;
+        } catch {
+          // Leave / full day / schedule gaps must not undo discharge — desk can book next from Appointments.
+          nextBooked = false;
+        }
+      }
+
+      return {
+        ok: true as const,
+        appointmentId,
+        followUpDate: computedDate,
+        nextAppointmentId,
+        nextTokenNo,
+        nextBooked,
+      };
     },
 
     async handoff(
@@ -559,6 +617,7 @@ export function createQueueService(
       });
 
       await notifications.deliverQueued(clinicOf(staff));
+      publicSnapshots.clear();
       return { ok: true as const, targetDoctorName: targetDoctor.name, tokenNo: token, appointmentId: newId };
     },
 
@@ -584,6 +643,7 @@ export function createQueueService(
       if (!appointment) throw new AppError(404, "Visit not found");
       await doctorForStaff(staff, appointment.doctorId);
       await updatePriority(appointment.id, priority);
+      publicSnapshots.clear();
       return { ok: true as const, appointmentId, priority };
     },
 
@@ -592,6 +652,7 @@ export function createQueueService(
       if (!appointment) throw new AppError(404, "Visit not found");
       await doctorForStaff(staff, appointment.doctorId);
       await updateHold(appointment.id, isHold, holdReason);
+      publicSnapshots.clear();
       return { ok: true as const, appointmentId, isHold, holdReason: holdReason ?? null };
     },
 
@@ -877,6 +938,7 @@ export function createQueueService(
     const today = getClinicToday(clinic.timezone);
     const day = await describeDay(clinic.id, targetDoctorId, today);
     const active = orderedActive(day.rows);
+    // Everyone still in line except the patient currently with the doctor.
     const waitingRows = active.filter((row) => row.status !== "in_consultation");
     const expose = options.publicQueueExposeNames === true;
     return {
@@ -891,16 +953,21 @@ export function createQueueService(
         doctorName: day.doctor.name,
         doctorSpecialty: day.doctor.specialty ?? null,
         doctorPhotoUrl: day.doctor.photoUrl ?? null,
+        roomNumber: day.doctor.roomNumber ?? null,
         nowServing: day.serving?.tokenNo ?? null,
         // This endpoint has no login. Show initials only, and no age or gender, unless the
         // operator explicitly turned names on with PUBLIC_QUEUE_EXPOSE_NAMES.
         nowServingPatientName: day.serving ? (expose ? day.serving.patientName : initialsOf(day.serving.patientName)) : null,
         waitingTokens: waitingRows.map((row) => row.tokenNo),
-        waitingList: waitingRows.map((row) => ({
+        waitingList: waitingRows.map((row, index) => ({
           tokenNo: row.tokenNo,
           patientName: expose ? row.patientName : initialsOf(row.patientName),
           gender: expose ? (row.patientGender ?? null) : null,
           age: expose ? (row.patientAge ?? null) : null,
+          status: row.status,
+          position: index + 1,
+          priority: row.priority ?? "normal",
+          isHold: row.isHold === true,
         })),
       },
       rows: day.rows.map((row) => ({

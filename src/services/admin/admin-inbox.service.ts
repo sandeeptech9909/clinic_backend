@@ -14,7 +14,7 @@ function publicItem(
   item: {
     id: string;
     clinicId: string | null;
-    type: "booking" | "arrival" | "whatsapp_failed" | "support" | "plan";
+    type: "booking" | "arrival" | "whatsapp_failed" | "support" | "plan" | "leave";
     title: string;
     body: string;
     href: string;
