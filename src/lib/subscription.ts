@@ -18,6 +18,12 @@ function trialEndMs(clinic: ClinicRecord): number | null {
   return null;
 }
 
+function planPeriodEndMs(clinic: ClinicRecord): number | null {
+  if (!clinic.planExpiresAt) return null;
+  const end = new Date(clinic.planExpiresAt).getTime();
+  return Number.isNaN(end) ? null : end;
+}
+
 /** Whole clinic-local calendar days from today until the end date. 0 means the end date is today. */
 export function calendarDaysUntil(endIso: string, timeZone: string, now = new Date()): number | null {
   const endMs = new Date(endIso).getTime();
@@ -39,41 +45,43 @@ export function daysUntilTrialEnd(clinic: ClinicRecord, now = new Date()): numbe
   return calendarDaysUntil(new Date(end).toISOString(), clinic.timezone || "Asia/Kolkata", now);
 }
 
-/**
- * Checks whether a clinic's free trial has expired.
- */
 function isProPlan(clinic: ClinicRecord): boolean {
   return (clinic.plan || "starter") === "pro";
 }
 
-export function isTrialExpired(clinic: ClinicRecord): boolean {
-  if (clinic.subscriptionStatus === "active") {
-    return false;
-  }
+/**
+ * True when desk login / queue ops must stop until ClinicTurn admin approves a plan period.
+ * Covers: cancelled, past_due, expired Pro trial, expired paid planExpiresAt.
+ */
+export function isTrialExpired(clinic: ClinicRecord, now = new Date()): boolean {
   if (clinic.subscriptionStatus === "past_due" || clinic.subscriptionStatus === "cancelled") {
     return true;
   }
   if (clinic.subscriptionStatus === "trialing") {
     if (!isProPlan(clinic)) return true;
     const expiresAt = trialEndMs(clinic);
-    return expiresAt !== null && expiresAt < Date.now();
+    return expiresAt !== null && expiresAt < now.getTime();
+  }
+  if (clinic.subscriptionStatus === "active") {
+    const paidEnd = planPeriodEndMs(clinic);
+    return paidEnd !== null && paidEnd < now.getTime();
   }
   return false;
 }
 
-/**
- * Calculates remaining days in the Pro free trial from the real end date.
- * Missing trialEndsAt falls back to createdAt + trialDays — never a fake window.
- */
+/** Days left on a Pro free trial from the real end date. */
 export function getTrialDaysRemaining(clinic: ClinicRecord, now = new Date()): number {
   const days = daysUntilTrialEnd(clinic, now);
   if (days === null) return 0;
   return Math.max(0, days);
 }
 
-/**
- * Returns effective subscription status ("past_due" if trial expired).
- */
+/** Calendar days left on an admin-approved paid period. Null when no planExpiresAt. */
+export function daysUntilPlanEnd(clinic: ClinicRecord, now = new Date()): number | null {
+  if (!clinic.planExpiresAt) return null;
+  return calendarDaysUntil(clinic.planExpiresAt, clinic.timezone || "Asia/Kolkata", now);
+}
+
 export function getEffectiveSubscriptionStatus(clinic: ClinicRecord): ClinicSubscriptionStatus {
   if (isTrialExpired(clinic)) {
     return "past_due";
@@ -81,17 +89,19 @@ export function getEffectiveSubscriptionStatus(clinic: ClinicRecord): ClinicSubs
   return clinic.subscriptionStatus || "trialing";
 }
 
-/**
- * Guard that blocks queue operations (new visits, calls, bookings) if trial has expired.
- */
+export function planAccessBlockedMessage(clinic: ClinicRecord): string {
+  if (clinic.subscriptionStatus === "trialing" || (clinic.plan === "pro" && clinic.trialEndsAt && !clinic.planExpiresAt)) {
+    return "Your 2-month Pro trial has ended. Contact ClinicTurn admin to approve a paid plan (1 month or 1 year) before signing in.";
+  }
+  return "This clinic’s plan period has ended. Contact ClinicTurn admin to renew (1 month or 1 year) before signing in.";
+}
+
+/** Blocks queue / booking when trial or paid period has lapsed. */
 export function assertActiveSubscription(clinic: ClinicRecord): void {
   if (clinic.subscriptionStatus === "trialing" && !isProPlan(clinic)) {
-    throw new AppError(403, "A free trial is only available on the Pro plan.");
+    throw new AppError(403, "A free trial is only available on the Pro plan. Contact ClinicTurn admin for Starter or Enterprise.");
   }
   if (isTrialExpired(clinic)) {
-    throw new AppError(
-      403,
-      "Your 2-month Pro trial has expired. Ask ClinicTurn to approve a plan before new queue bookings can continue.",
-    );
+    throw new AppError(403, planAccessBlockedMessage(clinic));
   }
 }

@@ -22,9 +22,11 @@ import { findStaffByEmail, findStaffById, insertStaff, listDirectory, rotatePass
 import { listDoctors } from "../../repositories/doctor.repository.ts";
 import { sendClinicOpenedEmail, sendClinicVerifyEmail, sendClinicWelcomeEmail, sendPasswordResetEmail, sendPlanRequestEmail } from "../email/mail.service.ts";
 import {
+  daysUntilPlanEnd,
   getEffectiveSubscriptionStatus,
   getTrialDaysRemaining,
   isTrialExpired,
+  planAccessBlockedMessage,
 } from "../../lib/subscription.ts";
 
 export function createAuthService(secret: string) {
@@ -52,6 +54,9 @@ export function createAuthService(secret: string) {
           const statusWord = clinic.deletedAt ? "archived" : clinic.status === "suspended" ? "suspended" : "inactive";
           const reason = clinic.statusReason ? `: ${clinic.statusReason}` : ". Please contact your administrator.";
           throw new AppError(403, `This clinic account is currently ${statusWord}${reason}`);
+        }
+        if (clinic && isTrialExpired(clinic)) {
+          throw new AppError(403, planAccessBlockedMessage(clinic));
         }
         if (staff.deletedAt) {
           throw new AppError(403, "This login has been removed. Ask ClinicTurn to restore it.");
@@ -96,6 +101,9 @@ export function createAuthService(secret: string) {
         if (clinic.status !== "active") {
           const statusWord = clinic.status === "suspended" ? "suspended" : "inactive";
           throw new AppError(403, `This clinic account is currently ${statusWord}. Please contact your administrator.`);
+        }
+        if (isTrialExpired(clinic)) {
+          throw new AppError(403, planAccessBlockedMessage(clinic));
         }
         if (staff.role === "receptionist" && !PLAN_LIMITS[clinic.plan || "starter"].allowReceptionistLogins) {
           throw new AppError(403, "Reception logins need Pro or Enterprise. This clinic is on Starter.");
@@ -303,6 +311,7 @@ export function createAuthService(secret: string) {
       const effectiveSubscriptionStatus = getEffectiveSubscriptionStatus(clinic);
       const trialExpired = isTrialExpired(clinic);
       const trialDaysRemaining = getTrialDaysRemaining(clinic);
+      const planDaysRemaining = daysUntilPlanEnd(clinic);
 
       return {
         ...publicStaff(staff),
@@ -345,8 +354,11 @@ export function createAuthService(secret: string) {
           subscriptionStatus: effectiveSubscriptionStatus,
           trialEndsAt: clinic.trialEndsAt,
           trialDays: clinic.trialDays,
+          planExpiresAt: clinic.planExpiresAt,
+          billingPeriodMonths: clinic.billingPeriodMonths,
           isTrialExpired: trialExpired,
           trialDaysRemaining,
+          planDaysRemaining: planDaysRemaining === null ? null : Math.max(0, planDaysRemaining),
           needsPlanChoice: clinic.needsPlanChoice,
           allowDedicatedWhatsApp: limits.allowDedicatedWhatsApp,
           allowTvDisplay: limits.allowTvDisplay,
@@ -426,9 +438,10 @@ export function createAuthService(secret: string) {
 
       const clinicId = randomUUID();
       const ownerId = randomUUID();
-      const plan: ClinicPlan = input.plan === "starter" || input.plan === "enterprise" ? input.plan : "pro";
-      const trialDays = plan === "pro" ? TRIAL_DAYS : 0;
-      const trialEndsAt = plan === "pro" ? new Date(Date.now() + trialDays * 24 * 60 * 60 * 1000).toISOString() : null;
+      // Self-serve register is always a Pro trial — never trust a client-sent starter/enterprise unlock.
+      const plan: ClinicPlan = "pro";
+      const trialDays = TRIAL_DAYS;
+      const trialEndsAt = new Date(Date.now() + trialDays * 24 * 60 * 60 * 1000).toISOString();
 
       await transaction(async () => {
         await insertClinic({
@@ -439,9 +452,11 @@ export function createAuthService(secret: string) {
           phone: normalizedPhone,
           plan,
           status: "active",
-          subscriptionStatus: plan === "pro" ? "trialing" : "active",
+          subscriptionStatus: "trialing",
           trialEndsAt,
           trialDays,
+          planExpiresAt: null,
+          billingPeriodMonths: null,
           planChosenAt: new Date().toISOString(),
           country,
           currency,

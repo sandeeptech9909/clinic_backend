@@ -35,6 +35,9 @@ export const adminClinicSchema = z.object({
   trialEndsAt: z.string().nullable().optional(),
   trialDaysRemaining: z.number().default(0),
   isTrialExpired: z.boolean().default(false),
+  planExpiresAt: z.string().nullable().optional(),
+  billingPeriodMonths: z.number().nullable().optional(),
+  planDaysRemaining: z.number().nullable().optional(),
   planRequest: z
     .object({
       plan: z.enum(["starter", "pro", "enterprise"]),

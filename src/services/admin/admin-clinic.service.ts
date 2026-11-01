@@ -1,9 +1,17 @@
 import { randomUUID } from "node:crypto";
-import { PLAN_LIMITS, type ClinicStatus, type StaffRecord } from "../../domain.ts";
+import {
+  PLAN_LIMITS,
+  isBillingPeriodMonths,
+  planExpiresAtFromMonths,
+  type BillingPeriodMonths,
+  type ClinicPlan,
+  type ClinicStatus,
+  type StaffRecord,
+} from "../../domain.ts";
 import { isDuplicateKey, transaction } from "../../db/database.ts";
 import { AppError } from "../../lib/errors.ts";
 import { applyPlanCompliance } from "../../lib/plan-compliance.ts";
-import { getEffectiveSubscriptionStatus, getTrialDaysRemaining, isTrialExpired } from "../../lib/subscription.ts";
+import { daysUntilPlanEnd, getEffectiveSubscriptionStatus, getTrialDaysRemaining, isTrialExpired } from "../../lib/subscription.ts";
 import { hashPassword, temporaryPassword } from "../../lib/password.ts";
 import { toE164 } from "../../lib/phone.ts";
 import { isValidIsoDate, isValidTimeZone, timeToMinutes } from "../../lib/dates.ts";
@@ -238,6 +246,8 @@ export function createAdminClinicService() {
         plan?: "starter" | "pro" | "enterprise";
         status?: ClinicStatus;
         statusReason?: string | null;
+        /** Required when changing plan or renewing — 1 month or 12 months. */
+        billingMonths?: BillingPeriodMonths;
         googleMapsUrl?: string | null;
         googleReviewUrl?: string | null;
         operatingHours?: string | null;
@@ -283,11 +293,27 @@ export function createAdminClinicService() {
       // Plan downgrade: force shared WA channel when dedicated is not allowed.
       const nextPlan = input.plan || existingClinic.plan || "starter";
       const planChanged = Boolean(input.plan) && nextPlan !== (existingClinic.plan || "starter");
+      const renewing = Boolean(input.billingMonths);
+      if ((planChanged || renewing) && (input.billingMonths === undefined || !isBillingPeriodMonths(input.billingMonths))) {
+        throw new AppError(400, "Pick a billing period — 1 month or 1 year — when approving or changing a plan.");
+      }
       const planLimits = PLAN_LIMITS[nextPlan];
       let finalWaChannel = input.whatsappChannelType;
       if (!planLimits.allowDedicatedWhatsApp) {
         finalWaChannel = "shared";
       }
+
+      const paidPeriod =
+        planChanged || renewing
+          ? {
+              subscriptionStatus: "active" as const,
+              trialEndsAt: null,
+              trialDays: 0,
+              billingPeriodMonths: input.billingMonths as BillingPeriodMonths,
+              planExpiresAt: planExpiresAtFromMonths(input.billingMonths as BillingPeriodMonths),
+              planRequest: null as null,
+            }
+          : {};
 
       await updateClinic(clinicId, {
         name: input.name.trim(),
@@ -295,8 +321,8 @@ export function createAdminClinicService() {
         phone,
         turnAlertAhead: input.turnAlertAhead,
         plan: input.plan,
-        planRequest: planChanged ? null : existingClinic.planRequest,
-        ...(planChanged ? { subscriptionStatus: "active" as const, trialEndsAt: null, trialDays: 0 } : {}),
+        planRequest: planChanged || renewing ? null : existingClinic.planRequest,
+        ...paidPeriod,
         status: input.status,
         statusReason: input.statusReason !== undefined ? (input.statusReason?.trim() || null) : undefined,
         // Omitted means "keep"; null or empty means "clear".
@@ -412,21 +438,58 @@ export function createAdminClinicService() {
       await rotatePassword(target.id, hashPassword(password));
       return { id: target.id, email: target.email, password };
     },
-    async acceptPlanRequest(staff: StaffRecord, clinicId: string) {
+    async acceptPlanRequest(staff: StaffRecord, clinicId: string, billingMonths: BillingPeriodMonths) {
       requireSuperadmin(staff);
       const clinic = await findClinicById(clinicId);
       if (!clinic?.planRequest) throw new AppError(400, "This clinic has no plan request");
+      if (!isBillingPeriodMonths(billingMonths)) {
+        throw new AppError(400, "Pick 1 month or 1 year when approving a plan.");
+      }
       const plan = clinic.planRequest.plan;
       const askedBy = clinic.planRequest.requestedByName;
+      return this.activatePaidPlan(staff, clinicId, plan, billingMonths, askedBy);
+    },
+    /** Approve / renew any plan with a paid period — works with or without a clinic plan request. */
+    async approvePlan(
+      staff: StaffRecord,
+      clinicId: string,
+      input: { plan: ClinicPlan; billingMonths: BillingPeriodMonths },
+    ) {
+      requireSuperadmin(staff);
+      if (!isBillingPeriodMonths(input.billingMonths)) {
+        throw new AppError(400, "Pick 1 month or 1 year when approving a plan.");
+      }
+      const clinic = await findClinicById(clinicId);
+      if (!clinic) throw new AppError(404, "Clinic not found");
+      if (clinic.deletedAt) throw new AppError(409, "Restore this clinic before approving a plan");
+      const askedBy = clinic.planRequest?.requestedByName || "ClinicTurn admin";
+      return this.activatePaidPlan(staff, clinicId, input.plan, input.billingMonths, askedBy);
+    },
+    async activatePaidPlan(
+      staff: StaffRecord,
+      clinicId: string,
+      plan: ClinicPlan,
+      billingMonths: BillingPeriodMonths,
+      askedBy: string,
+    ) {
+      const clinic = await findClinicById(clinicId);
+      if (!clinic) throw new AppError(404, "Clinic not found");
+      const planExpiresAt = planExpiresAtFromMonths(billingMonths);
       await updateClinic(clinicId, {
         plan,
         subscriptionStatus: "active",
         trialEndsAt: null,
         trialDays: 0,
+        billingPeriodMonths: billingMonths,
+        planExpiresAt,
         planRequest: null,
+        planChosenAt: clinic.needsPlanChoice ? new Date().toISOString() : undefined,
+        status: "active",
+        statusReason: null,
       });
       await applyPlanCompliance(clinicId);
       const label = plan === "enterprise" ? "Enterprise" : plan === "pro" ? "Pro" : "Starter";
+      const periodLabel = billingMonths === 12 ? "1 year" : "1 month";
       const directory = await listDirectory();
       const owner = directory.find((row) => row.clinicId === clinicId && row.role === "owner");
       if (owner?.email) {
@@ -434,7 +497,7 @@ export function createAdminClinicService() {
           to: owner.email,
           name: owner.name,
           clinicName: clinic.name,
-          plan: label,
+          plan: `${label} (${periodLabel})`,
           accepted: true,
         });
       }
@@ -442,15 +505,15 @@ export function createAdminClinicService() {
       await pushClinicInbox({
         clinicId,
         type: "plan",
-        title: "Plan updated",
-        body: `${clinic.name} is now on ${label}.`,
+        title: "Plan approved",
+        body: `${clinic.name} is on ${label} for ${periodLabel}.`,
         href: "/app/settings",
       });
       await pushAdminInbox({
         clinicId,
         type: "plan",
-        title: "Plan request accepted",
-        body: `${askedBy} — ${clinic.name} is now on ${label}.`,
+        title: "Plan approved",
+        body: `${askedBy} — ${clinic.name} is on ${label} for ${periodLabel}.`,
         href: `/clinics/${clinicId}`,
       });
       return this.clinic(staff, clinicId);
@@ -621,6 +684,9 @@ export function createAdminClinicService() {
         address: string | null;
         phone: string | null;
         plan?: "starter" | "pro" | "enterprise";
+        /** Required for Starter/Enterprise (and paid Pro). Omit only to start a Pro trial. */
+        billingMonths?: BillingPeriodMonths;
+        startProTrial?: boolean;
         ownerName: string;
         ownerEmail: string;
         ownerPassword: string;
@@ -656,6 +722,11 @@ export function createAdminClinicService() {
           throw new AppError(409, "That WhatsApp Phone Number ID is already assigned to another clinic");
         }
       }
+      const plan: ClinicPlan = input.plan || "starter";
+      const startProTrial = plan === "pro" && (input.startProTrial !== false) && !input.billingMonths;
+      if (!startProTrial && (input.billingMonths === undefined || !isBillingPeriodMonths(input.billingMonths))) {
+        throw new AppError(400, "Pick 1 month or 1 year for Starter, Enterprise, or paid Pro. Only Pro can start a free 2-month trial.");
+      }
       const clinicId = randomUUID();
       const ownerId = randomUUID();
       const doctorId = randomUUID();
@@ -677,10 +748,16 @@ export function createAdminClinicService() {
             name: input.clinicName.trim(),
             address: input.address?.trim() || null,
             phone,
-            plan: input.plan || "starter",
-            ...(input.plan === "pro"
-              ? { subscriptionStatus: "trialing" as const, trialDays: 60 }
-              : { subscriptionStatus: "active" as const, trialDays: 0 }),
+            plan,
+            ...(startProTrial
+              ? { subscriptionStatus: "trialing" as const, trialDays: 60, planExpiresAt: null, billingPeriodMonths: null }
+              : {
+                  subscriptionStatus: "active" as const,
+                  trialDays: 0,
+                  trialEndsAt: null,
+                  billingPeriodMonths: input.billingMonths as BillingPeriodMonths,
+                  planExpiresAt: planExpiresAtFromMonths(input.billingMonths as BillingPeriodMonths),
+                }),
             googleMapsUrl: input.googleMapsUrl?.trim() || null,
             googleReviewUrl: input.googleReviewUrl?.trim() || null,
             operatingHours: input.operatingHours?.trim() || null,
@@ -779,6 +856,12 @@ export async function clinicRows() {
         trialEndsAt: clinic.trialEndsAt,
         trialDaysRemaining: getTrialDaysRemaining(clinic),
         isTrialExpired: isTrialExpired(clinic),
+        planExpiresAt: clinic.planExpiresAt,
+        billingPeriodMonths: clinic.billingPeriodMonths,
+        planDaysRemaining: (() => {
+          const days = daysUntilPlanEnd(clinic);
+          return days === null ? null : Math.max(0, days);
+        })(),
         planRequest: clinic.planRequest ?? null,
         deletedAt: clinic.deletedAt,
       };

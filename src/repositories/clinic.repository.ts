@@ -39,6 +39,10 @@ export type ClinicRecord = {
   subscriptionStatus: ClinicSubscriptionStatus;
   trialEndsAt: string | null;
   trialDays: number;
+  /** End of admin-approved paid period (1 month / 1 year). Null on Pro trial or legacy unlimited. */
+  planExpiresAt: string | null;
+  /** 1 or 12 when admin last approved a paid period. */
+  billingPeriodMonths: number | null;
   createdAt: string | null;
   googleMapsUrl: string | null;
   googleReviewUrl: string | null;
@@ -86,6 +90,8 @@ type ClinicDoc = {
   subscriptionStatus?: ClinicSubscriptionStatus;
   trialEndsAt?: string | null;
   trialDays?: number;
+  planExpiresAt?: string | null;
+  billingPeriodMonths?: number | null;
   createdAt?: string;
   googleMapsUrl?: string | null;
   googleReviewUrl?: string | null;
@@ -140,6 +146,8 @@ function mapClinic(row: ClinicDoc): ClinicRecord {
       ((row.plan || "starter") === "pro" ? "trialing" : "active")) as ClinicSubscriptionStatus,
     trialEndsAt: row.trialEndsAt ?? null,
     trialDays: row.trialDays ?? ((row.plan || "starter") === "pro" ? 60 : 0),
+    planExpiresAt: row.planExpiresAt ?? null,
+    billingPeriodMonths: row.billingPeriodMonths ?? null,
     createdAt: row.createdAt ?? null,
     googleMapsUrl: row.googleMapsUrl ?? null,
     googleReviewUrl: row.googleReviewUrl ?? null,
@@ -256,6 +264,8 @@ export async function insertClinic(input: {
   subscriptionStatus?: ClinicSubscriptionStatus;
   trialEndsAt?: string | null;
   trialDays?: number;
+  planExpiresAt?: string | null;
+  billingPeriodMonths?: number | null;
   planChosenAt?: string | null;
 }) {
   const now = new Date().toISOString();
@@ -273,6 +283,8 @@ export async function insertClinic(input: {
   const trialDays = proTrial ? (input.trialDays ?? 60) : 0;
   const defaultTrialEndsAt = new Date(Date.now() + Math.max(trialDays, 1) * 24 * 60 * 60 * 1000).toISOString();
   const trialEndsAt = proTrial ? (input.trialEndsAt !== undefined ? input.trialEndsAt : defaultTrialEndsAt) : null;
+  const planExpiresAt = proTrial ? null : (input.planExpiresAt ?? null);
+  const billingPeriodMonths = proTrial ? null : (input.billingPeriodMonths ?? null);
 
   await collection<ClinicDoc & { createdAt: string }>("clinics").insertOne(
     {
@@ -291,6 +303,8 @@ export async function insertClinic(input: {
       subscriptionStatus,
       trialEndsAt,
       trialDays,
+      planExpiresAt,
+      billingPeriodMonths,
       googleMapsUrl: input.googleMapsUrl ?? null,
       googleReviewUrl: input.googleReviewUrl ?? null,
       operatingHours: input.operatingHours ?? null,
@@ -333,6 +347,8 @@ export async function updateClinic(
     subscriptionStatus?: ClinicSubscriptionStatus;
     trialEndsAt?: string | null;
     trialDays?: number;
+    planExpiresAt?: string | null;
+    billingPeriodMonths?: number | null;
     googleMapsUrl?: string | null;
     googleReviewUrl?: string | null;
     deskUpiVpa?: string | null;
@@ -373,6 +389,8 @@ export async function updateClinic(
   if (input.subscriptionStatus !== undefined) updateFields.subscriptionStatus = input.subscriptionStatus;
   if (input.trialEndsAt !== undefined) updateFields.trialEndsAt = input.trialEndsAt;
   if (input.trialDays !== undefined) updateFields.trialDays = input.trialDays;
+  if (input.planExpiresAt !== undefined) updateFields.planExpiresAt = input.planExpiresAt;
+  if (input.billingPeriodMonths !== undefined) updateFields.billingPeriodMonths = input.billingPeriodMonths;
   if (input.googleMapsUrl !== undefined) updateFields.googleMapsUrl = input.googleMapsUrl;
   if (input.googleReviewUrl !== undefined) updateFields.googleReviewUrl = input.googleReviewUrl;
   if (input.deskUpiVpa !== undefined) updateFields.deskUpiVpa = input.deskUpiVpa;

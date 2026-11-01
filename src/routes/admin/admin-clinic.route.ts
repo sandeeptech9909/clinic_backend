@@ -37,6 +37,8 @@ export function registerAdminClinicRoutes(app: AppInstance, controller: AdminCli
           address: z.string().max(300).nullable(),
           phone: z.string().max(32).nullable(),
           plan: z.enum(["starter", "pro", "enterprise"]).optional(),
+          billingMonths: z.union([z.literal(1), z.literal(12)]).optional(),
+          startProTrial: z.boolean().optional(),
           status: z.enum(["active", "inactive", "suspended"]).optional(),
           statusReason: z.string().max(300).nullable().optional(),
           ownerName: z.string().trim().min(2).max(120),
@@ -88,6 +90,7 @@ export function registerAdminClinicRoutes(app: AppInstance, controller: AdminCli
           plan: z.enum(["starter", "pro", "enterprise"]).optional(),
           status: z.enum(["active", "inactive", "suspended"]).optional(),
           statusReason: z.string().max(300).nullable().optional(),
+          billingMonths: z.union([z.literal(1), z.literal(12)]).optional(),
           googleMapsUrl: optionalHttpUrl.nullable().optional(),
           googleReviewUrl: optionalHttpUrl.nullable().optional(),
           operatingHours: z.string().max(200).nullable().optional(),
@@ -115,10 +118,30 @@ export function registerAdminClinicRoutes(app: AppInstance, controller: AdminCli
     {
       schema: {
         params: z.object({ clinicId: z.string().uuid() }),
+        body: z.object({
+          billingMonths: z.union([z.literal(1), z.literal(12)]),
+        }),
         response: { 200: adminClinicResponseSchema },
       },
     },
-    async (request) => controller.acceptPlanRequest(header(request.headers.authorization), request.params.clinicId),
+    async (request) =>
+      controller.acceptPlanRequest(header(request.headers.authorization), request.params.clinicId, request.body.billingMonths),
+  );
+
+  app.post(
+    "/admin/clinics/:clinicId/approve-plan",
+    {
+      schema: {
+        params: z.object({ clinicId: z.string().uuid() }),
+        body: z.object({
+          plan: z.enum(["starter", "pro", "enterprise"]),
+          billingMonths: z.union([z.literal(1), z.literal(12)]),
+        }),
+        response: { 200: adminClinicResponseSchema },
+      },
+    },
+    async (request) =>
+      controller.approvePlan(header(request.headers.authorization), request.params.clinicId, request.body),
   );
 
   app.post(

@@ -13,6 +13,21 @@ export type ClinicDateFormat = "DD/MM/YYYY" | "MM/DD/YYYY";
 /** Self-serve Pro trial. One per owner email and one per clinic mobile. */
 export const TRIAL_DAYS = 60;
 
+/** Paid plan periods an admin can approve (months). */
+export const BILLING_PERIOD_MONTHS = [1, 12] as const;
+export type BillingPeriodMonths = (typeof BILLING_PERIOD_MONTHS)[number];
+
+export function isBillingPeriodMonths(value: number): value is BillingPeriodMonths {
+  return (BILLING_PERIOD_MONTHS as readonly number[]).includes(value);
+}
+
+/** ISO end date for an approved paid period starting now. */
+export function planExpiresAtFromMonths(months: BillingPeriodMonths, from = new Date()): string {
+  const end = new Date(from.getTime());
+  end.setUTCMonth(end.getUTCMonth() + months);
+  return end.toISOString();
+}
+
 export type PatientVitals = {
   bpSystolic?: number | null;
   bpDiastolic?: number | null;

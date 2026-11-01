@@ -51,8 +51,11 @@ export const settingsResponseSchema = staffSchema.extend({
       subscriptionStatus: z.enum(["trialing", "active", "past_due", "cancelled"]).default("trialing"),
       trialEndsAt: z.string().nullable().optional(),
       trialDays: z.number().default(60),
+      planExpiresAt: z.string().nullable().optional(),
+      billingPeriodMonths: z.number().nullable().optional(),
       isTrialExpired: z.boolean().default(false),
       trialDaysRemaining: z.number().default(0),
+      planDaysRemaining: z.number().nullable().optional(),
       needsPlanChoice: z.boolean().default(false),
       allowDedicatedWhatsApp: z.boolean().default(false),
       allowTvDisplay: z.boolean().default(false),
@@ -107,7 +110,8 @@ export const registerClinicBodySchema = z.object({
   dateFormat: z.enum(["DD/MM/YYYY", "MM/DD/YYYY"]).optional(),
   timezone: timeZoneField.optional(),
   phoneCountryCode: z.string().regex(/^\+\d{1,4}$/).optional(),
-  plan: z.enum(["starter", "pro", "enterprise"]).optional(),
+  /** Self-serve register is Pro trial only. Starter/Enterprise go through admin. */
+  plan: z.literal("pro").optional(),
 });
 
 export const registerClinicResponseSchema = z.object({

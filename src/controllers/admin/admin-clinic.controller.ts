@@ -17,6 +17,8 @@ export function createAdminClinicController(adminClinic: AdminClinicService, act
         address: string | null;
         phone: string | null;
         plan?: "starter" | "pro" | "enterprise";
+        billingMonths?: 1 | 12;
+        startProTrial?: boolean;
         status?: "active" | "inactive" | "suspended";
         statusReason?: string | null;
         ownerName: string;
@@ -50,6 +52,7 @@ export function createAdminClinicController(adminClinic: AdminClinicService, act
         plan?: "starter" | "pro" | "enterprise";
         status?: "active" | "inactive" | "suspended";
         statusReason?: string | null;
+        billingMonths?: 1 | 12;
         googleMapsUrl?: string | null;
         googleReviewUrl?: string | null;
         operatingHours?: string | null;
@@ -67,8 +70,13 @@ export function createAdminClinicController(adminClinic: AdminClinicService, act
         phoneCountryCode?: string;
       },
     ) => adminClinic.updateClinic(await actor(header), clinicId, body),
-    acceptPlanRequest: async (header: string | undefined, clinicId: string) =>
-      adminClinic.acceptPlanRequest(await actor(header), clinicId),
+    acceptPlanRequest: async (header: string | undefined, clinicId: string, billingMonths: 1 | 12) =>
+      adminClinic.acceptPlanRequest(await actor(header), clinicId, billingMonths),
+    approvePlan: async (
+      header: string | undefined,
+      clinicId: string,
+      body: { plan: "starter" | "pro" | "enterprise"; billingMonths: 1 | 12 },
+    ) => adminClinic.approvePlan(await actor(header), clinicId, body),
     declinePlanRequest: async (header: string | undefined, clinicId: string) =>
       adminClinic.declinePlanRequest(await actor(header), clinicId),
     adminCreateStaff: async (
