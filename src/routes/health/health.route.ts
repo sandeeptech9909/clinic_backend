@@ -1,6 +1,6 @@
 import type { AppInstance } from "../types.ts";
 import type { HealthController } from "../../controllers/health/health.controller.ts";
-import { healthResponseSchema } from "../../repositories/health.repository.ts";
+import { healthResponseSchema } from "../../schemas/health/health.schema.ts";
 
 export function registerHealthRoutes(app: AppInstance, controller: HealthController) {
   app.get(

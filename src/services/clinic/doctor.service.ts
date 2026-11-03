@@ -3,7 +3,7 @@ import { PLAN_LIMITS, type StaffRecord } from "../../domain.ts";
 import { clinicOf } from "../../lib/access.ts";
 import { AppError } from "../../lib/errors.ts";
 import { hashPassword, temporaryPassword } from "../../lib/password.ts";
-import { getClinicToday, isValidIsoDate, timeToMinutes } from "../../lib/dates.ts";
+import { getClinicToday, isValidIsoDate, overlappingShiftDay, timeToMinutes } from "../../lib/dates.ts";
 import { applyPlanCompliance } from "../../lib/plan-compliance.ts";
 import { toE164 } from "../../lib/phone.ts";
 import { findClinicById } from "../../repositories/clinic.repository.ts";
@@ -274,6 +274,7 @@ export function createDoctorService(notifications: NotificationService) {
           throw new AppError(400, "A shift must end after it starts");
         }
       }
+      if (overlappingShiftDay(rows) !== null) throw new AppError(400, "Two shifts on the same day cannot overlap");
       await transaction(() => replaceSchedules(doctorId, rows));
       return { ok: true as const };
     },
@@ -311,7 +312,7 @@ export function createDoctorService(notifications: NotificationService) {
           booked.length > 0
             ? `Unavailable on ${leaveDate}. WhatsApp leave notice queued for ${booked.length} booking${booked.length === 1 ? "" : "s"}.`
             : `Unavailable on ${leaveDate}. No bookings needed a WhatsApp leave notice.`,
-        href: `/app/doctors/${doctorId}`,
+        href: `/app/doctors/${doctorId}/edit`,
       });
       return { sent: booked.length };
     },

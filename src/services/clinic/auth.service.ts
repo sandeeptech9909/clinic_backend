@@ -1,5 +1,13 @@
 import { randomUUID } from "node:crypto";
-import { PLAN_LIMITS, TRIAL_DAYS, monthlyPlanPrice, type ClinicPlan, type StaffRecord } from "../../domain.ts";
+import {
+  PLAN_LIMITS,
+  TRIAL_DAYS,
+  monthlyPlanPrice,
+  type ClinicAutomation,
+  type ClinicPlan,
+  type StaffRecord,
+} from "../../domain.ts";
+import { onlinePaymentAvailable } from "./payment.service.ts";
 import { transaction } from "../../db/database.ts";
 import { clinicOf } from "../../lib/access.ts";
 import { AppError } from "../../lib/errors.ts";
@@ -8,10 +16,12 @@ import { readToken, signSetupToken, signToken } from "../../lib/token.ts";
 import { detectCountryFromPhone, getCountryDefaults, toE164 } from "../../lib/phone.ts";
 import { isValidTimeZone } from "../../lib/dates.ts";
 import { clinicPasswordError } from "../../lib/validation.ts";
+import { clinicBookingLink } from "../../lib/booking-link.ts";
 import {
   findClinicById,
   findClinicByPhone,
   findClinicBySlug,
+  findClinicByWhatsappPhoneNumberId,
   insertClinic,
   isClinicPhoneTaken,
   updateClinic,
@@ -28,6 +38,12 @@ import {
   isTrialExpired,
   planAccessBlockedMessage,
 } from "../../lib/subscription.ts";
+
+/** The platform's shared WhatsApp line routes every clinic's patients, so no clinic may claim it. */
+function isSharedWhatsAppPhone(phone: string) {
+  const shared = (process.env.WHATSAPP_SHARED_PHONE || "").replace(/\D/g, "");
+  return shared.length > 0 && phone.replace(/\D/g, "") === shared;
+}
 
 export function createAuthService(secret: string) {
   return {
@@ -212,6 +228,7 @@ export function createAuthService(secret: string) {
         dateFormat?: "DD/MM/YYYY" | "MM/DD/YYYY";
         timezone?: string;
         phoneCountryCode?: string;
+        automation?: Partial<ClinicAutomation>;
       },
     ) {
       if (staff.role !== "owner") throw new AppError(403, "Only the owner can change clinic settings");
@@ -230,6 +247,9 @@ export function createAuthService(secret: string) {
       const nextPhone = input.phone?.trim() ? toE164(input.phone, targetCountry) : null;
       if (nextPhone && (await isClinicPhoneTaken(nextPhone, clinicId))) {
         throw new AppError(409, "This mobile number already belongs to another ClinicTurn clinic.");
+      }
+      if (nextPhone && isSharedWhatsAppPhone(nextPhone)) {
+        throw new AppError(409, "This is the shared ClinicTurn WhatsApp number. Use the clinic's own number.");
       }
       const updates: Parameters<typeof updateClinic>[1] = {
         name: input.name.trim(),
@@ -266,6 +286,7 @@ export function createAuthService(secret: string) {
       if (input.dateFormat !== undefined) updates.dateFormat = input.dateFormat;
       if (input.timezone !== undefined) updates.timezone = input.timezone;
       if (input.phoneCountryCode !== undefined) updates.phoneCountryCode = input.phoneCountryCode;
+      if (input.automation !== undefined) updates.automation = { ...existing.automation, ...input.automation };
 
       // Dedicated WhatsApp trunk only on Pro / Enterprise.
       if (limits.allowDedicatedWhatsApp) {
@@ -276,10 +297,21 @@ export function createAuthService(secret: string) {
           if (display && (await isClinicPhoneTaken(display, clinicId))) {
             throw new AppError(409, "This WhatsApp display number already belongs to another ClinicTurn clinic.");
           }
+          if (display && isSharedWhatsAppPhone(display)) {
+            throw new AppError(409, "This is the shared ClinicTurn WhatsApp number. Use the clinic's own number.");
+          }
           updates.whatsappDisplayPhone = display;
         }
         if (input.whatsappPhoneNumberId !== undefined) {
-          updates.whatsappPhoneNumberId = text(input.whatsappPhoneNumberId);
+          const phoneNumberId = text(input.whatsappPhoneNumberId);
+          // Inbound messages route by this id, so claiming someone else's line would take their patients.
+          if (phoneNumberId) {
+            const holder = await findClinicByWhatsappPhoneNumberId(phoneNumberId);
+            if ((holder && holder.id !== clinicId) || phoneNumberId === process.env.WHATSAPP_PHONE_NUMBER_ID) {
+              throw new AppError(409, "That WhatsApp Phone Number ID is already in use.");
+            }
+          }
+          updates.whatsappPhoneNumberId = phoneNumberId;
         }
         const finalPhoneId =
           input.whatsappPhoneNumberId !== undefined ? text(input.whatsappPhoneNumberId) : existing.whatsappPhoneNumberId;
@@ -330,10 +362,7 @@ export function createAuthService(secret: string) {
           isDowngradedExceeded,
           logoUrl: clinic.logoUrl ?? null,
           bannerUrl: clinic.bannerUrl ?? null,
-          bookingLink:
-            clinic.whatsappChannelType === "dedicated" && clinic.whatsappDisplayPhone
-              ? `https://wa.me/${clinic.whatsappDisplayPhone.replace(/\D/g, "")}?text=${encodeURIComponent("Hi")}`
-              : `https://wa.me/${(process.env.WHATSAPP_SHARED_PHONE || clinic.phone || "").replace(/\D/g, "")}?text=${encodeURIComponent(`BOOK ${clinic.slug}`)}`,
+          bookingLink: clinicBookingLink(clinic),
           whatsappChannelType: clinic.whatsappChannelType ?? "shared",
           // Meta phone-number credentials stay owner-only — reception/doctor sessions don't need them.
           whatsappPhoneNumberId: staff.role === "owner" ? clinic.whatsappPhoneNumberId ?? null : null,
@@ -380,6 +409,8 @@ export function createAuthService(secret: string) {
           lastPaymentAmount: clinic.lastPaymentAmount,
           lastPaymentRef: clinic.lastPaymentRef,
           planRequest: clinic.planRequest,
+          automation: clinic.automation,
+          onlinePaymentAvailable: onlinePaymentAvailable(clinic),
         },
       };
     },
@@ -429,6 +460,9 @@ export function createAuthService(secret: string) {
       const normalizedPhone = toE164(input.phone, country);
       if (await findClinicByPhone(normalizedPhone)) {
         throw new AppError(409, "This mobile number already has a ClinicTurn clinic. Each mobile number can open one clinic. Sign in with that account.");
+      }
+      if (isSharedWhatsAppPhone(normalizedPhone)) {
+        throw new AppError(409, "This is the shared ClinicTurn WhatsApp number. Use the clinic's own number.");
       }
       const currency = input.currency || defaults.currency;
       const currencySymbol = input.currencySymbol || defaults.currencySymbol;

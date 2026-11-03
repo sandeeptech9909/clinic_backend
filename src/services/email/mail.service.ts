@@ -1,20 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { collection, mongoOptions } from "../../db/database.ts";
 import type { ClinicRecord } from "../../repositories/clinic.repository.ts";
+import { insertOutboxEmail, type OutboxEmailDoc } from "../../repositories/mail-outbox.repository.ts";
 import { formatClinicDate } from "../../lib/dates.ts";
-
-export type OutboxEmailDoc = {
-  _id: string;
-  clinicId: string;
-  to: string;
-  subject: string;
-  template: "welcome_trial" | "trial_reminder" | "general" | "password_reset" | "plan_request" | "verify_email" | "doctor_login";
-  contentHtml: string;
-  contentText: string;
-  status: "sent" | "delivered" | "failed";
-  sentAt: string;
-  metadata?: Record<string, unknown>;
-};
 
 export interface SendClinicWelcomeEmailParams {
   clinic: ClinicRecord;
@@ -245,7 +232,7 @@ Need help? Contact ${SUPPORT_EMAIL} or reply directly to this email.
 
   // Record in MongoDB Outbox for audit & retry resilience
   try {
-    await collection<OutboxEmailDoc>("mail_outbox").insertOne(
+    await insertOutboxEmail(
       {
         _id: id,
         clinicId: clinic.id,
@@ -264,7 +251,6 @@ Need help? Contact ${SUPPORT_EMAIL} or reply directly to this email.
           trialEndsAt,
         },
       },
-      mongoOptions(),
     );
   } catch (err) {
     console.error(`[EMAIL SERVICE] Outbox record error: ${err instanceof Error ? err.name : "error"}`);
@@ -379,7 +365,7 @@ async function dispatchMail(input: {
   }
 
   try {
-    await collection<OutboxEmailDoc>("mail_outbox").insertOne(
+    await insertOutboxEmail(
       {
         _id: randomUUID(),
         clinicId: input.clinicId ?? "",
@@ -391,7 +377,6 @@ async function dispatchMail(input: {
         status: delivered ? "delivered" : process.env.RESEND_API_KEY ? "failed" : "sent",
         sentAt: new Date().toISOString(),
       },
-      mongoOptions(),
     );
   } catch (err) {
     console.error(`[EMAIL SERVICE] Outbox record error: ${err instanceof Error ? err.name : "error"}`);
@@ -593,6 +578,85 @@ export async function sendTrialEndingEmail(input: {
     template: "trial_reminder",
     html,
     text,
+    storeHtml: true,
+  });
+}
+
+export async function sendPlanEndingEmail(input: {
+  to: string;
+  name: string;
+  clinicName: string;
+  planLabel: string;
+  days: number;
+  endsOn: string;
+  payUrl: string | null;
+}): Promise<boolean> {
+  const when =
+    input.days < 0 ? "has ended" : input.days === 0 ? "ends today" : input.days === 1 ? "ends tomorrow" : `ends in ${input.days} days`;
+  const payLine = input.payUrl
+    ? `<p><a href="${escapeHtml(input.payUrl)}">Renew online for one month</a>. Your clinic stays open as soon as the payment goes through.</p>`
+    : "<p>Open Settings in the clinic desk and ask to renew. ClinicTurn will email you when it is accepted.</p>";
+  return dispatchMail({
+    clinicId: null,
+    to: input.to,
+    subject: `Your ClinicTurn ${singleLine(input.planLabel)} plan ${when}`,
+    template: "plan_reminder",
+    html: `<p>Hello ${escapeHtml(input.name)},</p><p>The ${escapeHtml(input.planLabel)} plan for <strong>${escapeHtml(input.clinicName)}</strong> ${when} (${escapeHtml(input.endsOn)}).</p>${payLine}`,
+    text: `Hello ${input.name}, the ${input.planLabel} plan for ${input.clinicName} ${when} (${input.endsOn}). ${input.payUrl ? `Renew online: ${input.payUrl}` : "Ask to renew from Settings."}`,
+    // The stored copy would keep a working payment link.
+    storeHtml: false,
+  });
+}
+
+export async function sendDailySummaryEmail(input: {
+  to: string;
+  name: string;
+  clinicName: string;
+  dateLabel: string;
+  currencySymbol: string;
+  totals: {
+    total: number;
+    done: number;
+    noShow: number;
+    cancelled: number;
+    walkIns: number;
+    whatsapp: number;
+    collected: number;
+    collectedByMode: Record<string, number>;
+    bookedNextDay: number;
+  };
+}): Promise<boolean> {
+  const { totals, currencySymbol: sym } = input;
+  const modes = Object.entries(totals.collectedByMode)
+    .map(([mode, amount]) => `${mode.toUpperCase()} ${sym}${amount.toLocaleString("en-IN")}`)
+    .join(", ");
+  const lines = [
+    `Patients: ${totals.total} (${totals.walkIns} walk-in, ${totals.whatsapp} WhatsApp)`,
+    `Seen: ${totals.done}`,
+    `No-shows: ${totals.noShow}`,
+    `Cancelled: ${totals.cancelled}`,
+    `Fees marked paid: ${sym}${totals.collected.toLocaleString("en-IN")}${modes ? ` (${modes})` : ""}`,
+    `Booked for tomorrow: ${totals.bookedNextDay}`,
+  ];
+  return dispatchMail({
+    clinicId: null,
+    to: input.to,
+    subject: `${singleLine(input.clinicName)} today: ${totals.done} seen, ${sym}${totals.collected.toLocaleString("en-IN")} collected`,
+    template: "daily_summary",
+    html: `<p>Hello ${escapeHtml(input.name)},</p><p>Here is <strong>${escapeHtml(input.clinicName)}</strong> for ${escapeHtml(input.dateLabel)}.</p><ul>${lines.map((line) => `<li>${escapeHtml(line)}</li>`).join("")}</ul><p>You can turn this mail off in Settings.</p>`,
+    text: `${input.clinicName}, ${input.dateLabel}\n${lines.join("\n")}\nYou can turn this mail off in Settings.`,
+    storeHtml: false,
+  });
+}
+
+export async function sendSystemAlertEmail(input: { to: string; subject: string; detail: string }): Promise<boolean> {
+  return dispatchMail({
+    clinicId: null,
+    to: input.to,
+    subject: `[ClinicTurn alert] ${singleLine(input.subject)}`,
+    template: "system_alert",
+    html: `<p>${escapeHtml(input.detail)}</p>`,
+    text: input.detail,
     storeHtml: true,
   });
 }

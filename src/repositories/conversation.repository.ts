@@ -6,6 +6,7 @@ export type ConversationRecord = {
   state: string;
   context: Record<string, string>;
   updatedAt: string;
+  language?: string;
 };
 
 type ConversationDoc = {
@@ -15,6 +16,7 @@ type ConversationDoc = {
   state: string;
   context: Record<string, string>;
   updatedAt: string;
+  language?: string;
 };
 
 function mapConversation(row: ConversationDoc): ConversationRecord {
@@ -24,6 +26,7 @@ function mapConversation(row: ConversationDoc): ConversationRecord {
     state: row.state,
     context: row.context,
     updatedAt: row.updatedAt,
+    language: row.language,
   };
 }
 
@@ -52,6 +55,25 @@ export async function saveConversation(input: {
     {
       $set: { state: input.state, context: input.context, updatedAt: new Date().toISOString() },
       $setOnInsert: { _id: `${input.clinicId}:${input.phoneE164}`, clinicId: input.clinicId, phoneE164: input.phoneE164 },
+    },
+    { upsert: true, ...mongoOptions() },
+  );
+}
+
+/** Kept apart from `saveConversation`, so a chosen language outlives every booking conversation. */
+export async function saveConversationLanguage(clinicId: string, phone: string, language: string) {
+  await collection<ConversationDoc>("conversations").updateOne(
+    { clinicId, phoneE164: phone },
+    {
+      $set: { language },
+      $setOnInsert: {
+        _id: `${clinicId}:${phone}`,
+        clinicId,
+        phoneE164: phone,
+        state: "START",
+        context: {},
+        updatedAt: new Date().toISOString(),
+      },
     },
     { upsert: true, ...mongoOptions() },
   );

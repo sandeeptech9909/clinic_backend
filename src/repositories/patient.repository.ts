@@ -13,6 +13,8 @@ export type PatientRecord = {
   consentAt: string;
   consentVersion: string;
   guardianName: string | null;
+  recallEveryMonths: number | null;
+  nextRecallDate: string | null;
 };
 
 type PatientDoc = {
@@ -31,6 +33,9 @@ type PatientDoc = {
   guardianName: string | null;
   deletedAt: string | null;
   createdAt: string;
+  recallEveryMonths?: number | null;
+  nextRecallDate?: string | null;
+  messagingOptOutAt?: string | null;
 };
 
 function mapPatient(row: PatientDoc): PatientRecord {
@@ -47,6 +52,8 @@ function mapPatient(row: PatientDoc): PatientRecord {
     consentAt: row.consentAt,
     consentVersion: row.consentVersion,
     guardianName: row.guardianName,
+    recallEveryMonths: row.recallEveryMonths ?? null,
+    nextRecallDate: row.nextRecallDate ?? null,
   };
 }
 
@@ -183,4 +190,47 @@ export async function listPatientsByPhone(phone: string) {
 
 function escapeRegex(value: string) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/** Periodic check-up recall, switched on by staff for one patient. Null months turns it off. */
+export async function setPatientRecall(clinicId: string, patientId: string, months: number | null, nextDate: string | null) {
+  await collection<PatientDoc>("patients").updateOne(
+    { _id: patientId, clinicId, deletedAt: null },
+    { $set: { recallEveryMonths: months, nextRecallDate: nextDate } },
+    mongoOptions(),
+  );
+}
+
+export async function listDueRecalls(clinicId: string, today: string) {
+  const rows = await collection<PatientDoc>("patients")
+    .find({ clinicId, deletedAt: null, nextRecallDate: { $lte: today, $type: "string" } }, mongoOptions())
+    .toArray();
+  return rows.map(mapPatient);
+}
+
+/** Moves the recall forward. False means another API instance already handled this one. */
+export async function advancePatientRecall(patientId: string, fromDate: string, nextDate: string) {
+  const result = await collection<PatientDoc>("patients").updateOne(
+    { _id: patientId, nextRecallDate: fromDate },
+    { $set: { nextRecallDate: nextDate } },
+    mongoOptions(),
+  );
+  return result.modifiedCount > 0;
+}
+
+/** A STOP reply covers every patient on the number, since families share one phone. */
+export async function setMessagingOptOut(clinicId: string, phone: string, optedOut: boolean) {
+  await collection<PatientDoc>("patients").updateMany(
+    { clinicId, phoneE164: phone },
+    { $set: { messagingOptOutAt: optedOut ? new Date().toISOString() : null } },
+    mongoOptions(),
+  );
+}
+
+export async function hasMessagingOptOut(clinicId: string, phone: string) {
+  const row = await collection<PatientDoc>("patients").findOne(
+    { clinicId, phoneE164: phone, messagingOptOutAt: { $type: "string" } },
+    mongoOptions(),
+  );
+  return Boolean(row);
 }

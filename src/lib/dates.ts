@@ -41,6 +41,15 @@ export function addDays(isoDate: string, days: number): string {
   return date.toISOString().slice(0, 10);
 }
 
+/** Same day of the month later on, or that month's last day when it is shorter. */
+export function addMonths(isoDate: string, months: number): string {
+  const [year, month, day] = isoDate.split("-").map(Number);
+  const firstOfTarget = new Date(Date.UTC(year ?? 0, (month ?? 1) - 1 + months, 1));
+  const lastDay = new Date(Date.UTC(firstOfTarget.getUTCFullYear(), firstOfTarget.getUTCMonth() + 1, 0)).getUTCDate();
+  firstOfTarget.setUTCDate(Math.min(day ?? 1, lastDay));
+  return firstOfTarget.toISOString().slice(0, 10);
+}
+
 export function weekdayOf(isoDate: string): number {
   const [year, month, day] = isoDate.split("-").map(Number);
   return new Date(Date.UTC(year ?? 0, (month ?? 1) - 1, day ?? 1)).getUTCDay();
@@ -119,4 +128,17 @@ export function formatClinicDate(
     return `${parseInt(day, 10)} ${monthNames[mIdx] || month} ${year}`;
   }
   return `${day}/${month}/${year}`;
+}
+
+/** The first weekday whose shifts overlap, or null. Overlaps would count the same hours' tokens twice. */
+export function overlappingShiftDay(rows: Array<{ weekday: number; startTime: string; endTime: string }>): number | null {
+  const sorted = [...rows].sort((a, b) => a.weekday - b.weekday || timeToMinutes(a.startTime) - timeToMinutes(b.startTime));
+  for (let index = 1; index < sorted.length; index += 1) {
+    const previous = sorted[index - 1];
+    const current = sorted[index];
+    if (previous && current && previous.weekday === current.weekday && timeToMinutes(current.startTime) < timeToMinutes(previous.endTime)) {
+      return current.weekday;
+    }
+  }
+  return null;
 }

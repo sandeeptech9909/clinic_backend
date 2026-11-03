@@ -11,11 +11,13 @@ import { AppError } from "../../lib/errors.ts";
 import { assertActiveSubscription } from "../../lib/subscription.ts";
 import { addDays, getClinicToday, isValidIsoDate, weekdayOf } from "../../lib/dates.ts";
 import { toE164 } from "../../lib/phone.ts";
+import { createTtlCache } from "../../lib/ttl-cache.ts";
 import {
   countActive,
   findActiveForPatient,
   findAppointment,
   insertAppointment,
+  learnedConsultMinutes,
   linkReschedule,
   listDayAppointments,
   nextToken,
@@ -37,6 +39,7 @@ import type { NotificationService } from "../whatsapp/notification.service.ts";
 const ACTIVE = new Set(["booked", "arrived", "in_consultation"]);
 /** Missed visits can still be moved to a new day; completed/cancelled cannot. */
 const RESCHEDULABLE = new Set(["booked", "arrived", "in_consultation", "no_show"]);
+const SOURCE_LABEL = { walkin: "Walk-in", whatsapp: "WhatsApp", web: "Desk booking" } as const;
 
 export type BookingInput = {
   clinicId: string;
@@ -87,11 +90,16 @@ async function bookInside(notifications: NotificationService, input: BookingInpu
   const name = (input.name?.trim() || `${computedFirstName} ${computedLastName}`).trim();
   if (name.length < 2) throw new AppError(400, "Enter the patient name");
   const age = input.age !== undefined ? input.age : null;
-  const namedPatient = await findPatientByPhoneAndName(input.clinicId, phone, name);
-  const sameNumber = namedPatient ? [] : await findPatientsByPhone(input.clinicId, phone);
-  const existingPatient = namedPatient ?? (sameNumber.length === 1 ? sameNumber[0] : undefined);
-  // A returning minor keeps the guardian already on file (rescheduling does not re-ask for it).
-  const guardianName = input.guardianName?.trim() || existingPatient?.guardianName || null;
+  // Families share one phone, so only the same name on the number is the same patient.
+  const existingPatient = await findPatientByPhoneAndName(input.clinicId, phone, name);
+  const sameNumber = existingPatient ? [] : await findPatientsByPhone(input.clinicId, phone);
+  // A returning minor keeps the guardian on file (rescheduling does not re-ask), and a sibling on
+  // the same number can reuse it.
+  const guardianName =
+    input.guardianName?.trim() ||
+    existingPatient?.guardianName ||
+    sameNumber.find((patient) => patient.guardianName)?.guardianName ||
+    null;
   if (age !== null && (age < 0 || age > 120)) throw new AppError(400, "Enter a valid age");
   if (age !== null && age < 18 && !guardianName) {
     throw new AppError(400, "A parent or guardian name is required");
@@ -141,7 +149,7 @@ async function bookInside(notifications: NotificationService, input: BookingInpu
       consentAt: now,
       consentVersion: CONSENT_VERSION,
     });
-  } else if (namedPatient) {
+  } else {
     await updatePatientDetails(input.clinicId, patientId, {
       firstName: computedFirstName || existingPatient.firstName,
       lastName: computedLastName || existingPatient.lastName,
@@ -185,7 +193,7 @@ async function bookInside(notifications: NotificationService, input: BookingInpu
     clinicId: input.clinicId,
     type: "booking",
     title: "New token",
-    body: `Token ${tokenNo} · ${name} · ${input.source === "walkin" ? "Walk-in" : "WhatsApp"}`,
+    body: `Token ${tokenNo} · ${name} · ${SOURCE_LABEL[input.source]}`,
     href: "/app/queue",
   });
   if (input.visitDate === getClinicToday(clinic.timezone)) {
@@ -330,6 +338,9 @@ export async function queueTurnAlerts(
   const clinic = await findClinicById(clinicId);
   const doctor = await findDoctor(clinicId, doctorId);
   if (!clinic || !doctor) return [];
+  // "Head to the clinic" only makes sense on the day. Sending it early also uses up the once-only
+  // alert, so the patient would hear nothing when their turn really comes.
+  if (visitDate !== getClinicToday(clinic.timezone)) return [];
   const active = orderedActive(await listDayAppointments(doctorId, visitDate));
   const ids: string[] = [];
   for (const [index, appointment] of active.entries()) {
@@ -407,10 +418,17 @@ async function requireReschedulable(clinicId: string, appointmentId: string, onl
   return appointment;
 }
 
+// The dashboard and public pages poll every few seconds. A typical visit length moves slowly.
+const learnedMinutes = createTtlCache<number | null>(10 * 60_000, 2_000);
+
 export async function describeDay(clinicId: string, doctorId: string, visitDate: string) {
-  const doctor = await requireDoctor(clinicId, doctorId);
+  const found = await requireDoctor(clinicId, doctorId);
+  // Real visit lengths replace the number typed into the doctor's profile once there are enough.
+  const avgConsultMinutes =
+    (await learnedMinutes.get(found.id, () => learnedConsultMinutes(found.id))) ?? found.avgConsultMinutes;
+  const doctor = { ...found, avgConsultMinutes };
   const delay = await getDelay(doctor.id, visitDate);
-  const rows = await listDayAppointments(doctor.id, visitDate);
+  const rows = (await listDayAppointments(doctor.id, visitDate)).map((row) => ({ ...row, avgConsultMinutes }));
   const active = orderedActive(rows);
   const serving = active.find((row) => row.status === "in_consultation") ?? null;
   return { doctor, delay, rows, serving };

@@ -36,35 +36,49 @@ export function createNotificationService(
         to: input.to,
       });
     },
-    async queueText(input: { clinicId: string; to: string; text: string; appointmentId?: string | null }) {
+    async queueText(input: {
+      clinicId: string;
+      to: string;
+      text: string;
+      appointmentId?: string | null;
+      interactive?: { prompt: string; options: string[] } | null;
+    }) {
       return enqueueOutbound({
         clinicId: input.clinicId,
         appointmentId: input.appointmentId ?? null,
         template: null,
         body: input.text,
         to: input.to,
+        interactive: input.interactive ?? null,
       });
     },
     async deliverQueued(clinicId?: string) {
       const pending = await listRetryable(clinicId);
+      // One failed enqueue means the queue is down, so the rest skip straight to a direct send
+      // instead of each waiting out the same timeout while staff watch a spinner.
+      let queueDown = false;
       for (const message of pending) {
-        try {
-          await jobs.enqueue(message.id);
-        } catch (error) {
-          const text = error instanceof Error ? error.message : "";
-          if (/already exists|duplicate|jobid/i.test(text)) continue;
-          console.error(`whatsapp enqueue failed ${message.id}`);
+        if (!queueDown) {
           try {
-            await this.sendOne(message.id);
-          } catch {
-            // sendOne already stored the failure on the message row.
+            await jobs.enqueue(message.id);
+            continue;
+          } catch (error) {
+            const text = error instanceof Error ? error.message : "";
+            if (/already exists|duplicate|jobid/i.test(text)) continue;
+            console.error(`whatsapp enqueue failed ${message.id}`);
+            queueDown = true;
           }
+        }
+        try {
+          await this.sendOne(message.id);
+        } catch {
+          // sendOne already stored the failure on the message row.
         }
       }
     },
     async sendOne(messageId: string) {
       const message = await findOutbound(messageId);
-      if (!message || message.direction !== "out" || message.status === "sent" || message.status === "failed") return;
+      if (!message || message.direction !== "out" || message.status !== "queued") return;
       const appointment = message.appointmentId ? await findAppointment(message.clinicId, message.appointmentId) : undefined;
       const clinic = await findClinicById(message.clinicId);
       // Never fall back to the clinic reception line — that mis-delivers patient templates.
@@ -83,6 +97,7 @@ export function createNotificationService(
           ...(message.template
             ? { templateName: message.template, templateParams: message.templateParams ?? [] }
             : {}),
+          ...(message.interactive ? { interactive: message.interactive } : {}),
           ...(clinic?.whatsappChannelType === "dedicated" && clinic.whatsappPhoneNumberId
             ? { fromPhoneNumberId: clinic.whatsappPhoneNumberId }
             : {}),
@@ -108,6 +123,14 @@ export function createNotificationService(
           throw new UnrecoverableError("Send failed");
         }
         throw new Error("Send failed");
+      }
+    },
+    /** Answers a sender we cannot tie to a clinic. There is no clinic to log the message against. */
+    async replyUnrouted(to: string, text: string) {
+      try {
+        await provider.send({ to, text });
+      } catch {
+        console.error("whatsapp unrouted reply failed");
       }
     },
     recordDelivery(waMessageId: string, status: string) {

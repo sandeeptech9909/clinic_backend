@@ -11,10 +11,18 @@ const IDEMPOTENT_TEMPLATES = new Set([
   "chamber_handoff",
   "prescription_summary",
   "follow_up_recall",
+  "no_show_rebook",
+  "refill_reminder",
 ]);
 
 /** Delay can be updated mid-day — replace queued/failed, allow a fresh notice after a prior send. */
 const REPLACEABLE_TEMPLATES = new Set(["delay_notice"]);
+
+/** Each run may re-queue a failed once-only template, so without a cap it retries all day. */
+const MAX_REQUEUES = 2;
+
+/** Meta can report these out of order. A later "delivered" must not undo "read". */
+const DELIVERY_RANK: Record<string, number> = { queued: 0, sent: 1, delivered: 2, read: 3 };
 
 type MessageDoc = {
   _id: string;
@@ -27,10 +35,34 @@ type MessageDoc = {
   status: string;
   error: string | null;
   attempts: number;
+  requeues?: number;
   body: string | null;
   templateParams?: string[] | null;
+  interactive?: { prompt: string; options: string[] } | null;
   createdAt: string;
 };
+
+async function requeueFailed(
+  row: MessageDoc,
+  input: { to?: string | null; templateParams?: string[] | null },
+) {
+  if ((row.requeues ?? 0) >= MAX_REQUEUES) return { id: row._id, created: false };
+  await collection<MessageDoc>("messages").updateOne(
+    { _id: row._id },
+    {
+      $set: {
+        status: "queued",
+        error: null,
+        attempts: 0,
+        to: input.to ?? row.to ?? null,
+        templateParams: input.templateParams ?? row.templateParams ?? null,
+      },
+      $inc: { requeues: 1 },
+    },
+    mongoOptions(),
+  );
+  return { id: row._id, created: true };
+}
 
 export async function enqueueOutbound(input: {
   clinicId: string;
@@ -39,6 +71,7 @@ export async function enqueueOutbound(input: {
   body?: string | null;
   templateParams?: string[] | null;
   to?: string | null;
+  interactive?: { prompt: string; options: string[] } | null;
 }) {
   const messages = collection<MessageDoc>("messages");
   if (input.template && input.appointmentId && REPLACEABLE_TEMPLATES.has(input.template)) {
@@ -59,22 +92,7 @@ export async function enqueueOutbound(input: {
     );
     if (existing) {
       // Failed once-only templates must be retryable (unique index otherwise blocks forever).
-      if (existing.status === "failed") {
-        await messages.updateOne(
-          { _id: existing._id },
-          {
-            $set: {
-              status: "queued",
-              error: null,
-              attempts: 0,
-              to: input.to ?? existing.to ?? null,
-              templateParams: input.templateParams ?? existing.templateParams ?? null,
-            },
-          },
-          mongoOptions(),
-        );
-        return { id: existing._id, created: true };
-      }
+      if (existing.status === "failed") return requeueFailed(existing, input);
       return { id: existing._id, created: false };
     }
   }
@@ -95,6 +113,7 @@ export async function enqueueOutbound(input: {
         // Templates are reconstructed at send time. Free-form bot replies keep the body only until sent.
         body: input.template ? null : (input.body ?? null),
         templateParams: input.templateParams ?? null,
+        interactive: input.interactive ?? null,
         createdAt: new Date().toISOString(),
       },
       mongoOptions(),
@@ -111,22 +130,7 @@ export async function enqueueOutbound(input: {
         { appointmentId: input.appointmentId, template: input.template, direction: "out" },
         mongoOptions(),
       );
-      if (winner?.status === "failed") {
-        await messages.updateOne(
-          { _id: winner._id },
-          {
-            $set: {
-              status: "queued",
-              error: null,
-              attempts: 0,
-              to: input.to ?? winner.to ?? null,
-              templateParams: input.templateParams ?? winner.templateParams ?? null,
-            },
-          },
-          mongoOptions(),
-        );
-        return { id: winner._id, created: true };
-      }
+      if (winner?.status === "failed") return requeueFailed(winner, input);
       if (winner) return { id: winner._id, created: false };
     }
     throw error;
@@ -180,6 +184,7 @@ export async function findOutbound(id: string) {
     to: row.to ?? null,
     template: row.template,
     templateParams: row.templateParams ?? null,
+    interactive: row.interactive ?? null,
     body: row.body,
     status: row.status,
     attempts: row.attempts,
@@ -189,7 +194,7 @@ export async function findOutbound(id: string) {
 export async function markMessageSent(id: string, waMessageId: string) {
   await collection<MessageDoc>("messages").updateOne(
     { _id: id },
-    { $set: { status: "sent", waMessageId, error: null, body: null } },
+    { $set: { status: "sent", waMessageId, error: null, body: null, interactive: null } },
     mongoOptions(),
   );
 }
@@ -208,8 +213,13 @@ export async function markMessageFailed(id: string, errorText: string) {
 }
 
 export async function updateDeliveryStatus(waMessageId: string, status: string) {
+  const rank = DELIVERY_RANK[status];
+  const allowedFrom =
+    rank === undefined
+      ? ["queued", "sent"]
+      : Object.keys(DELIVERY_RANK).filter((name) => (DELIVERY_RANK[name] ?? 0) < rank);
   await collection<MessageDoc>("messages").updateOne(
-    { direction: "out", waMessageId },
+    { direction: "out", waMessageId, status: { $in: allowedFrom } },
     { $set: { status } },
     mongoOptions(),
   );
@@ -268,7 +278,7 @@ export async function listRetryable(clinicId?: string) {
 
 export async function hasTemplate(appointmentId: string, template: string) {
   const row = await collection<MessageDoc>("messages").findOne(
-    { appointmentId, template, direction: "out", status: "sent" },
+    { appointmentId, template, direction: "out", status: { $in: ["sent", "delivered", "read"] } },
     mongoOptions(),
   );
   return Boolean(row);
@@ -285,4 +295,22 @@ export async function purgeMessagesBefore(clinicId: string, cutoffIso: string) {
     mongoOptions(),
   );
   return result.deletedCount;
+}
+
+/** Outbound messages that ended as failed since `sinceIso`, for the platform alert. */
+export async function countFailedSince(sinceIso: string) {
+  return collection<MessageDoc>("messages").countDocuments(
+    { direction: "out", status: "failed", createdAt: { $gte: sinceIso } },
+    mongoOptions(),
+  );
+}
+
+/** The clinic that last wrote to this phone. A STOP or REBOOK is a reply to that message. */
+export async function latestSenderClinic(phone: string) {
+  const row = await collection<MessageDoc>("messages")
+    .find({ direction: "out", to: phone }, mongoOptions())
+    .sort({ createdAt: -1 })
+    .limit(1)
+    .next();
+  return row?.clinicId;
 }

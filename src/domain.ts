@@ -24,7 +24,12 @@ export function isBillingPeriodMonths(value: number): value is BillingPeriodMont
 /** ISO end date for an approved paid period starting now. */
 export function planExpiresAtFromMonths(months: BillingPeriodMonths, from = new Date()): string {
   const end = new Date(from.getTime());
+  const day = end.getUTCDate();
+  // Jump from the 1st so 31 Jan + 1 month lands on the last day of February, not in March.
+  end.setUTCDate(1);
   end.setUTCMonth(end.getUTCMonth() + months);
+  const lastDay = new Date(Date.UTC(end.getUTCFullYear(), end.getUTCMonth() + 1, 0)).getUTCDate();
+  end.setUTCDate(Math.min(day, lastDay));
   return end.toISOString();
 }
 
@@ -61,8 +66,10 @@ export const ACTIVE_STATUSES: ApptStatus[] = ["booked", "arrived", "in_consultat
 export const TERMINAL_STATUSES: ApptStatus[] = ["done", "no_show", "cancelled"];
 
 export const CONSENT_VERSION = "2026-10-17";
-export const CONSENT_TEXT =
-  "City Clinic will store your name, phone, and age to manage today's queue and send visit messages on WhatsApp. Reply YES to agree.";
+/** Meta templates already say "Dr. {{n}}", and doctor names are usually stored as "Dr. Mehta". */
+export function doctorNameWithoutTitle(name: string) {
+  return name.replace(/^\s*dr\.?\s+/i, "").trim() || name;
+}
 
 export type StaffRecord = {
   id: string;
@@ -145,6 +152,32 @@ export const PLAN_LIMITS: Record<ClinicPlan, PlanLimits> = {
     allowStaffInbox: true,
     allowReceptionistLogins: true,
   },
+};
+
+/** Yearly totals, matching the public pricing page. */
+export const PLAN_ANNUAL_PRICES: Record<ClinicPlan, { INR: number; USD: number }> = {
+  starter: { INR: 19188, USD: 288 },
+  pro: { INR: 47988, USD: 768 },
+  enterprise: { INR: 95988, USD: 1908 },
+};
+
+export function planPeriodPrice(plan: ClinicPlan, currency: ClinicCurrency, months: BillingPeriodMonths): number {
+  return months === 12 ? PLAN_ANNUAL_PRICES[plan][currency] : PLAN_PRICES[plan][currency];
+}
+
+/** What a clinic owner can switch off. Missing values use `DEFAULT_AUTOMATION`. */
+export type ClinicAutomation = {
+  noShowRebook: boolean;
+  refillReminders: boolean;
+  chronicRecalls: boolean;
+  dailySummary: boolean;
+};
+
+export const DEFAULT_AUTOMATION: ClinicAutomation = {
+  noShowRebook: true,
+  refillReminders: true,
+  chronicRecalls: true,
+  dailySummary: true,
 };
 
 export function monthlyPlanPrice(plan: ClinicPlan, currency: ClinicCurrency = "INR"): number {

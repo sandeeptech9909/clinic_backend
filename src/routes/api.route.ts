@@ -24,8 +24,10 @@ import { createWhatsAppController } from "../controllers/whatsapp/whatsapp.contr
 import { createCronController } from "../controllers/cron/cron.controller.ts";
 import { createHealthController } from "../controllers/health/health.controller.ts";
 import { createUploadController } from "../controllers/clinic/upload.controller.ts";
+import { createUploadService } from "../services/clinic/upload.service.ts";
 import { createBillingController } from "../controllers/clinic/billing.controller.ts";
 import { createBillingService } from "../services/clinic/billing.service.ts";
+import { createPaymentService } from "../services/clinic/payment.service.ts";
 import { createSupportController } from "../controllers/clinic/support.controller.ts";
 import { createSupportService } from "../services/clinic/support.service.ts";
 import { createAdminSupportController } from "../controllers/admin/admin-support.controller.ts";
@@ -73,9 +75,9 @@ export function registerApiRoutes(app: AppInstance, services: Services) {
   const queueCtrl = createQueueController(services.queue, services.booking, actor);
   const patientCtrl = createPatientController(services.queue, actor);
   const messageCtrl = createMessageController(services.queue, actor);
-  const publicQueueCtrl = createPublicQueueController(services.queue);
-  const uploadCtrl = createUploadController(services.storage, actor);
-  const billingCtrl = createBillingController(createBillingService(), services.auth, actor);
+  const publicQueueCtrl = createPublicQueueController(services.queue, services.env.SESSION_SECRET);
+  const uploadCtrl = createUploadController(createUploadService(services.storage), actor);
+  const billingCtrl = createBillingController(createBillingService(), createPaymentService(), services.auth, actor);
   const supportCtrl = createSupportController(createSupportService(), actor);
   const adminSupportCtrl = createAdminSupportController(createAdminSupportService(), actor);
   const inboxCtrl = createInboxController(createInboxService(), actor);

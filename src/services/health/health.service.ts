@@ -1,5 +1,6 @@
 import { createTtlCache } from "../../lib/ttl-cache.ts";
-import { readHealth, type HealthResponse } from "../../repositories/health.repository.ts";
+import { readHealth } from "../../repositories/health.repository.ts";
+import type { HealthResponse } from "../../schemas/health/health.schema.ts";
 
 export function createHealthService(redisUrl: string) {
   // /health has no login. Cache the probe briefly so a flood of requests cannot open a Redis

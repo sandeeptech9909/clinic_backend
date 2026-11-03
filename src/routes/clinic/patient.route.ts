@@ -31,6 +31,24 @@ export function registerPatientRoutes(app: AppInstance, controller: PatientContr
     async (request) => controller.patientDetail(request.headers.authorization, request.params.patientId),
   );
 
+  app.patch(
+    "/patients/:patientId/recall",
+    {
+      schema: {
+        params: z.object({ patientId: z.string().max(64) }),
+        body: z.object({ everyMonths: z.union([z.literal(1), z.literal(3), z.literal(6), z.literal(12), z.null()]) }),
+        response: {
+          200: z.object({
+            ok: z.literal(true),
+            recallEveryMonths: z.number().nullable(),
+            nextRecallDate: z.string().nullable(),
+          }),
+        },
+      },
+    },
+    async (request) => controller.setRecall(request.headers.authorization, request.params.patientId, request.body.everyMonths),
+  );
+
   app.post(
     "/patients/:patientId/reveal",
     { schema: { params: z.object({ patientId: z.string().max(64) }), response: { 200: revealResponseSchema } } },

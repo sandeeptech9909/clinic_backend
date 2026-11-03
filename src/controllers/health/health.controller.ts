@@ -1,4 +1,4 @@
-import type { HealthResponse } from "../../repositories/health.repository.ts";
+import type { HealthResponse } from "../../schemas/health/health.schema.ts";
 import type { HealthService } from "../../services/health/health.service.ts";
 
 export function createHealthController(service: HealthService) {

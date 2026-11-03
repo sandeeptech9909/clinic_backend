@@ -57,6 +57,23 @@ export async function pushDoctorWaiting(input: {
   }
 }
 
+/** A problem with the platform itself, so it belongs to no clinic. */
+export async function pushPlatformAlert(input: { title: string; body: string }): Promise<void> {
+  try {
+    await insertInboxItem({
+      id: randomUUID(),
+      audience: "admin",
+      clinicId: null,
+      type: "whatsapp_failed",
+      title: clean(input.title).slice(0, 140),
+      body: clean(input.body).slice(0, 240),
+      href: "/inbox",
+    });
+  } catch {
+    // Inbox is best-effort. The email has already gone out.
+  }
+}
+
 export async function pushAdminInbox(input: {
   clinicId: string;
   type: InboxType;

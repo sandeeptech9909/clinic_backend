@@ -87,6 +87,15 @@ export const settingsResponseSchema = staffSchema.extend({
         })
         .nullable()
         .optional(),
+      automation: z
+        .object({
+          noShowRebook: z.boolean(),
+          refillReminders: z.boolean(),
+          chronicRecalls: z.boolean(),
+          dailySummary: z.boolean(),
+        })
+        .optional(),
+      onlinePaymentAvailable: z.boolean().default(false),
     })
     .nullable(),
 });

@@ -33,6 +33,14 @@ export function createCloudProvider(input: { token: string; phoneNumberId: strin
         }
         if (missing) return await post(input.token, senderPhoneId, textBody(message));
       }
+      if (message.interactive) {
+        try {
+          return await post(input.token, senderPhoneId, interactiveBody(message));
+        } catch (error) {
+          // Text still carries every choice as a number the bot understands.
+          if (!(error instanceof WhatsAppSendError) || error.status !== 400) throw error;
+        }
+      }
       return await post(input.token, senderPhoneId, textBody(message));
     },
   };
@@ -55,6 +63,39 @@ export function templateBody(message: OutboundMessage, language: string) {
         ? { components: [{ type: "body", parameters }] }
         : {}),
     },
+  };
+}
+
+/** Meta allows up to 3 buttons (20 characters) or 10 list rows (24 characters). */
+export function interactiveBody(message: OutboundMessage) {
+  const options = message.interactive?.options ?? [];
+  const body = { text: (message.interactive?.prompt ?? message.text).slice(0, 1024) };
+  const action =
+    options.length <= 3
+      ? {
+          type: "button",
+          action: {
+            buttons: options.map((title, index) => ({
+              type: "reply",
+              reply: { id: `opt_${index + 1}`, title: title.slice(0, 20) },
+            })),
+          },
+        }
+      : {
+          type: "list",
+          action: {
+            button: "Choose",
+            sections: [
+              { rows: options.slice(0, 10).map((title, index) => ({ id: `opt_${index + 1}`, title: title.slice(0, 24) })) },
+            ],
+          },
+        };
+  return {
+    messaging_product: "whatsapp",
+    recipient_type: "individual",
+    to: digits(message.to),
+    type: "interactive",
+    interactive: { type: action.type, body, action: action.action },
   };
 }
 

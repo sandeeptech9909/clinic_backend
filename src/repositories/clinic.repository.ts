@@ -6,7 +6,9 @@ import type {
   ClinicPlan,
   ClinicStatus,
   ClinicSubscriptionStatus,
+  ClinicAutomation,
 } from "../domain.ts";
+import { DEFAULT_AUTOMATION } from "../domain.ts";
 
 export type { ClinicPlan, ClinicStatus, ClinicCountry, ClinicCurrency, ClinicDateFormat, ClinicSubscriptionStatus };
 export type WhatsAppChannelType = "shared" | "dedicated";
@@ -21,6 +23,12 @@ export type PlanRequest = {
 export type ExpiryMail = {
   d2: string | null;
   d1: string | null;
+};
+
+/** Notices already sent for one paid period. A renewal has a new end date, so it starts clean. */
+export type PlanExpiryMail = {
+  periodEnd: string;
+  sentDays: number[];
 };
 
 export type ClinicRecord = {
@@ -66,6 +74,8 @@ export type ClinicRecord = {
   /** True only for a new self-serve clinic that has not picked a plan yet. */
   needsPlanChoice: boolean;
   expiryMail: ExpiryMail | null;
+  planExpiryMail: PlanExpiryMail | null;
+  automation: ClinicAutomation;
   lastPaymentAt: string | null;
   lastPaymentPlan: ClinicPlan | null;
   lastPaymentAmount: number | null;
@@ -113,6 +123,9 @@ type ClinicDoc = {
   planRequest?: PlanRequest | null;
   planChosenAt?: string | null;
   expiryMail?: ExpiryMail | null;
+  planExpiryMail?: PlanExpiryMail | null;
+  automation?: Partial<ClinicAutomation>;
+  summarySentOn?: string | null;
   lastPaymentAt?: string | null;
   lastPaymentPlan?: ClinicPlan | null;
   lastPaymentAmount?: number | null;
@@ -169,6 +182,8 @@ function mapClinic(row: ClinicDoc): ClinicRecord {
     planRequest: row.planRequest ?? null,
     needsPlanChoice: Object.prototype.hasOwnProperty.call(row, "planChosenAt") && !row.planChosenAt,
     expiryMail: row.expiryMail ?? null,
+    planExpiryMail: row.planExpiryMail ?? null,
+    automation: { ...DEFAULT_AUTOMATION, ...row.automation },
     lastPaymentAt: row.lastPaymentAt ?? null,
     lastPaymentPlan: row.lastPaymentPlan ?? null,
     lastPaymentAmount: row.lastPaymentAmount ?? null,
@@ -369,6 +384,8 @@ export async function updateClinic(
     planRequest?: PlanRequest | null;
     planChosenAt?: string | null;
     expiryMail?: ExpiryMail | null;
+    planExpiryMail?: PlanExpiryMail | null;
+    automation?: ClinicAutomation;
     lastPaymentAt?: string | null;
     lastPaymentPlan?: ClinicPlan | null;
     lastPaymentAmount?: number | null;
@@ -412,6 +429,8 @@ export async function updateClinic(
   if (input.planRequest !== undefined) updateFields.planRequest = input.planRequest;
   if (input.planChosenAt !== undefined) updateFields.planChosenAt = input.planChosenAt;
   if (input.expiryMail !== undefined) updateFields.expiryMail = input.expiryMail;
+  if (input.planExpiryMail !== undefined) updateFields.planExpiryMail = input.planExpiryMail;
+  if (input.automation !== undefined) updateFields.automation = input.automation;
   if (input.lastPaymentAt !== undefined) updateFields.lastPaymentAt = input.lastPaymentAt;
   if (input.lastPaymentPlan !== undefined) updateFields.lastPaymentPlan = input.lastPaymentPlan;
   if (input.lastPaymentAmount !== undefined) updateFields.lastPaymentAmount = input.lastPaymentAmount;
@@ -424,4 +443,14 @@ export async function updateClinic(
     { $set: updateFields },
     mongoOptions(),
   );
+}
+
+/** Claims today's owner summary. Only one API instance gets true, so one mail goes out. */
+export async function claimDailySummary(clinicId: string, localDate: string) {
+  const result = await collection<ClinicDoc>("clinics").updateOne(
+    { _id: clinicId, summarySentOn: { $ne: localDate } },
+    { $set: { summarySentOn: localDate } },
+    mongoOptions(),
+  );
+  return result.modifiedCount > 0;
 }

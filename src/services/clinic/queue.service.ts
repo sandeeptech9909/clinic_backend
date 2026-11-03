@@ -12,26 +12,31 @@ import {
   type PaymentStatus,
   type PrescriptionItem,
   type StaffRecord,
+  doctorNameWithoutTitle,
 } from "../../domain.ts";
 import { clinicOf } from "../../lib/access.ts";
 import { AppError } from "../../lib/errors.ts";
 import { assertActiveSubscription } from "../../lib/subscription.ts";
-import { addDays, getClinicToday, isValidIsoDate, weekdayOf } from "../../lib/dates.ts";
+import { addDays, addMonths, getClinicToday, isValidIsoDate, weekdayOf } from "../../lib/dates.ts";
 import { assertRateLimit } from "../../lib/rate-limit.ts";
 import { createTtlCache } from "../../lib/ttl-cache.ts";
 import { maskPhone, toE164 } from "../../lib/phone.ts";
+import { longestCourseDays, readRxToken } from "../../lib/rx-link.ts";
 import {
   autoClosePastAppointments,
   countActive,
   countCompletedByDoctorIds,
   findAppointment,
+  findAppointmentById,
   insertAppointment,
   listClinicAppointments,
+  markFollowUpBooked,
   listDayAppointments,
   listPatientVisits,
   nextToken,
   recordFollowUp,
   savePrescription,
+  scheduleRefill,
   updateHold,
   updatePayment,
   updatePriority,
@@ -46,10 +51,12 @@ import {
   findPatientByPhoneAndName,
   insertPatient,
   searchPatients,
+  setPatientRecall,
   softDeletePatient,
   updatePatientDetails,
 } from "../../repositories/patient.repository.ts";
 import { listMessages } from "../../repositories/message.repository.ts";
+import { renderPrescriptionPdf } from "./rx-pdf.service.ts";
 import { describeDay, orderedActive, queueTurnAlerts, type createBookingService } from "./booking.service.ts";
 import type { NotificationService } from "../whatsapp/notification.service.ts";
 
@@ -89,6 +96,8 @@ type PublicSnapshot = {
     }>;
   };
   rows: Array<{ id: string; tokenNo: number; status: string; activeIndex: number }>;
+  avgConsultMinutes: number;
+  delayMinutes: number;
 };
 
 /** "Ravi Kumar Sharma" becomes "R. K. S." so a public screen never shows a full patient name. */
@@ -119,7 +128,13 @@ async function autoCloseThrottled(clinicId: string, today: string) {
 export type QueueServiceOptions = {
   /** Show full patient names, ages, and genders on the public queue page. Off by default. */
   publicQueueExposeNames?: boolean;
+  /** Patient-facing link to the prescription PDF. Without it the WhatsApp summary has no link. */
+  rxLink?: (appointmentId: string) => string;
 };
+
+/** Only courses this long get a refill reminder. A 5-day antibiotic course simply ends. */
+const MIN_REFILL_COURSE_DAYS = 14;
+const REFILL_LEAD_DAYS = 3;
 
 export function createQueueService(
   booking: BookingService,
@@ -423,6 +438,12 @@ export function createQueueService(
       await doctorForStaff(staff, appointment.doctorId);
       const allowed = transitions[appointment.status] ?? [];
       if (!allowed.includes(status)) throw new AppError(400, "That status change is not allowed");
+      if (
+        (status === "arrived" || status === "in_consultation") &&
+        appointment.visitDate > getClinicToday(clinic?.timezone || "Asia/Kolkata")
+      ) {
+        throw new AppError(400, "This visit is booked for a later date. Reschedule it to today first.");
+      }
       if (status === "in_consultation") {
         const serving = (await listDayAppointments(appointment.doctorId, appointment.visitDate)).find(
           (row) => row.status === "in_consultation",
@@ -460,7 +481,8 @@ export function createQueueService(
             patientName: appointment.patientName,
           });
         }
-        if (status === "done" || status === "no_show" || status === "cancelled") {
+        // Starting a visit moves the line forward just as finishing one does.
+        if (status === "in_consultation" || status === "done" || status === "no_show" || status === "cancelled") {
           await queueTurnAlerts(notifications, clinicOf(staff), appointment.doctorId, appointment.visitDate);
         }
         if (status === "done" && appointment.patientPhone) {
@@ -475,7 +497,7 @@ export function createQueueService(
               appointmentId: appointment.id,
               template: "nps_feedback",
               to: appointment.patientPhone,
-              params: [appointment.patientName, docName, clinic.googleReviewUrl],
+              params: [appointment.patientName, doctorNameWithoutTitle(docName), clinic.googleReviewUrl],
             });
           }
         }
@@ -534,6 +556,8 @@ export function createQueueService(
           nextAppointmentId = next.id;
           nextTokenNo = next.tokenNo;
           nextBooked = true;
+          // The next visit exists, so the recall message asking them to book must not go out.
+          await markFollowUpBooked(appointmentId);
         } catch {
           // Leave / full day / schedule gaps must not undo discharge — desk can book next from Appointments.
           nextBooked = false;
@@ -562,6 +586,9 @@ export function createQueueService(
       await doctorForStaff(staff, sourceAppt.doctorId);
       if (!["booked", "arrived", "in_consultation"].includes(sourceAppt.status)) {
         throw new AppError(400, "Only a visit that is still open can be handed off");
+      }
+      if (sourceAppt.visitDate !== getClinicToday(clinic?.timezone || "Asia/Kolkata")) {
+        throw new AppError(400, "Only today's visits can be handed off. Reschedule other days instead.");
       }
 
       const targetDoctor = await findDoctor(clinicOf(staff), input.targetDoctorId);
@@ -601,7 +628,7 @@ export function createQueueService(
           paymentStatus: sourceAppt.paymentStatus ?? "pending",
           paymentMode: sourceAppt.paymentMode ?? null,
           vitals: sourceAppt.vitals ?? null,
-          followUpNotes: input.notes ? `Referred from Dr. ${sourceAppt.doctorName}: ${input.notes}` : null,
+          followUpNotes: input.notes ? `Referred from Dr. ${doctorNameWithoutTitle(sourceAppt.doctorName)}: ${input.notes}` : null,
         });
         if ((await countActive(targetDoctor.id, today)) > totalMaxTokens) {
           throw new AppError(409, "The destination doctor's day is full");
@@ -612,7 +639,7 @@ export function createQueueService(
           appointmentId: newId,
           template: "chamber_handoff",
           to: sourceAppt.patientPhone,
-          params: [sourceAppt.patientName, sourceAppt.doctorName, targetDoctor.name, String(token)],
+          params: [sourceAppt.patientName, doctorNameWithoutTitle(sourceAppt.doctorName), targetDoctor.name, String(token)],
         });
       });
 
@@ -709,6 +736,12 @@ export function createQueueService(
       };
 
       await savePrescription(appointment.id, rx);
+      const courseDays = longestCourseDays(rx.medicines.map((med) => med.duration));
+      const rxToday = getClinicToday(rxClinic?.timezone || "Asia/Kolkata");
+      await scheduleRefill(
+        appointment.id,
+        courseDays !== null && courseDays >= MIN_REFILL_COURSE_DAYS ? addDays(rxToday, courseDays - REFILL_LEAD_DAYS) : null,
+      );
 
       if (rxInput.followUpDays && rxInput.followUpDays > 0) {
         const computedDate = addDays(getClinicToday(rxClinic?.timezone || "Asia/Kolkata"), rxInput.followUpDays);
@@ -724,6 +757,7 @@ export function createQueueService(
           rx.diagnosis?.trim() ? `Diagnosis: ${rx.diagnosis.trim()}` : "",
           rx.advice?.trim() ? `Advice: ${rx.advice.trim()}` : "",
           rx.followUpDays && rx.followUpDays > 0 ? `Follow-up in ${rx.followUpDays} days.` : "",
+          options.rxLink ? `PDF: ${options.rxLink(appointment.id)}` : "",
         ]
           .filter(Boolean)
           .join(" ");
@@ -748,9 +782,15 @@ export function createQueueService(
 
     async delay(staff: StaffRecord, doctorId: string, minutes: number) {
       const scoped = await doctorForStaff(staff, doctorId);
-      if (minutes < 5 || minutes > 180) throw new AppError(400, "Delay must be between 5 and 180 minutes");
+      // 0 means back on time. It only corrects wait estimates, so nobody is messaged about it.
+      if (minutes !== 0 && (minutes < 5 || minutes > 180)) throw new AppError(400, "Delay must be between 5 and 180 minutes");
       const clinic = await findClinicById(clinicOf(staff));
       const today = getClinicToday(clinic?.timezone || "Asia/Kolkata");
+      if (minutes === 0) {
+        await setDelay(scoped, today, 0);
+        publicSnapshots.clear();
+        return { sent: 0 };
+      }
       const doctor = await findDoctor(clinicOf(staff), scoped);
       if (!doctor) throw new AppError(404, "Doctor not found");
       const active = orderedActive(await listDayAppointments(scoped, today));
@@ -795,6 +835,8 @@ export function createQueueService(
         gender: patient.gender ?? null,
         age: patient.age,
         phoneMasked: maskPhone(patient.phoneE164),
+        recallEveryMonths: patient.recallEveryMonths,
+        nextRecallDate: patient.nextRecallDate,
         visits: await listPatientVisits(clinicOf(staff), patient.id, patient.phoneE164),
       };
     },
@@ -910,6 +952,28 @@ export function createQueueService(
       return this.publicQueue(slug, doctorId, undefined);
     },
 
+    /** Null for an expired, forged, or deleted link, so the route answers the same 404 for all. */
+    async prescriptionPdf(token: string, secret: string) {
+      const appointmentId = readRxToken(token, secret);
+      if (!appointmentId) return null;
+      const row = await findAppointmentById(appointmentId);
+      if (!row?.digitalRx || !row.patientPhone) return null;
+      const clinic = await findClinicById(row.clinicId);
+      if (!clinic || clinic.deletedAt) return null;
+      return renderPrescriptionPdf({ clinic, appointment: row, rx: row.digitalRx });
+    },
+
+    async setRecall(staff: StaffRecord, patientId: string, everyMonths: number | null) {
+      assertDesk(staff);
+      const clinicId = clinicOf(staff);
+      const patient = await findPatient(clinicId, patientId);
+      if (!patient) throw new AppError(404, "Patient not found");
+      const clinic = await findClinicById(clinicId);
+      const nextDate = everyMonths ? addMonths(getClinicToday(clinic?.timezone || "Asia/Kolkata"), everyMonths) : null;
+      await setPatientRecall(clinicId, patientId, everyMonths, nextDate);
+      return { ok: true as const, recallEveryMonths: everyMonths, nextRecallDate: nextDate };
+    },
+
     async publicQueue(slug: string, doctorId: string | undefined, token: number | undefined) {
       const snapshot = await publicSnapshots.get(`${slug}|${doctorId ?? ""}`, () => buildPublicSnapshot(slug, doctorId));
       const yours =
@@ -920,7 +984,13 @@ export function createQueueService(
       return {
         ...snapshot.base,
         yourToken: yours
-          ? { tokenNo: yours.tokenNo, status: yours.status, position: Math.max(0, yours.activeIndex) }
+          ? {
+              tokenNo: yours.tokenNo,
+              status: yours.status,
+              position: Math.max(0, yours.activeIndex),
+              estWaitMinutes:
+                yours.activeIndex > 0 ? yours.activeIndex * snapshot.avgConsultMinutes + snapshot.delayMinutes : null,
+            }
           : null,
       };
     },
@@ -970,6 +1040,8 @@ export function createQueueService(
           isHold: row.isHold === true,
         })),
       },
+      avgConsultMinutes: day.doctor.avgConsultMinutes || 8,
+      delayMinutes: day.delay,
       rows: day.rows.map((row) => ({
         id: row.id,
         tokenNo: row.tokenNo,

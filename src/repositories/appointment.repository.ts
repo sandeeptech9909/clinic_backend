@@ -19,6 +19,7 @@ export type AppointmentRecord = {
   tokenNo: number;
   source: ApptSource;
   status: ApptStatus;
+  createdAt: string;
   patientName: string;
   patientFirstName?: string | null;
   patientLastName?: string | null;
@@ -74,6 +75,8 @@ type AppointmentDoc = {
   rescheduledFromToken?: number | null;
   rescheduledToDate?: string | null;
   rescheduledToToken?: number | null;
+  refillDueDate?: string | null;
+  refillStatus?: "pending" | "sent" | null;
 };
 
 type PatientDoc = {
@@ -116,6 +119,7 @@ async function hydrate(rows: AppointmentDoc[]): Promise<AppointmentRecord[]> {
         tokenNo: row.tokenNo,
         source: row.source,
         status: row.status,
+        createdAt: row.createdAt,
         patientName: patient.name,
         patientFirstName: patient.firstName ?? null,
         patientLastName: patient.lastName ?? null,
@@ -155,12 +159,30 @@ export async function recordFollowUp(
     {
       $set: {
         followUpDate: followUpDate ?? null,
-        followUpNotes: followUpNotes ?? null,
+        // No new note keeps the one on file, such as the reason for a referral.
+        ...(followUpNotes ? { followUpNotes } : {}),
         followUpStatus: followUpDate ? "pending" : null,
       },
     },
     mongoOptions(),
   );
+}
+
+export async function markFollowUpBooked(appointmentId: string) {
+  await collection<AppointmentDoc>("appointments").updateOne(
+    { _id: appointmentId },
+    { $set: { followUpStatus: "booked" } },
+    mongoOptions(),
+  );
+}
+
+/** True when the patient already holds an open visit with this doctor today or later. */
+export async function hasUpcomingVisit(patientId: string, doctorId: string, fromDate: string) {
+  const row = await collection<AppointmentDoc>("appointments").findOne(
+    { patientId, doctorId, visitDate: { $gte: fromDate }, status: { $in: ACTIVE_STATUSES }, deletedAt: null },
+    mongoOptions(),
+  );
+  return Boolean(row);
 }
 
 /**
@@ -203,6 +225,16 @@ export async function listDayAppointments(doctorId: string, visitDate: string) {
 export async function findAppointment(clinicId: string, appointmentId: string) {
   const row = await collection<AppointmentDoc>("appointments").findOne(
     { _id: appointmentId, clinicId, deletedAt: null },
+    mongoOptions(),
+  );
+  const [mapped] = row ? await hydrate([row]) : [];
+  return mapped;
+}
+
+/** For a signed patient link, which names the visit but not the clinic. */
+export async function findAppointmentById(appointmentId: string) {
+  const row = await collection<AppointmentDoc>("appointments").findOne(
+    { _id: appointmentId, deletedAt: null },
     mongoOptions(),
   );
   const [mapped] = row ? await hydrate([row]) : [];
@@ -538,3 +570,136 @@ export async function listPatientIdsWithAppointments(clinicId: string) {
   return collection<AppointmentDoc>("appointments").distinct("patientId", { clinicId }, mongoOptions());
 }
 
+/** Missed visits in the window that were not already moved to a new day. */
+export async function findRecentNoShows(clinicId: string, fromDate: string, toDate: string) {
+  const rows = await collection<AppointmentDoc>("appointments")
+    .find(
+      {
+        clinicId,
+        status: "no_show",
+        visitDate: { $gte: fromDate, $lte: toDate },
+        deletedAt: null,
+        $or: [{ rescheduledToDate: { $exists: false } }, { rescheduledToDate: null }],
+      },
+      mongoOptions(),
+    )
+    .toArray();
+  return hydrate(rows);
+}
+
+/** The visit a REBOOK reply refers to: the patient's latest missed visit at this clinic. */
+export async function latestNoShowForPhone(clinicId: string, phone: string, fromDate: string) {
+  const patients = await collection<PatientDoc>("patients")
+    .find({ clinicId, phoneE164: phone, deletedAt: null }, mongoOptions())
+    .project<{ _id: string }>({ _id: 1 })
+    .toArray();
+  const rows = await collection<AppointmentDoc>("appointments")
+    .find(
+      {
+        clinicId,
+        patientId: { $in: patients.map((row) => row._id) },
+        status: "no_show",
+        visitDate: { $gte: fromDate },
+        deletedAt: null,
+        $or: [{ rescheduledToDate: { $exists: false } }, { rescheduledToDate: null }],
+      },
+      mongoOptions(),
+    )
+    .sort({ visitDate: -1 })
+    .limit(1)
+    .toArray();
+  const [mapped] = await hydrate(rows);
+  return mapped;
+}
+
+export async function hasAnyUpcomingVisit(patientId: string, fromDate: string) {
+  const row = await collection<AppointmentDoc>("appointments").findOne(
+    { patientId, visitDate: { $gte: fromDate }, status: { $in: ACTIVE_STATUSES }, deletedAt: null },
+    mongoOptions(),
+  );
+  return Boolean(row);
+}
+
+export async function scheduleRefill(appointmentId: string, dueDate: string | null) {
+  await collection<AppointmentDoc>("appointments").updateOne(
+    { _id: appointmentId },
+    { $set: { refillDueDate: dueDate, refillStatus: dueDate ? "pending" : null } },
+    mongoOptions(),
+  );
+}
+
+export async function findDueRefills(clinicId: string, today: string, fromDate: string) {
+  const rows = await collection<AppointmentDoc>("appointments")
+    .find({ clinicId, refillStatus: "pending", refillDueDate: { $gte: fromDate, $lte: today } }, mongoOptions())
+    .toArray();
+  return hydrate(rows);
+}
+
+export async function markRefillSent(appointmentId: string) {
+  await collection<AppointmentDoc>("appointments").updateOne(
+    { _id: appointmentId },
+    { $set: { refillStatus: "sent" } },
+    mongoOptions(),
+  );
+}
+
+const MIN_LEARNED_SAMPLES = 5;
+const MAX_LEARNED_MINUTES = 120;
+
+/**
+ * Typical real consultation length for a doctor, from their latest finished visits. Null until there
+ * are enough timed visits to trust it. The median ignores a visit left open over lunch.
+ */
+export async function learnedConsultMinutes(doctorId: string): Promise<number | null> {
+  const rows = await collection<AppointmentDoc>("appointments")
+    .find({ doctorId, status: "done", startedAt: { $type: "string" }, completedAt: { $type: "string" } }, mongoOptions())
+    .sort({ completedAt: -1 })
+    .limit(50)
+    .project<{ startedAt: string; completedAt: string }>({ startedAt: 1, completedAt: 1 })
+    .toArray();
+  const minutes = rows
+    .map((row) => (new Date(row.completedAt).getTime() - new Date(row.startedAt).getTime()) / 60_000)
+    .filter((value) => value >= 1 && value <= MAX_LEARNED_MINUTES)
+    .sort((a, b) => a - b);
+  if (minutes.length < MIN_LEARNED_SAMPLES) return null;
+  return Math.max(1, Math.round(minutes[Math.floor(minutes.length / 2)] ?? 0));
+}
+
+/** One clinic day in numbers, for the owner's evening mail. No patient details. */
+export async function clinicDayTotals(clinicId: string, date: string, nextDate: string) {
+  const rows = await collection<AppointmentDoc>("appointments")
+    .find({ clinicId, visitDate: date, deletedAt: null }, mongoOptions())
+    .project<{ status: ApptStatus; source: ApptSource; paymentStatus?: PaymentStatus; paymentMode?: PaymentMode | null; consultationFee?: number | null; rescheduledToDate?: string | null }>({
+      status: 1,
+      source: 1,
+      paymentStatus: 1,
+      paymentMode: 1,
+      consultationFee: 1,
+      rescheduledToDate: 1,
+    })
+    .toArray();
+  const visits = rows.filter((row) => !row.rescheduledToDate);
+  const collectedByMode: Record<string, number> = {};
+  let collected = 0;
+  for (const row of visits) {
+    if (row.paymentStatus !== "paid" || !row.consultationFee) continue;
+    collected += row.consultationFee;
+    const mode = row.paymentMode ?? "other";
+    collectedByMode[mode] = (collectedByMode[mode] ?? 0) + row.consultationFee;
+  }
+  const count = (status: ApptStatus) => visits.filter((row) => row.status === status).length;
+  return {
+    total: visits.length,
+    done: count("done"),
+    noShow: count("no_show"),
+    cancelled: count("cancelled"),
+    walkIns: visits.filter((row) => row.source === "walkin").length,
+    whatsapp: visits.filter((row) => row.source === "whatsapp").length,
+    collected,
+    collectedByMode,
+    bookedNextDay: await collection<AppointmentDoc>("appointments").countDocuments(
+      { clinicId, visitDate: nextDate, status: { $in: ACTIVE_STATUSES }, deletedAt: null },
+      mongoOptions(),
+    ),
+  };
+}

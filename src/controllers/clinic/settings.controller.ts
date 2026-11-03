@@ -29,6 +29,12 @@ export function createSettingsController(auth: AuthService, actor: ActorFn) {
         dateFormat?: "DD/MM/YYYY" | "MM/DD/YYYY";
         timezone?: string;
         phoneCountryCode?: string;
+        automation?: {
+          noShowRebook?: boolean;
+          refillReminders?: boolean;
+          chronicRecalls?: boolean;
+          dailySummary?: boolean;
+        };
       },
     ) => auth.updateSettings(await actor(header), body),
     requestPlanChange: async (header: string | undefined, plan: "starter" | "pro" | "enterprise") =>

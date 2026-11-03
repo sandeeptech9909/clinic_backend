@@ -32,6 +32,14 @@ export function registerSettingsRoutes(app: AppInstance, controller: SettingsCon
           dateFormat: z.enum(["DD/MM/YYYY", "MM/DD/YYYY"]).optional(),
           timezone: timeZoneField.optional(),
           phoneCountryCode: z.string().regex(/^\+\d{1,4}$/).optional(),
+          automation: z
+            .object({
+              noShowRebook: z.boolean().optional(),
+              refillReminders: z.boolean().optional(),
+              chronicRecalls: z.boolean().optional(),
+              dailySummary: z.boolean().optional(),
+            })
+            .optional(),
         }),
         response: { 200: settingsResponseSchema },
       },

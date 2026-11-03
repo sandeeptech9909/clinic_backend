@@ -13,6 +13,8 @@ export const patientSchema = z.object({
 export const patientsResponseSchema = z.array(patientSchema);
 
 export const patientDetailResponseSchema = patientSchema.extend({
+  recallEveryMonths: z.number().nullable().optional(),
+  nextRecallDate: z.string().nullable().optional(),
   visits: z.array(
     z.object({
       visitDate: z.string(),

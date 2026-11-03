@@ -21,6 +21,7 @@ import { createReadStream, existsSync, statSync } from "node:fs";
 import { resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { contentTypeForExtension } from "./lib/image.ts";
+import { signRxToken } from "./lib/rx-link.ts";
 import { startInterval } from "./lib/scheduler.ts";
 import { registerRawJsonBody } from "./lib/raw-body.ts";
 import { isDuplicateKey } from "./db/database.ts";
@@ -128,11 +129,13 @@ export async function buildApp(env: Env) {
   const doctors = createDoctorService(notifications);
   const queue = createQueueService(booking, notifications, {
     publicQueueExposeNames: env.PUBLIC_QUEUE_EXPOSE_NAMES,
+    rxLink: (appointmentId) =>
+      `${env.API_PUBLIC_URL.replace(/\/$/, "")}/public/rx?token=${signRxToken(appointmentId, env.SESSION_SECRET)}`,
   });
   const bot = createBotService(booking, notifications);
   const storage = createStorageService(env);
 
-  const cron = createCronService(notifications);
+  const cron = createCronService(notifications, { redisUrl: env.REDIS_URL });
   // Reminders only go out if something runs them. Repeat runs are safe: a reminder that is already
   // in the message log is not queued again, so several API instances or an external caller can overlap.
   if (env.NODE_ENV !== "test" && env.CRON_INTERVAL_MINUTES > 0) {

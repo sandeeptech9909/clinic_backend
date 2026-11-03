@@ -1,8 +1,22 @@
-import { CONSENT_TEXT, PLAN_LIMITS } from "../../domain.ts";
+import { PLAN_LIMITS } from "../../domain.ts";
+import {
+  botKeyword,
+  botText,
+  dayLabel,
+  isBotLanguage,
+  isConsent,
+  isToday,
+  isTomorrow,
+  languageRequest,
+  parseChoice,
+  scriptLanguage,
+  type BotLanguage,
+} from "../../lib/bot-i18n.ts";
 import { AppError } from "../../lib/errors.ts";
-import { addDays, formatClinicDate, getClinicToday, isValidIsoDate, kolkataToday } from "../../lib/dates.ts";
-import { toE164FromWhatsApp } from "../../lib/phone.ts";
-import { activeAppointmentsForPhone, findAppointment } from "../../repositories/appointment.repository.ts";
+import { addDays, formatClinicDate, getClinicToday, isValidIsoDate } from "../../lib/dates.ts";
+import { maskPhone, toE164FromWhatsApp } from "../../lib/phone.ts";
+import { isTrialExpired } from "../../lib/subscription.ts";
+import { activeAppointmentsForPhone, findAppointment, latestNoShowForPhone } from "../../repositories/appointment.repository.ts";
 import {
   findClinicById,
   findClinicByPhone,
@@ -10,14 +24,25 @@ import {
   findClinicByWhatsappPhoneNumberId,
   type ClinicRecord,
 } from "../../repositories/clinic.repository.ts";
-import { findConversation, findConversationByPhone, saveConversation } from "../../repositories/conversation.repository.ts";
-import { listDoctors } from "../../repositories/doctor.repository.ts";
-import { claimInbound, releaseInbound } from "../../repositories/message.repository.ts";
+import { findConversation, findConversationByPhone, saveConversation, saveConversationLanguage } from "../../repositories/conversation.repository.ts";
+import { findDoctor, findLeave, listDoctors } from "../../repositories/doctor.repository.ts";
+import { findPatientsByPhone, hasMessagingOptOut, setMessagingOptOut } from "../../repositories/patient.repository.ts";
+import { claimInbound, latestSenderClinic, releaseInbound } from "../../repositories/message.repository.ts";
 import type { createBookingService } from "../clinic/booking.service.ts";
 import type { NotificationService } from "./notification.service.ts";
 
 type BookingService = ReturnType<typeof createBookingService>;
 type Context = Record<string, string>;
+/** Plain text, or text with choices the patient can tap. */
+type BotReply = string | { prompt: string; options: string[] };
+
+function replyText(reply: BotReply) {
+  return typeof reply === "string" ? reply : `${reply.prompt}\n${reply.options.join("\n")}`;
+}
+
+function numbered(labels: string[]) {
+  return labels.map((label, index) => `${index + 1}. ${label}`);
+}
 
 export function createBotService(booking: BookingService, notifications: NotificationService) {
   return {
@@ -36,18 +61,27 @@ export function createBotService(booking: BookingService, notifications: Notific
       }
       const clinic = await resolveClinic(phone, text, metadata);
       if (!clinic) {
-        return "Send BOOK and the clinic code. Example: BOOK city-clinic";
+        // Nothing reads the webhook response, so this has to be sent for the patient to see it.
+        const reply = "Send BOOK and the clinic code to start. Example: BOOK your-clinic-code";
+        await notifications.replyUnrouted(phone, reply);
+        return reply;
       }
       if (!(await claimInbound({ clinicId: clinic.id, waMessageId }))) {
         return "";
       }
       try {
         const reply = await replyFor(booking, clinic, phone, text.trim().slice(0, 500));
-        if (reply) {
-          await notifications.queueText({ clinicId: clinic.id, to: phone, text: reply });
+        const full = replyText(reply);
+        if (full) {
+          await notifications.queueText({
+            clinicId: clinic.id,
+            to: phone,
+            text: full,
+            interactive: typeof reply === "string" ? null : reply,
+          });
           await notifications.deliverQueued(clinic.id);
         }
-        return reply;
+        return full;
       } catch (error) {
         // Release the claim so Meta's retry of this same message is handled instead of dropped.
         await releaseInbound(waMessageId);
@@ -73,6 +107,13 @@ async function resolveClinic(
   const match = text.match(/^BOOK\s+([a-z0-9-]+)/i);
   if (match?.[1]) return findClinicBySlug(match[1].toLowerCase());
 
+  // These answer a message we sent, and the patient may have no open visit anywhere by now.
+  const keyword = botKeyword(text);
+  if (keyword === "stop" || keyword === "start" || keyword === "rebook") {
+    const senderId = await latestSenderClinic(phone);
+    if (senderId) return findClinicById(senderId);
+  }
+
   const existing = await findConversationByPhone(phone);
   // Mid-booking replies (day/doctor/name) must stick to the open conversation.
   // Idle START chats fall through so a single open visit can route correctly across clinics.
@@ -87,27 +128,55 @@ async function resolveClinic(
   return undefined;
 }
 
-async function replyFor(booking: BookingService, clinic: ClinicRecord, phone: string, text: string) {
+function contactSuffix(clinic: ClinicRecord) {
+  return clinic.phone ? ` (${clinic.phone})` : "";
+}
+
+async function replyFor(booking: BookingService, clinic: ClinicRecord, phone: string, text: string): Promise<BotReply> {
+  const stored = await findConversation(clinic.id, phone);
+  const keyword = botKeyword(text);
+  const asked = languageRequest(text);
+  let lang: BotLanguage = isBotLanguage(stored?.language) ? stored.language : "en";
+  if (asked) {
+    lang = asked;
+    await saveConversationLanguage(clinic.id, phone, lang);
+  } else if (!stored?.language && (!stored || stored.state === "START")) {
+    // Only an idle chat: a Hindi name in the middle of an English booking is just a name.
+    const detected = scriptLanguage(text);
+    if (detected) {
+      lang = detected;
+      await saveConversationLanguage(clinic.id, phone, lang);
+    }
+  }
+  const t = botText(lang);
+
+  // An opt-out must work whatever state the clinic is in.
+  if (keyword === "stop") {
+    await setMessagingOptOut(clinic.id, phone, true);
+    return t.stopped;
+  }
+  if (keyword === "start" && (await hasMessagingOptOut(clinic.id, phone))) {
+    await setMessagingOptOut(clinic.id, phone, false);
+    return t.resumed;
+  }
+
   if (clinic.status && clinic.status !== "active") {
     const statusMsg = clinic.status === "suspended" ? "temporarily suspended" : "currently inactive";
     const reason = clinic.statusReason ? `\nReason: ${clinic.statusReason}` : "";
     return `*${clinic.name}*\n\nNotice: This clinic is ${statusMsg}.${reason}\n\nPlease reach out directly to clinic reception.`;
   }
-  const keyword = text.toLowerCase();
-  if (keyword === "menu" || keyword.startsWith("book ")) {
+  if (isTrialExpired(clinic)) {
+    // The plan details are between the clinic and ClinicTurn. Patients only need the next step.
+    return t.paused(clinic.name, contactSuffix(clinic));
+  }
+  if (asked || keyword === "menu" || keyword === "start" || text.toLowerCase().startsWith("book ")) {
     await saveConversation({ clinicId: clinic.id, phoneE164: phone, state: "START", context: {} });
-    return startMenu(clinic, phone, booking);
+    return startMenu(clinic, phone, booking, lang);
   }
-  if (keyword === "status") return statusReply(clinic, phone);
-  if (keyword === "cancel") return cancelReply(booking, clinic, phone);
-  if (keyword === "change") {
-    await saveConversation({ clinicId: clinic.id, phoneE164: phone, state: "CHANGE_DAY", context: {} });
-    return "Reply with the new date as YYYY-MM-DD.";
-  }
-  if (keyword === "rejoin") {
-    await saveConversation({ clinicId: clinic.id, phoneE164: phone, state: "START", context: {} });
-    return startMenu(clinic, phone, booking);
-  }
+  if (keyword === "status") return statusReply(clinic, phone, lang);
+  if (keyword === "cancel") return cancelReply(booking, clinic, phone, lang);
+  if (keyword === "change") return changeReply(booking, clinic, phone, lang);
+  if (keyword === "rebook") return rebookReply(booking, clinic, phone, lang);
 
   const conversation = await freshConversation(clinic.id, phone);
   const state = conversation?.state ?? "START";
@@ -116,36 +185,24 @@ async function replyFor(booking: BookingService, clinic: ClinicRecord, phone: st
   // The FAQ and rating shortcuts only apply outside a booking conversation. Inside one, replies such
   // as "1", "4", or a patient name that contains a keyword belong to the current question.
   if (state === "START") {
-    const faqReply = await faqFor(clinic, text);
+    const faqReply = await faqFor(clinic, phone, text);
     if (faqReply) return faqReply;
   }
 
-  if (state === "CHANGE_DAY") {
-    const active = await activeForClinic(clinic.id, phone);
-    const appointment = active[0];
-    if (!appointment) return "You have no active visit to change.";
-    if (!isValidIsoDate(text)) return "Reply with the new date as YYYY-MM-DD.";
-    try {
-      await booking.reschedule(clinic.id, appointment.id, text);
-      await saveConversation({ clinicId: clinic.id, phoneE164: phone, state: "START", context: {} });
-      return `Your visit is moved to ${text}. A new token confirmation is on the way.`;
-    } catch (error) {
-      return error instanceof AppError ? error.message : "That day is not available.";
-    }
-  }
-
-  if (state === "START") return startMenu(clinic, phone, booking);
-  if (state === "CHOOSE_DOCTOR") return chooseDoctor(booking, clinic, phone, text, context);
-  if (state === "CHOOSE_DAY") return chooseDay(booking, clinic, phone, text, context);
-  if (state === "ASK_NAME") return askName(clinic, phone, text, context);
-  if (state === "ASK_GENDER") return askGender(clinic, phone, text, context);
-  if (state === "ASK_AGE") return askAge(clinic, phone, text, context);
-  if (state === "ASK_GUARDIAN") return askGuardian(clinic, phone, text, context);
-  if (state === "CONSENT") return confirmConsent(booking, clinic, phone, text, context);
-  return startMenu(clinic, phone, booking);
+  // Conversations saved before day choices were numbered.
+  if (state === "CHANGE_DAY") return changeReply(booking, clinic, phone, lang);
+  if (state === "START") return startMenu(clinic, phone, booking, lang);
+  if (state === "CHOOSE_DOCTOR") return chooseDoctor(booking, clinic, phone, text, context, lang);
+  if (state === "CHOOSE_DAY") return chooseDay(booking, clinic, phone, text, context, lang);
+  if (state === "ASK_NAME") return askName(clinic, phone, text, context, lang);
+  if (state === "ASK_GENDER") return askGender(clinic, phone, text, context, lang);
+  if (state === "ASK_AGE") return askAge(clinic, phone, text, context, lang);
+  if (state === "ASK_GUARDIAN") return askGuardian(clinic, phone, text, context, lang);
+  if (state === "CONSENT") return confirmConsent(booking, clinic, phone, text, context, lang);
+  return startMenu(clinic, phone, booking, lang);
 }
 
-async function faqFor(clinic: ClinicRecord, text: string): Promise<string | undefined> {
+async function faqFor(clinic: ClinicRecord, phone: string, text: string): Promise<string | undefined> {
   if (/\b(location|address|kahan|where|map|maps|direction|directions|pincode|landmark)\b/i.test(text)) {
     return addressReply(clinic);
   }
@@ -167,6 +224,8 @@ async function faqFor(clinic: ClinicRecord, text: string): Promise<string | unde
 
   // 5-Star Reputation Engine: Smart Rating Filter
   const trimmed = text.trim();
+  // Someone who was never a patient here is not rating a visit, whatever digit they sent.
+  if (/^[1-5*⭐]/.test(trimmed) && (await findPatientsByPhone(clinic.id, phone)).length === 0) return undefined;
   if (/^(5|4|\*{4,5}|⭐{4,5}|5\s*stars?|4\s*stars?)$/i.test(trimmed)) {
     const reviewUrl =
       PLAN_LIMITS[clinic.plan || "starter"].allowGoogleReview ? clinic.googleReviewUrl : null;
@@ -176,53 +235,102 @@ async function faqFor(clinic: ClinicRecord, text: string): Promise<string | unde
     return `🌟 *Thank you so much for your 5-Star Rating!*\n\nWe truly appreciate your trust and support. Wish you and your family good health!`;
   }
   if (/^(1|2|3|\*{1,3}|⭐{1,3}|1\s*stars?|2\s*stars?|3\s*stars?)$/i.test(trimmed)) {
-    return `🙏 *Thank you for sharing your feedback with us.*\n\nWe sincerely apologize that your visit did not meet the standard of excellence we strive for. Your remarks have been forwarded directly to our Clinic Management & Patient Relations desk.\n\nA senior manager from ${clinic.name} will reach out to understand your concern and make things right. You can also reach our desk directly at ${clinic.phone || "the front counter"}.`;
+    const canForward = PLAN_LIMITS[clinic.plan || "starter"].allowStaffInbox;
+    if (canForward) await forwardLowRating(clinic, phone, trimmed);
+    const followUp = canForward
+      ? `Your feedback has been shared with the ${clinic.name} team, and they may reach out to understand what went wrong.`
+      : `Please share what went wrong with the ${clinic.name} team.`;
+    return `🙏 *Thank you for your feedback.*\n\nWe are sorry your visit did not meet your expectations. ${followUp} You can also reach the desk at ${clinic.phone || "the front counter"}.`;
   }
 
   return undefined;
 }
 
-async function startMenu(clinic: ClinicRecord, phone: string, booking: BookingService) {
-  const doctors = (await listDoctors(clinic.id)).filter((doctor) => doctor.isActive);
-  if (doctors.length === 1) {
-    const doctor = doctors[0];
-    if (!doctor) return "No doctor is available.";
-    await saveConversation({
-      clinicId: clinic.id,
-      phoneE164: phone,
-      state: "CHOOSE_DAY",
-      context: { doctorId: doctor.id },
-    });
-    return await dayPrompt(booking, clinic.id, doctor.id, doctor.name);
-  }
-  await saveConversation({ clinicId: clinic.id, phoneE164: phone, state: "CHOOSE_DOCTOR", context: {} });
-  const lines = doctors.map((doctor, index) => `${index + 1} ${doctor.name}`);
-  return `Choose a doctor:\n${lines.join("\n")}`;
+/** Tells the desk about an unhappy patient, so the promise in the reply is kept. */
+async function forwardLowRating(clinic: ClinicRecord, phone: string, rating: string) {
+  const patients = await findPatientsByPhone(clinic.id, phone);
+  const who = patients.map((patient) => patient.name).join(", ") || "A patient";
+  const { pushClinicInbox } = await import("../inbox.notify.ts");
+  await pushClinicInbox({
+    clinicId: clinic.id,
+    type: "support",
+    title: "Low patient rating",
+    body: `${who} (${maskPhone(phone, clinic.country)}) rated their visit: ${rating}. Please follow up.`,
+    href: "/app/patients",
+  });
 }
 
-async function chooseDoctor(booking: BookingService, clinic: ClinicRecord, phone: string, text: string, context: Context) {
+async function startMenu(clinic: ClinicRecord, phone: string, booking: BookingService, lang: BotLanguage): Promise<BotReply> {
+  const t = botText(lang);
   const doctors = (await listDoctors(clinic.id)).filter((doctor) => doctor.isActive);
-  const index = Number(text) - 1;
-  const doctor = doctors[index];
-  if (!doctor) return `Reply with a number from 1 to ${doctors.length}.`;
+  if (doctors.length === 0) return t.noDoctors(contactSuffix(clinic));
+  const doctor = doctors[0];
+  if (doctors.length === 1 && doctor) {
+    return askForDay(booking, clinic, phone, { doctorId: doctor.id }, doctor.name, lang, `${t.dayPrompt(doctor.name)}\n\n${t.languageHint}`);
+  }
+  await saveConversation({ clinicId: clinic.id, phoneE164: phone, state: "CHOOSE_DOCTOR", context: {} });
+  return {
+    prompt: `${t.chooseDoctor}\n\n${t.languageHint}`,
+    options: numbered(doctors.map((row) => row.name)).slice(0, 10),
+  };
+}
+
+/** Saves the offered days with the conversation, so "2" still means the same day when it arrives. */
+async function askForDay(
+  booking: BookingService,
+  clinic: ClinicRecord,
+  phone: string,
+  context: Context,
+  doctorName: string,
+  lang: BotLanguage,
+  prompt: string,
+): Promise<BotReply> {
+  const days = (await booking.getAvailableDays(clinic.id, context.doctorId ?? "")).slice(0, 5);
+  if (days.length === 0) {
+    await saveConversation({ clinicId: clinic.id, phoneE164: phone, state: "START", context: {} });
+    return botText(lang).noDays(doctorName);
+  }
   await saveConversation({
     clinicId: clinic.id,
     phoneE164: phone,
     state: "CHOOSE_DAY",
-    context: { ...context, doctorId: doctor.id },
+    context: { ...context, dayOptions: days.map((day) => day.date).join(",") },
   });
-  return await dayPrompt(booking, clinic.id, doctor.id, doctor.name);
+  return { prompt, options: numbered(days.map((day) => dayLabel(day.date, lang))) };
 }
 
-async function chooseDay(booking: BookingService, clinic: ClinicRecord, phone: string, text: string, context: Context) {
+async function chooseDoctor(booking: BookingService, clinic: ClinicRecord, phone: string, text: string, context: Context, lang: BotLanguage) {
+  const doctors = (await listDoctors(clinic.id)).filter((doctor) => doctor.isActive);
+  const doctor = doctors[(parseChoice(text) ?? 0) - 1];
+  if (!doctor) return botText(lang).replyNumber(doctors.length);
+  return askForDay(booking, clinic, phone, { ...context, doctorId: doctor.id }, doctor.name, lang, botText(lang).dayPrompt(doctor.name));
+}
+
+async function chooseDay(booking: BookingService, clinic: ClinicRecord, phone: string, text: string, context: Context, lang: BotLanguage): Promise<BotReply> {
+  const t = botText(lang);
   const doctorId = context.doctorId;
-  if (!doctorId) return startMenu(clinic, phone, booking);
-  const days = await booking.getAvailableDays(clinic.id, doctorId);
-  const normalized = text.toLowerCase();
+  if (!doctorId) return startMenu(clinic, phone, booking, lang);
   const today = getClinicToday(clinic.timezone);
-  const selected = normalized === "today" ? today : normalized === "tomorrow" ? addDays(today, 1) : text;
+  const offered = (context.dayOptions ?? "").split(",").filter(Boolean);
+  const picked = offered[(parseChoice(text) ?? 0) - 1];
+  const selected = isToday(text) ? today : isTomorrow(text) ? addDays(today, 1) : (picked ?? text.trim());
+
+  // Moving an existing visit: the patient's details are already on file.
+  if (context.rescheduleId) {
+    if (!isValidIsoDate(selected)) return t.changePrompt;
+    try {
+      await booking.reschedule(clinic.id, context.rescheduleId, selected);
+      await saveConversation({ clinicId: clinic.id, phoneE164: phone, state: "START", context: {} });
+      return t.moved(dayLabel(selected, lang));
+    } catch (error) {
+      return error instanceof AppError ? error.message : t.dayNotOpen;
+    }
+  }
+
+  const days = await booking.getAvailableDays(clinic.id, doctorId);
   if (!days.some((day) => day.date === selected)) {
-    return `${await dayPrompt(booking, clinic.id, doctorId, "the doctor")}\nThat day is not open.`;
+    const doctor = await findDoctor(clinic.id, doctorId);
+    return askForDay(booking, clinic, phone, context, doctor?.name ?? "", lang, `${t.dayNotOpen}\n${t.dayPrompt(doctor?.name ?? "")}`);
   }
   await saveConversation({
     clinicId: clinic.id,
@@ -230,27 +338,30 @@ async function chooseDay(booking: BookingService, clinic: ClinicRecord, phone: s
     state: "ASK_NAME",
     context: { ...context, visitDate: selected },
   });
-  return "What is the patient's name?";
+  return t.askName;
 }
 
-async function askName(clinic: ClinicRecord, phone: string, text: string, context: Context) {
-  if (text.trim().length < 2) return "Please send the patient's name.";
+async function askName(clinic: ClinicRecord, phone: string, text: string, context: Context, lang: BotLanguage): Promise<BotReply> {
+  const t = botText(lang);
+  if (text.trim().length < 2) return t.nameAgain;
   await saveConversation({
     clinicId: clinic.id,
     phoneE164: phone,
     state: "ASK_GENDER",
     context: { ...context, name: text.trim().slice(0, 120) },
   });
-  return "What is the patient's gender?\nReply:\n1 for Male\n2 for Female\n3 for Other";
+  return { prompt: t.askGender, options: numbered(t.genders) };
 }
 
-async function askGender(clinic: ClinicRecord, phone: string, text: string, context: Context) {
+async function askGender(clinic: ClinicRecord, phone: string, text: string, context: Context, lang: BotLanguage): Promise<BotReply> {
+  const t = botText(lang);
   const clean = text.trim().toLowerCase();
-  let gender: "male" | "female" | "other" = "other";
-  if (clean === "1" || clean.startsWith("m")) gender = "male";
-  else if (clean === "2" || clean.startsWith("f")) gender = "female";
-  else if (clean === "3" || clean.startsWith("o")) gender = "other";
-  else return "Please reply with:\n1 for Male\n2 for Female\n3 for Other";
+  const choice = parseChoice(clean);
+  let gender: "male" | "female" | "other";
+  if (choice === 1 || clean.startsWith("m") || clean === t.genders[0]) gender = "male";
+  else if (choice === 2 || clean.startsWith("f") || clean === t.genders[1]) gender = "female";
+  else if (choice === 3 || clean.startsWith("o") || clean === t.genders[2]) gender = "other";
+  else return { prompt: t.askGender, options: numbered(t.genders) };
 
   await saveConversation({
     clinicId: clinic.id,
@@ -258,12 +369,18 @@ async function askGender(clinic: ClinicRecord, phone: string, text: string, cont
     state: "ASK_AGE",
     context: { ...context, gender },
   });
-  return "What is the patient's age?";
+  return t.askAge;
 }
 
-async function askAge(clinic: ClinicRecord, phone: string, text: string, context: Context) {
+function consentPrompt(clinic: ClinicRecord, lang: BotLanguage): BotReply {
+  const t = botText(lang);
+  return { prompt: t.consent(clinic.name), options: numbered(t.consentOptions) };
+}
+
+async function askAge(clinic: ClinicRecord, phone: string, text: string, context: Context, lang: BotLanguage): Promise<BotReply> {
+  const t = botText(lang);
   const age = Number(text);
-  if (!Number.isInteger(age) || age < 0 || age > 120) return "Reply with an age from 0 to 120.";
+  if (!Number.isInteger(age) || age < 0 || age > 120) return t.ageAgain;
   if (age < 18) {
     await saveConversation({
       clinicId: clinic.id,
@@ -271,7 +388,7 @@ async function askAge(clinic: ClinicRecord, phone: string, text: string, context
       state: "ASK_GUARDIAN",
       context: { ...context, age: String(age) },
     });
-    return "A parent or guardian must book for a patient under 18. What is their name?";
+    return t.askGuardian;
   }
   await saveConversation({
     clinicId: clinic.id,
@@ -279,31 +396,32 @@ async function askAge(clinic: ClinicRecord, phone: string, text: string, context
     state: "CONSENT",
     context: { ...context, age: String(age) },
   });
-  return CONSENT_TEXT;
+  return consentPrompt(clinic, lang);
 }
 
-async function askGuardian(clinic: ClinicRecord, phone: string, text: string, context: Context) {
-  if (text.trim().length < 2) return "Please send the guardian's name.";
+async function askGuardian(clinic: ClinicRecord, phone: string, text: string, context: Context, lang: BotLanguage): Promise<BotReply> {
+  if (text.trim().length < 2) return botText(lang).guardianAgain;
   await saveConversation({
     clinicId: clinic.id,
     phoneE164: phone,
     state: "CONSENT",
     context: { ...context, guardianName: text.trim() },
   });
-  return CONSENT_TEXT;
+  return consentPrompt(clinic, lang);
 }
 
-async function confirmConsent(booking: BookingService, clinic: ClinicRecord, phone: string, text: string, context: Context) {
-  if (text.toLowerCase() !== "yes") {
+async function confirmConsent(booking: BookingService, clinic: ClinicRecord, phone: string, text: string, context: Context, lang: BotLanguage): Promise<BotReply> {
+  const t = botText(lang);
+  if (!isConsent(text)) {
     await saveConversation({ clinicId: clinic.id, phoneE164: phone, state: "START", context: {} });
-    return "No problem. Nothing was saved. Reply menu when you want to start again.";
+    return t.consentDeclined;
   }
   const doctorId = context.doctorId;
   const visitDate = context.visitDate;
   const name = context.name;
   const gender = (context.gender as "male" | "female" | "other") || null;
   const age = Number(context.age);
-  if (!doctorId || !visitDate || !name || Number.isNaN(age)) return startMenu(clinic, phone, booking);
+  if (!doctorId || !visitDate || !name || Number.isNaN(age)) return startMenu(clinic, phone, booking, lang);
   try {
     await booking.book({
       clinicId: clinic.id,
@@ -318,38 +436,75 @@ async function confirmConsent(booking: BookingService, clinic: ClinicRecord, pho
       consent: true,
     });
     await saveConversation({ clinicId: clinic.id, phoneE164: phone, state: "START", context: {} });
-    return "Confirmed. Your token message is on the way.";
+    return t.confirmed;
   } catch (error) {
-    return error instanceof AppError ? error.message : "The booking could not be saved.";
+    // Asking for consent again cannot help. The day may be full, so let them choose again.
+    await saveConversation({ clinicId: clinic.id, phoneE164: phone, state: "START", context: {} });
+    return t.tryAgain(error instanceof AppError ? error.message : "The booking could not be saved.");
   }
 }
 
-async function statusReply(clinic: ClinicRecord, phone: string) {
+async function statusReply(clinic: ClinicRecord, phone: string, lang: BotLanguage) {
+  const t = botText(lang);
   const active = await activeForClinic(clinic.id, phone);
   const appointment = active[0];
-  if (!appointment) return "You have no active visit.";
+  if (!appointment) return t.noActive;
   const formattedDate = formatClinicDate(appointment.visitDate, clinic.dateFormat, { monthStyle: "short" });
-  return `${appointment.doctorName} on ${formattedDate}. Token ${appointment.tokenNo}. Status: ${appointment.status}.`;
+  return t.status(appointment.doctorName, formattedDate, appointment.tokenNo, appointment.status);
 }
 
-async function cancelReply(booking: BookingService, clinic: ClinicRecord, phone: string) {
+async function cancelReply(booking: BookingService, clinic: ClinicRecord, phone: string, lang: BotLanguage) {
+  const t = botText(lang);
   const active = await activeForClinic(clinic.id, phone);
   const appointment = active[0];
-  if (!appointment) return "You have no active visit to cancel.";
+  if (!appointment) return t.noActiveCancel;
   try {
     await booking.cancel(clinic.id, appointment.id);
   } catch (error) {
     return error instanceof AppError ? error.message : "The visit could not be cancelled.";
   }
-  return `Token ${appointment.tokenNo} is cancelled.`;
+  return t.cancelled(appointment.tokenNo);
 }
 
-async function dayPrompt(booking: BookingService, clinicId: string, doctorId: string, doctorName: string) {
-  const clinic = await findClinicById(clinicId);
-  const days = (await booking.getAvailableDays(clinicId, doctorId)).slice(0, 5);
-  const list = days.map((day) => day.date).join(", ");
-  const fallbackToday = clinic ? getClinicToday(clinic.timezone) : kolkataToday();
-  return `${doctorName} is open on: ${list || "no upcoming day"}. Reply today, tomorrow, or a date like ${days[0]?.date ?? fallbackToday}.`;
+/** Offers the next open days. A visit on the doctor's leave day is the one to move first. */
+async function changeReply(booking: BookingService, clinic: ClinicRecord, phone: string, lang: BotLanguage): Promise<BotReply> {
+  const t = botText(lang);
+  const active = await activeForClinic(clinic.id, phone);
+  let visit = active[0];
+  for (const row of active) {
+    if (await findLeave(row.doctorId, row.visitDate)) {
+      visit = row;
+      break;
+    }
+  }
+  if (!visit) {
+    await saveConversation({ clinicId: clinic.id, phoneE164: phone, state: "START", context: {} });
+    return t.noActiveChange;
+  }
+  return askForDay(
+    booking,
+    clinic,
+    phone,
+    { doctorId: visit.doctorId, rescheduleId: visit.id },
+    visit.doctorName,
+    lang,
+    t.changePrompt,
+  );
+}
+
+async function rebookReply(booking: BookingService, clinic: ClinicRecord, phone: string, lang: BotLanguage): Promise<BotReply> {
+  const t = botText(lang);
+  const missed = await latestNoShowForPhone(clinic.id, phone, addDays(getClinicToday(clinic.timezone), -14));
+  if (!missed) return t.rebookNone;
+  return askForDay(
+    booking,
+    clinic,
+    phone,
+    { doctorId: missed.doctorId, rescheduleId: missed.id },
+    missed.doctorName,
+    lang,
+    t.changePrompt,
+  );
 }
 
 async function activeForClinic(clinicId: string, phone: string) {
@@ -388,7 +543,8 @@ async function timingReply(clinic: ClinicRecord) {
   if (clinic.operatingHours) {
     parts.push(`\n${clinic.operatingHours}`);
   } else {
-    parts.push("\nMonday - Saturday: 09:00 AM - 01:00 PM & 05:00 PM - 09:00 PM\nSunday: Open for emergency / prior bookings");
+    // Patients plan a trip around this, so never guess hours the clinic did not give.
+    parts.push(`\nPlease check with the clinic reception${clinic.phone ? ` at ${clinic.phone}` : ""}.`);
   }
   parts.push("\nReply *MENU* to book an appointment token.");
   return parts.join("\n");
@@ -462,7 +618,8 @@ async function facilitiesReply(clinic: ClinicRecord) {
       parts.push(`  ✅ ${fac}`);
     });
   } else {
-    parts.push("  ✅ Air-Conditioned Waiting Lounge\n  ✅ Real-time Smart TV Queue Display\n  ✅ Clean Drinking Water\n  ✅ In-house Pharmacy & Lab Sample Collection\n  ✅ Wheelchair Accessible");
+    // A patient may rely on this (wheelchair access, for example), so never list what was not entered.
+    parts.push(`Please check with the clinic reception${clinic.phone ? ` at ${clinic.phone}` : ""}.`);
   }
   if (clinic.emergencyPhone) {
     parts.push(`\n📞 Emergency / Reception: ${clinic.emergencyPhone}`);

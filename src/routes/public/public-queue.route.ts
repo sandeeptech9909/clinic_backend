@@ -1,5 +1,6 @@
 import { z } from "zod/v4";
 import type { AppInstance } from "../types.ts";
+import { AppError } from "../../lib/errors.ts";
 import { assertRateLimit } from "../../lib/rate-limit.ts";
 import { publicQueueResponseSchema } from "../../schemas/public/public-queue.schema.ts";
 import type { createPublicQueueController } from "../../controllers/public/public-queue.controller.ts";
@@ -20,6 +21,21 @@ export function registerPublicQueueRoutes(app: AppInstance, controller: PublicQu
       // Many patients share one clinic Wi-Fi address, so this is per address and generous.
       assertRateLimit(`public:${request.ip}`, 240, 60_000);
       return controller.publicQueue(request.params.clinicSlug, request.params.doctorId, request.query.token);
+    },
+  );
+
+  app.get(
+    "/public/rx",
+    // In the query string: the router caps path parameters at 100 characters, and request logs drop the query.
+    { schema: { querystring: z.object({ token: z.string().min(20).max(400) }) } },
+    async (request, reply) => {
+      assertRateLimit(`rx:${request.ip}`, 60, 60_000);
+      const pdf = await controller.prescriptionPdf(request.query.token);
+      if (!pdf) throw new AppError(404, "This prescription link is not valid");
+      return reply
+        .type("application/pdf")
+        .header("Content-Disposition", 'inline; filename="prescription.pdf"')
+        .send(pdf);
     },
   );
 

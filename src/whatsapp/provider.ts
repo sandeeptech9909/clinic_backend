@@ -4,6 +4,8 @@ export type OutboundMessage = {
   templateParams?: string[];
   text: string;
   fromPhoneNumberId?: string;
+  /** Tappable choices. `text` still lists them, for phones or errors that fall back to plain text. */
+  interactive?: { prompt: string; options: string[] };
 };
 
 export interface WhatsAppProvider {
@@ -25,6 +27,9 @@ const templateBodies: Record<string, string> = {
   follow_up_recall: "Namaste {{1}}, Dr. {{2}} recommended a follow-up consultation. Notes: {{3}}. Tap here to book your slot: {{4}}",
   chamber_handoff: "Namaste {{1}}, Dr. {{2}} has referred you to {{3}}. Your priority token is #{{4}}. Please proceed directly to the chamber.",
   nps_feedback: "Namaste {{1}}, how was your consultation with Dr. {{2}} today? Please rate your experience from 1 to 5 stars: {{3}}",
+  no_show_rebook: "Hello {{1}}, we missed you for your visit with Dr. {{2}} on {{3}}. Reply REBOOK to pick a new day, or STOP to end these reminders.",
+  refill_reminder: "Hello {{1}}, your medicines from Dr. {{2}} are about to run out. Please book a review before they finish: {{3}}. Reply STOP to end these reminders.",
+  chronic_recall: "Hello {{1}}, it is time for your regular check-up at {{2}}. Book your visit here: {{3}}. Reply STOP to end these reminders.",
   prescription_summary:
     "{{1}}\nHello {{2}}, {{3}} sent your prescription.\nMedicines: {{4}}\n{{5}}",
 };

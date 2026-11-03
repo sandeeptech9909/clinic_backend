@@ -31,6 +31,9 @@ const envSchema = z.object({
   R2_SECRET_ACCESS_KEY: z.string().min(1).optional(),
   R2_BUCKET_NAME: z.string().min(1).optional(),
   R2_PUBLIC_URL: z.string().min(1).optional(),
+  RAZORPAY_KEY_ID: z.string().min(1).optional(),
+  RAZORPAY_KEY_SECRET: z.string().min(1).optional(),
+  RAZORPAY_WEBHOOK_SECRET: z.string().min(1).optional(),
 });
 
 export type Env = z.infer<typeof envSchema>;
@@ -120,6 +123,9 @@ export function productionProblems(env: Env): string[] {
   if (env.WEB_ORIGINS.some((origin) => origin.startsWith("http://localhost") || origin.startsWith("http://127."))) {
     problems.push("WEB_ORIGIN must list the deployed web app origins, not localhost");
   }
+  if (env.RAZORPAY_KEY_ID && !(env.RAZORPAY_KEY_SECRET && env.RAZORPAY_WEBHOOK_SECRET)) {
+    problems.push("RAZORPAY_KEY_SECRET and RAZORPAY_WEBHOOK_SECRET are required with RAZORPAY_KEY_ID, or paid plans never activate");
+  }
   if (env.REDIS_URL.includes("127.0.0.1") || env.REDIS_URL.includes("localhost") || env.REDIS_URL.includes("REPLACE_")) {
     problems.push("REDIS_URL is empty or still a placeholder. Set the hosted Redis connection URL");
   }
@@ -156,8 +162,13 @@ export function loadEnv(): Env {
     R2_ACCOUNT_ID: blankToUndefined(process.env.R2_ACCOUNT_ID),
     R2_ACCESS_KEY_ID: blankToUndefined(process.env.R2_ACCESS_KEY_ID),
     R2_SECRET_ACCESS_KEY: blankToUndefined(process.env.R2_SECRET_ACCESS_KEY),
-    R2_BUCKET_NAME: blankToUndefined(process.env.R2_BUCKET_NAME),
-    R2_PUBLIC_URL: blankToUndefined(process.env.R2_PUBLIC_URL),
+    // Deployed env files use R2_BUCKET and R2_PUBLIC_BASE_URL. Accept both spellings so uploads do
+    // not silently fall back to the host's temporary disk.
+    R2_BUCKET_NAME: firstFilled(process.env, ["R2_BUCKET_NAME", "R2_BUCKET"]),
+    R2_PUBLIC_URL: firstFilled(process.env, ["R2_PUBLIC_URL", "R2_PUBLIC_BASE_URL"]),
+    RAZORPAY_KEY_ID: blankToUndefined(process.env.RAZORPAY_KEY_ID),
+    RAZORPAY_KEY_SECRET: blankToUndefined(process.env.RAZORPAY_KEY_SECRET),
+    RAZORPAY_WEBHOOK_SECRET: blankToUndefined(process.env.RAZORPAY_WEBHOOK_SECRET),
   });
 
   if (!parsed.success) {

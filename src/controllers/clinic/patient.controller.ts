@@ -9,6 +9,8 @@ export function createPatientController(queue: QueueService, actor: ActorFn) {
     patients: async (header: string | undefined, query: string) => queue.patients(await actor(header), query),
     patientDetail: async (header: string | undefined, patientId: string) =>
       queue.patientDetail(await actor(header), patientId),
+    setRecall: async (header: string | undefined, patientId: string, everyMonths: number | null) =>
+      queue.setRecall(await actor(header), patientId, everyMonths),
     revealPhone: async (header: string | undefined, patientId: string) =>
       queue.revealPhone(await actor(header), patientId),
     createPatient: async (

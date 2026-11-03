@@ -1,0 +1,102 @@
+import { randomUUID } from "node:crypto";
+import { planPeriodPrice, type BillingPeriodMonths, type ClinicPlan, type StaffRecord } from "../../domain.ts";
+import { clinicOf } from "../../lib/access.ts";
+import { AppError } from "../../lib/errors.ts";
+import { findClinicById, type ClinicRecord } from "../../repositories/clinic.repository.ts";
+import { claimPaymentPaid, findPayment, insertPayment, markPaymentMismatch } from "../../repositories/payment.repository.ts";
+import { applyPaidPlan } from "./plan-activation.ts";
+
+const LINK_LIFETIME_SECONDS = 7 * 24 * 60 * 60;
+
+export function onlinePaymentAvailable(clinic: Pick<ClinicRecord, "currency">) {
+  return Boolean(process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET && process.env.RAZORPAY_WEBHOOK_SECRET) && clinic.currency === "INR";
+}
+
+/** A hosted Razorpay page. It needs no login, so an owner already locked out can still renew. */
+export async function createPaymentLink(
+  clinic: ClinicRecord,
+  plan: ClinicPlan,
+  months: BillingPeriodMonths,
+  customer: { name: string; email: string },
+): Promise<string> {
+  if (!onlinePaymentAvailable(clinic)) throw new AppError(400, "Online payment is not available for this clinic. Ask ClinicTurn to renew.");
+  const amountPaise = planPeriodPrice(plan, "INR", months) * 100;
+  const label = plan.charAt(0).toUpperCase() + plan.slice(1);
+  const appBase = (process.env.CLINIC_APP_URL || "http://localhost:3002").replace(/\/$/, "");
+  const credentials = Buffer.from(`${process.env.RAZORPAY_KEY_ID}:${process.env.RAZORPAY_KEY_SECRET}`).toString("base64");
+  const response = await fetch("https://api.razorpay.com/v1/payment_links", {
+    method: "POST",
+    headers: { Authorization: `Basic ${credentials}`, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      amount: amountPaise,
+      currency: "INR",
+      accept_partial: false,
+      expire_by: Math.floor(Date.now() / 1000) + LINK_LIFETIME_SECONDS,
+      reference_id: randomUUID().replaceAll("-", "").slice(0, 32),
+      description: `ClinicTurn ${label} plan, ${months === 12 ? "1 year" : "1 month"}`,
+      customer: { name: customer.name, email: customer.email },
+      notify: { sms: false, email: false },
+      reminder_enable: false,
+      callback_url: `${appBase}/login`,
+      callback_method: "get",
+    }),
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (!response.ok) {
+    console.error(`Razorpay payment link failed: status ${response.status}`);
+    throw new AppError(502, "The payment page could not be opened. Please try again.");
+  }
+  const link = (await response.json()) as { id?: string; short_url?: string };
+  if (!link.id || !link.short_url) throw new AppError(502, "The payment page could not be opened. Please try again.");
+  await insertPayment({ id: link.id, clinicId: clinic.id, plan, months, amountPaise });
+  return link.short_url;
+}
+
+export function createPaymentService() {
+  return {
+    async paymentLink(staff: StaffRecord, plan: ClinicPlan, months: BillingPeriodMonths) {
+      if (staff.role !== "owner") throw new AppError(403, "Only the clinic owner can pay for a plan");
+      const clinic = await findClinicById(clinicOf(staff));
+      if (!clinic) throw new AppError(404, "Clinic not found");
+      return { url: await createPaymentLink(clinic, plan, months, { name: staff.name, email: staff.email }) };
+    },
+
+    /** Handles a signature-checked Razorpay event. The plan comes from our own row, never the event. */
+    async handleWebhook(event: unknown) {
+      const parsed = event as {
+        event?: string;
+        payload?: {
+          payment_link?: { entity?: { id?: string; amount_paid?: number } };
+          payment?: { entity?: { id?: string } };
+        };
+      };
+      if (parsed.event !== "payment_link.paid") return { ok: true as const };
+      const link = parsed.payload?.payment_link?.entity;
+      if (!link?.id) return { ok: true as const };
+      const row = await findPayment(link.id);
+      if (!row) {
+        console.error("Razorpay event for an unknown payment link");
+        return { ok: true as const };
+      }
+      const { pushAdminInbox } = await import("../inbox.notify.ts");
+      if (link.amount_paid !== row.amountPaise) {
+        await markPaymentMismatch(row.id);
+        await pushAdminInbox({
+          clinicId: row.clinicId,
+          type: "plan",
+          title: "Payment amount did not match",
+          body: "A Razorpay payment link was paid with a different amount. The plan was not changed.",
+          href: `/clinics/${row.clinicId}`,
+        });
+        return { ok: true as const };
+      }
+      const paymentId = parsed.payload?.payment?.entity?.id ?? null;
+      if (!(await claimPaymentPaid(row.id, paymentId))) return { ok: true as const };
+      await applyPaidPlan(row.clinicId, row.plan, row.months, "Paid online", {
+        amount: row.amountPaise / 100,
+        ref: paymentId ?? row.id,
+      });
+      return { ok: true as const };
+    },
+  };
+}

@@ -142,7 +142,7 @@ export function registerQueueRoutes(app: AppInstance, controller: QueueControlle
     {
       schema: {
         params: z.object({ doctorId: z.string() }),
-        body: z.object({ minutes: z.number().int().min(5).max(180) }),
+        body: z.object({ minutes: z.number().int().min(0).max(180) }),
         response: { 200: sentResponseSchema },
       },
     },

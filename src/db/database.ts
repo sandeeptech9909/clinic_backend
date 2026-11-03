@@ -55,14 +55,17 @@ export async function openDatabase(options: { uri?: string; ephemeral?: boolean 
     });
     client = new MongoClient(localServer.getUri("clinic_queue"));
   } else if (options.uri) {
-    const probe = new MongoClient(options.uri, { serverSelectionTimeoutMS: 1500 });
+    const isLocalUri = options.uri.includes("127.0.0.1") || options.uri.includes("localhost");
+    // This client stays in use after startup. A hosted cluster needs longer to connect and to fail
+    // over, while a missing local server should fall through to the embedded one quickly.
+    const probe = new MongoClient(options.uri, { serverSelectionTimeoutMS: isLocalUri ? 1500 : 15_000 });
     try {
       await probe.connect();
       await probe.db("clinic_queue").command({ ping: 1 });
       client = probe;
     } catch {
       await probe.close().catch(() => undefined);
-      if (options.uri.includes("127.0.0.1") || options.uri.includes("localhost")) {
+      if (isLocalUri) {
         if (process.env.NODE_ENV === "production") {
           throw new Error("MONGODB_URI is missing. Set the Atlas connection string");
         }
@@ -190,6 +193,8 @@ async function ensureIndexes() {
             "chamber_handoff",
             "prescription_summary",
             "follow_up_recall",
+            "no_show_rebook",
+            "refill_reminder",
           ],
         },
       },
@@ -200,6 +205,15 @@ async function ensureIndexes() {
     { unique: true, partialFilterExpression: { direction: "in", waMessageId: { $type: "string" } } },
   );
   await collection<Document & { _id: string }>("messages").createIndex({ clinicId: 1, createdAt: -1 });
+  await collection<Document & { _id: string }>("appointments").createIndex(
+    { clinicId: 1, refillStatus: 1, refillDueDate: 1 },
+    { partialFilterExpression: { refillStatus: "pending" } },
+  );
+  await collection<Document & { _id: string }>("patients").createIndex(
+    { clinicId: 1, nextRecallDate: 1 },
+    { partialFilterExpression: { nextRecallDate: { $type: "string" } } },
+  );
+  await collection<Document & { _id: string }>("payments").createIndex({ clinicId: 1, createdAt: -1 });
   await collection<Document & { _id: string }>("password_resets").createIndex({ tokenHash: 1 }, { unique: true });
   await collection<Document & { _id: string }>("password_resets").createIndex({ staffId: 1, usedAt: 1 });
   await collection<Document & { _id: string }>("support_tickets").createIndex({ clinicId: 1, updatedAt: -1 });

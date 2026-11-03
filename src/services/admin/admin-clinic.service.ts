@@ -14,8 +14,9 @@ import { applyPlanCompliance } from "../../lib/plan-compliance.ts";
 import { daysUntilPlanEnd, getEffectiveSubscriptionStatus, getTrialDaysRemaining, isTrialExpired } from "../../lib/subscription.ts";
 import { hashPassword, temporaryPassword } from "../../lib/password.ts";
 import { toE164 } from "../../lib/phone.ts";
-import { isValidIsoDate, isValidTimeZone, timeToMinutes } from "../../lib/dates.ts";
+import { isValidIsoDate, isValidTimeZone, overlappingShiftDay, timeToMinutes } from "../../lib/dates.ts";
 import { sendPlanDecisionEmail } from "../email/mail.service.ts";
+import { applyPaidPlan } from "../clinic/plan-activation.ts";
 import {
   findClinicById,
   findClinicBySlug,
@@ -171,6 +172,7 @@ export function createAdminClinicService() {
         }
       }
       // Delete-then-insert must be all or nothing, otherwise a failure leaves the doctor with no schedule.
+      if (overlappingShiftDay(rows) !== null) throw new AppError(400, "Two shifts on the same day cannot overlap");
       await transaction(() => replaceSchedules(doctorId, rows));
       return { ok: true as const };
     },
@@ -472,50 +474,7 @@ export function createAdminClinicService() {
       billingMonths: BillingPeriodMonths,
       askedBy: string,
     ) {
-      const clinic = await findClinicById(clinicId);
-      if (!clinic) throw new AppError(404, "Clinic not found");
-      const planExpiresAt = planExpiresAtFromMonths(billingMonths);
-      await updateClinic(clinicId, {
-        plan,
-        subscriptionStatus: "active",
-        trialEndsAt: null,
-        trialDays: 0,
-        billingPeriodMonths: billingMonths,
-        planExpiresAt,
-        planRequest: null,
-        planChosenAt: clinic.needsPlanChoice ? new Date().toISOString() : undefined,
-        status: "active",
-        statusReason: null,
-      });
-      await applyPlanCompliance(clinicId);
-      const label = plan === "enterprise" ? "Enterprise" : plan === "pro" ? "Pro" : "Starter";
-      const periodLabel = billingMonths === 12 ? "1 year" : "1 month";
-      const directory = await listDirectory();
-      const owner = directory.find((row) => row.clinicId === clinicId && row.role === "owner");
-      if (owner?.email) {
-        await sendPlanDecisionEmail({
-          to: owner.email,
-          name: owner.name,
-          clinicName: clinic.name,
-          plan: `${label} (${periodLabel})`,
-          accepted: true,
-        });
-      }
-      const { pushClinicInbox, pushAdminInbox } = await import("../inbox.notify.ts");
-      await pushClinicInbox({
-        clinicId,
-        type: "plan",
-        title: "Plan approved",
-        body: `${clinic.name} is on ${label} for ${periodLabel}.`,
-        href: "/app/settings",
-      });
-      await pushAdminInbox({
-        clinicId,
-        type: "plan",
-        title: "Plan approved",
-        body: `${askedBy} — ${clinic.name} is on ${label} for ${periodLabel}.`,
-        href: `/clinics/${clinicId}`,
-      });
+      await applyPaidPlan(clinicId, plan, billingMonths, askedBy);
       return this.clinic(staff, clinicId);
     },
     async declinePlanRequest(staff: StaffRecord, clinicId: string) {

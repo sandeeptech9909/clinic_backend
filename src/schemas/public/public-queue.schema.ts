@@ -25,6 +25,6 @@ export const publicQueueResponseSchema = z.object({
     )
     .optional(),
   yourToken: z
-    .object({ tokenNo: z.number(), status: z.string(), position: z.number() })
+    .object({ tokenNo: z.number(), status: z.string(), position: z.number(), estWaitMinutes: z.number().nullable().optional() })
     .nullable(),
 });
