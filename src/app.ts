@@ -1,4 +1,5 @@
 import cors from "@fastify/cors";
+import { PASSWORD_RULE_MESSAGES } from "./lib/validation.ts";
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "@fastify/type-provider-zod";
 import Fastify from "fastify";
 import type { Env } from "./config/env.ts";
@@ -41,8 +42,12 @@ export async function buildApp(env: Env) {
 
   const app = Fastify({
     // Needed so rate limits see the real client IP behind a load balancer. Off unless configured,
-    // because trusting X-Forwarded-For without a proxy lets clients spoof their address.
-    trustProxy: env.TRUST_PROXY,
+    // because trusting X-Forwarded-For without a proxy lets clients spoof their address. A hop count
+    // (TRUST_PROXY=1 behind one platform proxy) trusts only the address that proxy added.
+    trustProxy:
+      typeof env.TRUST_PROXY === "number"
+        ? ((hops: number) => (_address: string, hop: number) => hop < hops)(env.TRUST_PROXY)
+        : env.TRUST_PROXY,
     logger: {
       serializers: {
         req(request) {
@@ -87,7 +92,10 @@ export async function buildApp(env: Env) {
       typeof error === "object" && error !== null && "statusCode" in error && typeof error.statusCode === "number"
         ? error.statusCode
         : 500;
-    if (statusCode < 500) return reply.status(statusCode).send({ error: "Invalid request" });
+    // A password rule is the one validation message worth showing: the person can act on it.
+    const issues = typeof error === "object" && error !== null && "validation" in error && Array.isArray(error.validation) ? error.validation : [];
+    const rule = issues.map((issue: { message?: string }) => issue.message ?? "").find((message: string) => PASSWORD_RULE_MESSAGES.has(message));
+    if (statusCode < 500) return reply.status(statusCode).send({ error: rule ?? "Invalid request" });
     request.log.error({ statusCode, message: error instanceof Error ? error.message : "request failed" });
     return reply.status(500).send({ error: "Something went wrong" });
   });

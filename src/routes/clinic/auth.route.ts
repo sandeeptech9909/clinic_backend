@@ -1,4 +1,5 @@
 import { z } from "zod/v4";
+import { clientIp } from "../../lib/client-ip.ts";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import type { AppInstance } from "../types.ts";
 import { assertRateLimit, resetRateLimit } from "../../lib/rate-limit.ts";
@@ -36,7 +37,7 @@ export function registerAuthRoutes(app: AppInstance, controller: AuthController)
     },
     async (request, reply) => {
       const accountKey = `login:acct:${request.body.email.trim().toLowerCase()}`;
-      await assertRateLimit(`login:ip:${request.ip}`, 30, 10 * 60_000);
+      await assertRateLimit(`login:ip:${clientIp(request)}`, 30, 10 * 60_000);
       await assertRateLimit(accountKey, 8, 10 * 60_000);
       const result = await controller.login(request.body.email, request.body.password);
       await resetRateLimit(accountKey);
@@ -65,7 +66,7 @@ export function registerAuthRoutes(app: AppInstance, controller: AuthController)
       },
     },
     async (request) => {
-      await assertRateLimit(`register:ip:${request.ip}`, 10, 60 * 60_000);
+      await assertRateLimit(`register:ip:${clientIp(request)}`, 10, 60 * 60_000);
       return controller.register(request.body);
     },
   );
@@ -79,7 +80,7 @@ export function registerAuthRoutes(app: AppInstance, controller: AuthController)
       },
     },
     async (request, reply) => {
-      await assertRateLimit(`verify:ip:${request.ip}`, 20, 60 * 60_000);
+      await assertRateLimit(`verify:ip:${clientIp(request)}`, 20, 60 * 60_000);
       const result = await controller.verifyEmail(request.body.token, request.body.password);
       if ("token" in result && result.token) setSession(reply, result.token, request);
       return result;
@@ -95,7 +96,7 @@ export function registerAuthRoutes(app: AppInstance, controller: AuthController)
       },
     },
     async (request, reply) => {
-      await assertRateLimit(`verify-code:ip:${request.ip}`, 20, 10 * 60_000);
+      await assertRateLimit(`verify-code:ip:${clientIp(request)}`, 20, 10 * 60_000);
       await assertRateLimit(`verify-code:acct:${request.body.email.trim().toLowerCase()}`, 8, 10 * 60_000);
       const result = await controller.verifyEmailCode(request.body.email, request.body.code);
       if ("token" in result && result.token) setSession(reply, result.token, request);
@@ -112,7 +113,7 @@ export function registerAuthRoutes(app: AppInstance, controller: AuthController)
       },
     },
     async (request, reply) => {
-      await assertRateLimit(`setup:ip:${request.ip}`, 10, 60 * 60_000);
+      await assertRateLimit(`setup:ip:${clientIp(request)}`, 10, 60 * 60_000);
       const result = await controller.setupPassword(request.body.setupToken, request.body.password);
       setSession(reply, result.token, request);
       return result;
@@ -128,7 +129,7 @@ export function registerAuthRoutes(app: AppInstance, controller: AuthController)
       },
     },
     async (request) => {
-      await assertRateLimit(`register-status:ip:${request.ip}`, 30, 10 * 60_000);
+      await assertRateLimit(`register-status:ip:${clientIp(request)}`, 30, 10 * 60_000);
       return controller.registrationStatus(request.body.email);
     },
   );
@@ -142,7 +143,7 @@ export function registerAuthRoutes(app: AppInstance, controller: AuthController)
       },
     },
     async (request) => {
-      await assertRateLimit(`resend:ip:${request.ip}`, 8, 60 * 60_000);
+      await assertRateLimit(`resend:ip:${clientIp(request)}`, 8, 60 * 60_000);
       await assertRateLimit(`resend:acct:${request.body.email.trim().toLowerCase()}`, 5, 60 * 60_000);
       return controller.resendVerification(request.body.email);
     },
@@ -163,7 +164,7 @@ export function registerAuthRoutes(app: AppInstance, controller: AuthController)
       },
     },
     async (request, reply) => {
-      await assertRateLimit(`password:ip:${request.ip}`, 10, 60 * 60_000);
+      await assertRateLimit(`password:ip:${clientIp(request)}`, 10, 60 * 60_000);
       const result = await controller.changePassword(
         request.headers.authorization || request.headers.cookie,
         request.body.currentPassword,
@@ -183,7 +184,7 @@ export function registerAuthRoutes(app: AppInstance, controller: AuthController)
       },
     },
     async (request) => {
-      await assertRateLimit(`forgot:ip:${request.ip}`, 8, 60 * 60_000);
+      await assertRateLimit(`forgot:ip:${clientIp(request)}`, 8, 60 * 60_000);
       await assertRateLimit(`forgot:acct:${request.body.email.trim().toLowerCase()}`, 5, 60 * 60_000);
       return controller.requestPasswordReset(request.body.email);
     },
@@ -198,7 +199,7 @@ export function registerAuthRoutes(app: AppInstance, controller: AuthController)
       },
     },
     async (request, reply) => {
-      await assertRateLimit(`reset:ip:${request.ip}`, 10, 60 * 60_000);
+      await assertRateLimit(`reset:ip:${clientIp(request)}`, 10, 60 * 60_000);
       const result = await controller.resetPassword(request.body.token, request.body.nextPassword);
       setSession(reply, result.token, request);
       return result;

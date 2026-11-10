@@ -19,21 +19,31 @@ export const optionalHttpUrl = z
 
 export const timeZoneField = z.string().max(64).refine(isValidTimeZone, "Unknown time zone");
 
+const PASSWORD_RULES = {
+  length: "Password: use 8 to 128 characters.",
+  lower: "Password: add a lowercase letter.",
+  upper: "Password: add an uppercase letter.",
+  number: "Password: add a number.",
+  symbol: "Password: add a symbol, such as ! or @.",
+} as const;
+
+/** Rule messages safe to show the person typing, even when they come back as a validation error. */
+export const PASSWORD_RULE_MESSAGES = new Set<string>(Object.values(PASSWORD_RULES));
+
 /** First clinic password: length, both letter cases, a number, and a symbol. */
 export function clinicPasswordError(password: string): string | null {
-  if (password.length < 8 || password.length > 128) return "Use 8 to 128 characters.";
-  if (!/[a-z]/.test(password)) return "Add a lowercase letter.";
-  if (!/[A-Z]/.test(password)) return "Add an uppercase letter.";
-  if (!/[0-9]/.test(password)) return "Add a number.";
-  if (!/[^A-Za-z0-9]/.test(password)) return "Add a symbol, such as ! or @.";
+  if (password.length < 8 || password.length > 128) return PASSWORD_RULES.length;
+  if (!/[a-z]/.test(password)) return PASSWORD_RULES.lower;
+  if (!/[A-Z]/.test(password)) return PASSWORD_RULES.upper;
+  if (!/[0-9]/.test(password)) return PASSWORD_RULES.number;
+  if (!/[^A-Za-z0-9]/.test(password)) return PASSWORD_RULES.symbol;
   return null;
 }
 
 /** Same strength rules for setup, reset, change, and admin-created passwords. */
 export const passwordField = z
   .string()
-  .min(8)
-  .max(128)
+  // Length is checked by clinicPasswordError, so the person sees the same sentence for every rule.
   .superRefine((value, ctx) => {
     const problem = clinicPasswordError(value);
     if (problem) ctx.addIssue({ code: "custom", message: problem });

@@ -1,4 +1,5 @@
 import { z } from "zod/v4";
+import { clientIp } from "../../lib/client-ip.ts";
 import type { AppInstance } from "../types.ts";
 import { AppError } from "../../lib/errors.ts";
 import { safeEqual, verifyMetaSignature } from "../../lib/crypto.ts";
@@ -50,7 +51,7 @@ export function registerWhatsAppRoutes(
       },
     },
     async (request) => {
-      await assertRateLimit(`webhook:${request.ip}`, 600, 60_000);
+      await assertRateLimit(`webhook:${clientIp(request)}`, 600, 60_000);
       if (options.appSecret) {
         const signature = request.headers["x-hub-signature-256"];
         const header = Array.isArray(signature) ? signature[0] : signature;

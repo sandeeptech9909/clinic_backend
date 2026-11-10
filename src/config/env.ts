@@ -17,7 +17,10 @@ const envSchema = z.object({
   CRON_INTERVAL_MINUTES: z.number().int().min(0).max(1440),
   MONGODB_URI: z.string().min(1),
   REDIS_URL: z.string().min(1),
-  TRUST_PROXY: z.boolean(),
+  /** false, true (trust every hop; avoid in production), or how many proxies sit in front of the API. */
+  TRUST_PROXY: z.union([z.boolean(), z.number().int().min(1).max(10)]),
+  /** Shared with the clinic app's server so it can pass the real visitor IP through its /backend proxy. */
+  PROXY_SHARED_SECRET: z.string().min(24).optional(),
   PUBLIC_QUEUE_EXPOSE_NAMES: z.boolean(),
   BOOTSTRAP_ADMIN_EMAIL: z.email().optional(),
   BOOTSTRAP_ADMIN_PASSWORD: z.string().min(12).optional(),
@@ -43,6 +46,13 @@ export type Env = z.infer<typeof envSchema>;
 function blankToUndefined(value: string | undefined) {
   if (value === undefined || value.trim() === "") return undefined;
   return value;
+}
+
+/** "1".."10" counts proxy hops; "true"/"false" as before. A hop count stops clients spoofing X-Forwarded-For. */
+function trustProxy(value: string | undefined): boolean | number {
+  const trimmed = value?.trim() ?? "";
+  if (/^\d+$/.test(trimmed)) return Math.max(1, Math.min(10, Number(trimmed)));
+  return flag(trimmed);
 }
 
 function flag(value: string | undefined) {
@@ -152,7 +162,8 @@ export function loadEnv(): Env {
     CRON_INTERVAL_MINUTES: cronInterval(process.env.CRON_INTERVAL_MINUTES),
     MONGODB_URI: process.env.MONGODB_URI ?? "mongodb://127.0.0.1:27017/clinic_queue?replicaSet=testset",
     REDIS_URL: resolveRedisUrl(process.env),
-    TRUST_PROXY: flag(process.env.TRUST_PROXY),
+    TRUST_PROXY: trustProxy(process.env.TRUST_PROXY),
+    PROXY_SHARED_SECRET: blankToUndefined(process.env.PROXY_SHARED_SECRET),
     PUBLIC_QUEUE_EXPOSE_NAMES: flag(process.env.PUBLIC_QUEUE_EXPOSE_NAMES),
     BOOTSTRAP_ADMIN_EMAIL: blankToUndefined(process.env.BOOTSTRAP_ADMIN_EMAIL),
     BOOTSTRAP_ADMIN_PASSWORD: blankToUndefined(process.env.BOOTSTRAP_ADMIN_PASSWORD),

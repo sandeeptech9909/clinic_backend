@@ -1,4 +1,5 @@
 import { z } from "zod/v4";
+import { clientIp } from "../../lib/client-ip.ts";
 import type { AppInstance } from "../types.ts";
 import { assertRateLimit } from "../../lib/rate-limit.ts";
 import type { createCreditsController } from "../../controllers/clinic/credits.controller.ts";
@@ -20,7 +21,7 @@ export function registerCreditsRoutes(app: AppInstance, controller: CreditsContr
       },
     },
     async (request) => {
-      await assertRateLimit(`billing:ip:${request.ip}`, 12, 10 * 60_000);
+      await assertRateLimit(`billing:ip:${clientIp(request)}`, 12, 10 * 60_000);
       return controller.buy(request.headers.authorization, request.body.packId);
     },
   );

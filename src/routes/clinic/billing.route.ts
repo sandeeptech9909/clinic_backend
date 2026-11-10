@@ -1,4 +1,5 @@
 import { z } from "zod/v4";
+import { clientIp } from "../../lib/client-ip.ts";
 import type { AppInstance } from "../types.ts";
 import { assertRateLimit } from "../../lib/rate-limit.ts";
 import { settingsResponseSchema } from "../../schemas/clinic/auth.schema.ts";
@@ -18,7 +19,7 @@ export function registerBillingRoutes(app: AppInstance, controller: BillingContr
       },
     },
     async (request) => {
-      await assertRateLimit(`billing:ip:${request.ip}`, 12, 10 * 60_000);
+      await assertRateLimit(`billing:ip:${clientIp(request)}`, 12, 10 * 60_000);
       return controller.subscribe(request.headers.authorization, request.body.plan);
     },
   );
@@ -32,7 +33,7 @@ export function registerBillingRoutes(app: AppInstance, controller: BillingContr
       },
     },
     async (request) => {
-      await assertRateLimit(`billing:ip:${request.ip}`, 12, 10 * 60_000);
+      await assertRateLimit(`billing:ip:${clientIp(request)}`, 12, 10 * 60_000);
       return controller.paymentLink(request.headers.authorization, request.body.plan, request.body.months);
     },
   );
@@ -41,7 +42,7 @@ export function registerBillingRoutes(app: AppInstance, controller: BillingContr
     "/billing/razorpay/webhook",
     { schema: { body: z.unknown(), response: { 200: z.object({ ok: z.literal(true) }) } } },
     async (request) => {
-      await assertRateLimit(`razorpay:ip:${request.ip}`, 300, 60_000);
+      await assertRateLimit(`razorpay:ip:${clientIp(request)}`, 300, 60_000);
       const secret = process.env.RAZORPAY_WEBHOOK_SECRET;
       if (!secret) throw new AppError(503, "Webhook is not configured");
       const signature = request.headers["x-razorpay-signature"];
