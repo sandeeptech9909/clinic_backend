@@ -74,7 +74,7 @@ export const settingsResponseSchema = staffSchema.extend({
       allowPrioritySupport: z.boolean().default(false),
       allowStaffInbox: z.boolean().default(false),
       allowReceptionistLogins: z.boolean().default(false),
-      monthlyPrice: z.number().default(1999),
+      monthlyPrice: z.number().default(2499),
       planMessages: z.object({ starter: z.number(), pro: z.number(), enterprise: z.number() }).optional(),
       planPrices: z
         .object({
