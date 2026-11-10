@@ -1,7 +1,8 @@
 import { z } from "zod/v4";
-import type { FastifyRequest } from "fastify";
+import type { FastifyReply, FastifyRequest } from "fastify";
 import type { AppInstance } from "../types.ts";
 import { assertRateLimit, resetRateLimit } from "../../lib/rate-limit.ts";
+import { clearSessionCookies, sessionCookie } from "../../lib/session-cookie.ts";
 import { emailField, passwordField } from "../../lib/validation.ts";
 import { okResponseSchema } from "../../schemas/common.schema.ts";
 import {
@@ -16,11 +17,12 @@ import type { createAuthController } from "../../controllers/clinic/auth.control
 
 type AuthController = ReturnType<typeof createAuthController>;
 
-const SESSION_SECONDS = 7 * 24 * 60 * 60; // matches the token lifetime in lib/token.ts
+function setSession(reply: FastifyReply, token: string, request: FastifyRequest) {
+  reply.header("Set-Cookie", sessionCookie(token, request));
+}
 
-function sessionCookie(token: string, request: FastifyRequest) {
-  const secure = request.protocol === "https" ? "; Secure" : "";
-  return `clinic-token=${encodeURIComponent(token)}; Path=/; Max-Age=${SESSION_SECONDS}; SameSite=Lax${secure}`;
+function clearSession(reply: FastifyReply, request: FastifyRequest) {
+  reply.header("Set-Cookie", clearSessionCookies(request));
 }
 
 export function registerAuthRoutes(app: AppInstance, controller: AuthController) {
@@ -33,15 +35,24 @@ export function registerAuthRoutes(app: AppInstance, controller: AuthController)
       },
     },
     async (request, reply) => {
-      // Throttle by address and by account, so one address cannot spray many accounts and
-      // many addresses cannot grind one account.
       const accountKey = `login:acct:${request.body.email.trim().toLowerCase()}`;
-      assertRateLimit(`login:ip:${request.ip}`, 30, 10 * 60_000);
-      assertRateLimit(accountKey, 8, 10 * 60_000);
+      await assertRateLimit(`login:ip:${request.ip}`, 30, 10 * 60_000);
+      await assertRateLimit(accountKey, 8, 10 * 60_000);
       const result = await controller.login(request.body.email, request.body.password);
-      resetRateLimit(accountKey);
-      reply.header("Set-Cookie", sessionCookie(result.token, request));
+      await resetRateLimit(accountKey);
+      setSession(reply, result.token, request);
       return result;
+    },
+  );
+
+  app.post(
+    "/auth/logout",
+    {
+      schema: { response: { 200: okResponseSchema } },
+    },
+    async (request, reply) => {
+      clearSession(reply, request);
+      return { ok: true as const };
     },
   );
 
@@ -53,10 +64,9 @@ export function registerAuthRoutes(app: AppInstance, controller: AuthController)
         response: { 200: registerClinicResponseSchema },
       },
     },
-    async (request, reply) => {
-      assertRateLimit(`register:ip:${request.ip}`, 10, 60 * 60_000);
-      const result = await controller.register(request.body);
-      return result;
+    async (request) => {
+      await assertRateLimit(`register:ip:${request.ip}`, 10, 60 * 60_000);
+      return controller.register(request.body);
     },
   );
 
@@ -69,9 +79,9 @@ export function registerAuthRoutes(app: AppInstance, controller: AuthController)
       },
     },
     async (request, reply) => {
-      assertRateLimit(`verify:ip:${request.ip}`, 20, 60 * 60_000);
+      await assertRateLimit(`verify:ip:${request.ip}`, 20, 60 * 60_000);
       const result = await controller.verifyEmail(request.body.token, request.body.password);
-      if ("token" in result && result.token) reply.header("Set-Cookie", sessionCookie(result.token, request));
+      if ("token" in result && result.token) setSession(reply, result.token, request);
       return result;
     },
   );
@@ -85,10 +95,10 @@ export function registerAuthRoutes(app: AppInstance, controller: AuthController)
       },
     },
     async (request, reply) => {
-      assertRateLimit(`verify-code:ip:${request.ip}`, 20, 10 * 60_000);
-      assertRateLimit(`verify-code:acct:${request.body.email.trim().toLowerCase()}`, 8, 10 * 60_000);
+      await assertRateLimit(`verify-code:ip:${request.ip}`, 20, 10 * 60_000);
+      await assertRateLimit(`verify-code:acct:${request.body.email.trim().toLowerCase()}`, 8, 10 * 60_000);
       const result = await controller.verifyEmailCode(request.body.email, request.body.code);
-      if ("token" in result && result.token) reply.header("Set-Cookie", sessionCookie(result.token, request));
+      if ("token" in result && result.token) setSession(reply, result.token, request);
       return result;
     },
   );
@@ -102,9 +112,9 @@ export function registerAuthRoutes(app: AppInstance, controller: AuthController)
       },
     },
     async (request, reply) => {
-      assertRateLimit(`setup:ip:${request.ip}`, 10, 60 * 60_000);
+      await assertRateLimit(`setup:ip:${request.ip}`, 10, 60 * 60_000);
       const result = await controller.setupPassword(request.body.setupToken, request.body.password);
-      reply.header("Set-Cookie", sessionCookie(result.token, request));
+      setSession(reply, result.token, request);
       return result;
     },
   );
@@ -118,7 +128,7 @@ export function registerAuthRoutes(app: AppInstance, controller: AuthController)
       },
     },
     async (request) => {
-      assertRateLimit(`register-status:ip:${request.ip}`, 30, 10 * 60_000);
+      await assertRateLimit(`register-status:ip:${request.ip}`, 30, 10 * 60_000);
       return controller.registrationStatus(request.body.email);
     },
   );
@@ -132,8 +142,8 @@ export function registerAuthRoutes(app: AppInstance, controller: AuthController)
       },
     },
     async (request) => {
-      assertRateLimit(`resend:ip:${request.ip}`, 8, 60 * 60_000);
-      assertRateLimit(`resend:acct:${request.body.email.trim().toLowerCase()}`, 5, 60 * 60_000);
+      await assertRateLimit(`resend:ip:${request.ip}`, 8, 60 * 60_000);
+      await assertRateLimit(`resend:acct:${request.body.email.trim().toLowerCase()}`, 5, 60 * 60_000);
       return controller.resendVerification(request.body.email);
     },
   );
@@ -153,13 +163,13 @@ export function registerAuthRoutes(app: AppInstance, controller: AuthController)
       },
     },
     async (request, reply) => {
-      assertRateLimit(`password:ip:${request.ip}`, 10, 60 * 60_000);
+      await assertRateLimit(`password:ip:${request.ip}`, 10, 60 * 60_000);
       const result = await controller.changePassword(
         request.headers.authorization || request.headers.cookie,
         request.body.currentPassword,
         request.body.nextPassword,
       );
-      reply.header("Set-Cookie", sessionCookie(result.token, request));
+      setSession(reply, result.token, request);
       return result;
     },
   );
@@ -173,8 +183,8 @@ export function registerAuthRoutes(app: AppInstance, controller: AuthController)
       },
     },
     async (request) => {
-      assertRateLimit(`forgot:ip:${request.ip}`, 8, 60 * 60_000);
-      assertRateLimit(`forgot:acct:${request.body.email.trim().toLowerCase()}`, 5, 60 * 60_000);
+      await assertRateLimit(`forgot:ip:${request.ip}`, 8, 60 * 60_000);
+      await assertRateLimit(`forgot:acct:${request.body.email.trim().toLowerCase()}`, 5, 60 * 60_000);
       return controller.requestPasswordReset(request.body.email);
     },
   );
@@ -188,9 +198,9 @@ export function registerAuthRoutes(app: AppInstance, controller: AuthController)
       },
     },
     async (request, reply) => {
-      assertRateLimit(`reset:ip:${request.ip}`, 10, 60 * 60_000);
+      await assertRateLimit(`reset:ip:${request.ip}`, 10, 60 * 60_000);
       const result = await controller.resetPassword(request.body.token, request.body.nextPassword);
-      reply.header("Set-Cookie", sessionCookie(result.token, request));
+      setSession(reply, result.token, request);
       return result;
     },
   );

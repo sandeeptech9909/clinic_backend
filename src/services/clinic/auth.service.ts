@@ -58,11 +58,11 @@ export function createAuthService(secret: string) {
       if (!staff) {
         // Keep timing close to a real password check so missing emails are not free.
         await verifyDecoyPassword(password);
-        throw new AppError(401, "No account found for this email");
+        throw new AppError(401, "Email or password is wrong");
       }
       const passwordOk = await verifyPasswordAsync(password, staff.passwordHash);
       if (!passwordOk) {
-        throw new AppError(401, "Password is wrong");
+        throw new AppError(401, "Email or password is wrong");
       }
       if (staff.role !== "superadmin" && staff.clinicId) {
         const clinic = await findClinicById(staff.clinicId);
@@ -132,6 +132,8 @@ export function createAuthService(secret: string) {
       if (currentPassword === nextPassword) {
         throw new AppError(400, "Choose a password that is different from the current one");
       }
+      const problem = clinicPasswordError(nextPassword);
+      if (problem) throw new AppError(400, problem);
       const latest = await findStaffById(staff.id);
       if (!latest) throw new AppError(401, "Sign in again");
       const currentOk = await verifyPasswordAsync(currentPassword, latest.passwordHash);
@@ -158,6 +160,8 @@ export function createAuthService(secret: string) {
       return { ok: true as const };
     },
     async resetPassword(token: string, nextPassword: string) {
+      const problem = clinicPasswordError(nextPassword);
+      if (problem) throw new AppError(400, problem);
       const staffId = await consumePasswordReset(token);
       if (!staffId) throw new AppError(400, "This reset link is invalid or has expired");
       const staff = await findStaffById(staffId);

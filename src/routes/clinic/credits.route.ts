@@ -20,7 +20,7 @@ export function registerCreditsRoutes(app: AppInstance, controller: CreditsContr
       },
     },
     async (request) => {
-      assertRateLimit(`billing:ip:${request.ip}`, 12, 10 * 60_000);
+      await assertRateLimit(`billing:ip:${request.ip}`, 12, 10 * 60_000);
       return controller.buy(request.headers.authorization, request.body.packId);
     },
   );

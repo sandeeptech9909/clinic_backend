@@ -61,7 +61,7 @@ export function createSupportService() {
     async create(staff: StaffRecord, input: { subject: string; body: string; category: SupportCategory }) {
       if (staff.role !== "owner") throw new AppError(403, "Only the owner can open a support ticket");
       const { clinicId, clinic } = await requireEnterprise(staff);
-      assertRateLimit(`support:clinic:${clinicId}`, 8, 10 * 60_000);
+      await assertRateLimit(`support:clinic:${clinicId}`, 8, 10 * 60_000);
       const ticket = await insertSupportTicket({
         id: randomUUID(),
         clinicId,

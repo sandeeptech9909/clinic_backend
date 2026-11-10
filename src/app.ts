@@ -17,6 +17,8 @@ import { createQueueService } from "./services/queue.service.ts";
 import { createWhatsAppProvider } from "./whatsapp/create-provider.ts";
 import { createStorageService } from "./services/storage/r2-storage.service.ts";
 import { ensureLocalRedis, stopLocalRedis } from "./infra/ensure-infra.ts";
+import { closeRateLimitRedis, configureRateLimitRedis } from "./lib/rate-limit.ts";
+import { promoteSessionCookie } from "./lib/session-cookie.ts";
 import { createReadStream, existsSync, statSync } from "node:fs";
 import { resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -117,12 +119,17 @@ export async function buildApp(env: Env) {
   });
 
   await ensureLocalRedis(env.REDIS_URL);
+  configureRateLimitRedis(env.REDIS_URL);
+  app.addHook("onRequest", async (request) => {
+    promoteSessionCookie(request);
+  });
   const jobs = createWhatsAppQueue(env.REDIS_URL);
   const notifications = createNotificationService(createWhatsAppProvider(env), env.APP_BASE_URL, jobs);
   const worker = startWhatsAppWorker(env.REDIS_URL, (messageId) => notifications.sendOne(messageId));
   app.addHook("onClose", async () => {
     await worker.close();
     await jobs.close();
+    await closeRateLimitRedis();
     await stopLocalRedis();
   });
   const booking = createBookingService(notifications);

@@ -905,7 +905,7 @@ export function createQueueService(
     async revealPhone(staff: StaffRecord, patientId: string) {
       // Desk (owner/reception) only — doctors must not unmask the whole clinic directory.
       assertDesk(staff);
-      assertRateLimit(`reveal:${staff.id}`, 60, 60 * 60_000);
+      await assertRateLimit(`reveal:${staff.id}`, 60, 60 * 60_000);
       const patient = await findPatient(clinicOf(staff), patientId);
       if (!patient) throw new AppError(404, "Patient not found");
       await writeAudit({
@@ -971,6 +971,8 @@ export function createQueueService(
       if (!row?.digitalRx || !row.patientPhone) return null;
       const clinic = await findClinicById(row.clinicId);
       if (!clinic || clinic.deletedAt) return null;
+      const patient = await findPatient(row.clinicId, row.patientId);
+      if (!patient) return null;
       return renderPrescriptionPdf({ clinic, appointment: row, rx: row.digitalRx });
     },
 

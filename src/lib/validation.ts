@@ -19,8 +19,6 @@ export const optionalHttpUrl = z
 
 export const timeZoneField = z.string().max(64).refine(isValidTimeZone, "Unknown time zone");
 
-export const passwordField = z.string().min(8).max(128);
-
 /** First clinic password: length, both letter cases, a number, and a symbol. */
 export function clinicPasswordError(password: string): string | null {
   if (password.length < 8 || password.length > 128) return "Use 8 to 128 characters.";
@@ -30,6 +28,16 @@ export function clinicPasswordError(password: string): string | null {
   if (!/[^A-Za-z0-9]/.test(password)) return "Add a symbol, such as ! or @.";
   return null;
 }
+
+/** Same strength rules for setup, reset, change, and admin-created passwords. */
+export const passwordField = z
+  .string()
+  .min(8)
+  .max(128)
+  .superRefine((value, ctx) => {
+    const problem = clinicPasswordError(value);
+    if (problem) ctx.addIssue({ code: "custom", message: problem });
+  });
 export const emailField = z.string().max(254).pipe(z.email());
 
 /** A real calendar date written as YYYY-MM-DD. */

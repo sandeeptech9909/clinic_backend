@@ -50,7 +50,7 @@ export function registerWhatsAppRoutes(
       },
     },
     async (request) => {
-      assertRateLimit(`webhook:${request.ip}`, 600, 60_000);
+      await assertRateLimit(`webhook:${request.ip}`, 600, 60_000);
       if (options.appSecret) {
         const signature = request.headers["x-hub-signature-256"];
         const header = Array.isArray(signature) ? signature[0] : signature;

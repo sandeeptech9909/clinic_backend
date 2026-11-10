@@ -19,7 +19,7 @@ export function registerPublicQueueRoutes(app: AppInstance, controller: PublicQu
     },
     async (request) => {
       // Many patients share one clinic Wi-Fi address, so this is per address and generous.
-      assertRateLimit(`public:${request.ip}`, 240, 60_000);
+      await assertRateLimit(`public:${request.ip}`, 240, 60_000);
       return controller.publicQueue(request.params.clinicSlug, request.params.doctorId, request.query.token);
     },
   );
@@ -29,7 +29,7 @@ export function registerPublicQueueRoutes(app: AppInstance, controller: PublicQu
     // In the query string: the router caps path parameters at 100 characters, and request logs drop the query.
     { schema: { querystring: z.object({ token: z.string().min(20).max(400) }) } },
     async (request, reply) => {
-      assertRateLimit(`rx:${request.ip}`, 60, 60_000);
+      await assertRateLimit(`rx:${request.ip}`, 60, 60_000);
       const pdf = await controller.prescriptionPdf(request.query.token);
       if (!pdf) throw new AppError(404, "This prescription link is not valid");
       return reply
@@ -48,7 +48,7 @@ export function registerPublicQueueRoutes(app: AppInstance, controller: PublicQu
       },
     },
     async (request) => {
-      assertRateLimit(`public:${request.ip}`, 240, 60_000);
+      await assertRateLimit(`public:${request.ip}`, 240, 60_000);
       return controller.publicTv(request.params.clinicSlug, request.params.doctorId);
     },
   );
@@ -64,7 +64,7 @@ export function registerPublicQueueRoutes(app: AppInstance, controller: PublicQu
     },
     async (request) => {
       // Many patients share one clinic Wi-Fi address, so this is per address and generous.
-      assertRateLimit(`public:${request.ip}`, 240, 60_000);
+      await assertRateLimit(`public:${request.ip}`, 240, 60_000);
       return controller.publicQueue(request.params.clinicSlug, undefined, request.query.token);
     },
   );

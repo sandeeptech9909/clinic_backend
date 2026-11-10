@@ -161,9 +161,30 @@ export async function searchPatients(clinicId: string, query: string) {
 }
 
 export async function softDeletePatient(clinicId: string, patientId: string, deletedAt: string) {
+  // Redact PII on delete so soft-delete is a privacy erase, not only a hide flag.
   await collection<PatientDoc>("patients").updateOne(
     { _id: patientId, clinicId, deletedAt: null },
-    { $set: { deletedAt } },
+    {
+      $set: {
+        deletedAt,
+        name: "Deleted patient",
+        nameKey: `deleted:${patientId}`,
+        firstName: null,
+        lastName: null,
+        gender: null,
+        phoneE164: "",
+        age: null,
+        guardianName: null,
+        recallEveryMonths: null,
+        nextRecallDate: null,
+      },
+    },
+    mongoOptions(),
+  );
+  // Invalidate prescription PDFs tied to this patient.
+  await collection("appointments").updateMany(
+    { clinicId, patientId },
+    { $set: { digitalRx: null } },
     mongoOptions(),
   );
 }
