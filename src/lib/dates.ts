@@ -113,14 +113,6 @@ export function formatClinicDate(
   const [year, month, day] = isoDate.split("-");
   if (!year || !month || !day) return isoDate;
 
-  if (dateFormat === "MM/DD/YYYY") {
-    if (options?.monthStyle === "short") {
-      const monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-      const mIdx = parseInt(month, 10) - 1;
-      return `${monthNames[mIdx] || month} ${parseInt(day, 10)}, ${year}`;
-    }
-    return `${month}/${day}/${year}`;
-  }
 
   if (options?.monthStyle === "short") {
     const monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];

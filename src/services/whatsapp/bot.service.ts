@@ -494,8 +494,14 @@ async function changeReply(booking: BookingService, clinic: ClinicRecord, phone:
 
 async function rebookReply(booking: BookingService, clinic: ClinicRecord, phone: string, lang: BotLanguage): Promise<BotReply> {
   const t = botText(lang);
-  const missed = await latestNoShowForPhone(clinic.id, phone, addDays(getClinicToday(clinic.timezone), -14));
-  if (!missed) return t.rebookNone;
+  const since = addDays(getClinicToday(clinic.timezone), -14);
+  const missed = await latestNoShowForPhone(clinic.id, phone, since);
+  if (!missed) {
+    // After a booking_cancelled message: a fresh booking with the same doctor, since a cancelled row cannot move.
+    const cancelled = await latestNoShowForPhone(clinic.id, phone, since, "cancelled");
+    if (!cancelled) return t.rebookNone;
+    return askForDay(booking, clinic, phone, { doctorId: cancelled.doctorId }, cancelled.doctorName, lang, t.dayPrompt(cancelled.doctorName));
+  }
   return askForDay(
     booking,
     clinic,
@@ -552,7 +558,7 @@ async function timingReply(clinic: ClinicRecord) {
 
 async function feesReply(clinic: ClinicRecord) {
   const doctors = (await listDoctors(clinic.id)).filter((d) => d.isActive);
-  const sym = clinic.currencySymbol || (clinic.currency === "USD" ? "$" : "₹");
+  const sym = "₹";
   const parts: string[] = [`💳 *${clinic.name} Consultation & Fee Structure:*`];
   if (doctors.length === 0) {
     parts.push("\nPlease contact clinic reception for fee details.");
@@ -569,18 +575,14 @@ async function feesReply(clinic: ClinicRecord) {
       parts.push(feeLine);
     });
   }
-  if (clinic.country === "US") {
-    parts.push("\n💡 We accept Cash, Credit/Debit Card, and Apple Pay/Zelle at desk.\nReply *MENU* to book your slot.");
-  } else {
-    parts.push("\n💡 We accept Cash, UPI (GPay/PhonePe), and QR payment at desk.\nReply *MENU* to book your slot.");
-  }
+  parts.push("\n💡 We accept Cash, UPI (GPay/PhonePe), and QR payment at desk.\nReply *MENU* to book your slot.");
   return parts.join("\n");
 }
 
 async function doctorsListReply(clinic: ClinicRecord) {
   const doctors = (await listDoctors(clinic.id)).filter((d) => d.isActive);
-  const sym = clinic.currencySymbol || (clinic.currency === "USD" ? "$" : "₹");
-  const roomLabel = clinic.country === "US" ? "Exam Room" : "OPD Room";
+  const sym = "₹";
+  const roomLabel = "OPD Room";
   const parts: string[] = [`🩺 *Doctors Available at ${clinic.name}:*`];
   if (doctors.length === 0) {
     parts.push("\nNo active doctors currently listed.");

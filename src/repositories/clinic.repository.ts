@@ -135,12 +135,13 @@ type ClinicDoc = {
 };
 
 function mapClinic(row: ClinicDoc): ClinicRecord {
-  const country = (row.country === "US" ? "US" : "IN") as ClinicCountry;
-  const currency = (row.currency || (country === "US" ? "USD" : "INR")) as ClinicCurrency;
-  const currencySymbol = row.currencySymbol || (currency === "USD" ? "$" : "₹");
-  const dateFormat = (row.dateFormat || (country === "US" ? "MM/DD/YYYY" : "DD/MM/YYYY")) as ClinicDateFormat;
-  const phoneCountryCode = row.phoneCountryCode || (country === "US" ? "+1" : "+91");
-  const defaultTimezone = country === "US" ? "America/New_York" : "Asia/Kolkata";
+  // India only. Older rows written while US was offered read back as Indian clinics.
+  const country: ClinicCountry = "IN";
+  const currency: ClinicCurrency = "INR";
+  const currencySymbol = "₹";
+  const dateFormat: ClinicDateFormat = "DD/MM/YYYY";
+  const phoneCountryCode = "+91";
+  const defaultTimezone = "Asia/Kolkata";
 
   return {
     id: row._id,
@@ -284,12 +285,12 @@ export async function insertClinic(input: {
   planChosenAt?: string | null;
 }) {
   const now = new Date().toISOString();
-  const country = (input.country === "US" ? "US" : "IN") as ClinicCountry;
-  const currency = (input.currency || (country === "US" ? "USD" : "INR")) as ClinicCurrency;
-  const currencySymbol = input.currencySymbol || (currency === "USD" ? "$" : "₹");
-  const dateFormat = (input.dateFormat || (country === "US" ? "MM/DD/YYYY" : "DD/MM/YYYY")) as ClinicDateFormat;
-  const phoneCountryCode = input.phoneCountryCode || (country === "US" ? "+1" : "+91");
-  const timezone = input.timezone || (country === "US" ? "America/New_York" : "Asia/Kolkata");
+  const country: ClinicCountry = "IN";
+  const currency: ClinicCurrency = "INR";
+  const currencySymbol = "₹";
+  const dateFormat: ClinicDateFormat = "DD/MM/YYYY";
+  const phoneCountryCode = "+91";
+  const timezone = input.timezone || "Asia/Kolkata";
   const plan = input.plan || "starter";
   let subscriptionStatus = input.subscriptionStatus || (plan === "pro" ? "trialing" : "active");
   if (subscriptionStatus === "trialing" && plan !== "pro") subscriptionStatus = "active";

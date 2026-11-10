@@ -31,6 +31,7 @@ import { listClinicStaff } from "../../repositories/staff.repository.ts";
 import { sendDailySummaryEmail } from "../email/mail.service.ts";
 import { checkSystemHealth, recordCronHeartbeat } from "./system-alerts.ts";
 import type { NotificationService } from "../whatsapp/notification.service.ts";
+import { outreachFlagOn } from "../../whatsapp/template-catalog.ts";
 import { sendPlanExpiryNotices } from "./plan-expiry.ts";
 
 /** Someone who booked a moment ago just got a confirmation. A reminder on top of it is noise. */
@@ -78,7 +79,11 @@ async function sendClinicMessages(
             appointmentId: appointment.id,
             template: "reminder_evening",
             to: appointment.patientPhone,
-            params: [tomorrow, doctor.name, String(appointment.tokenNo)],
+            params: [
+              formatClinicDate(tomorrow, clinic.dateFormat, { monthStyle: "short" }),
+              doctor.name,
+              String(appointment.tokenNo),
+            ],
           });
         }
       }
@@ -147,7 +152,7 @@ async function sendClinicMessages(
 
 /** These go to Meta as new templates, and fail until Meta has approved them. See SPEC.md. */
 function outreachTemplatesReady() {
-  return process.env.WHATSAPP_OUTREACH_TEMPLATES_APPROVED === "1" || !process.env.WHATSAPP_TOKEN;
+  return outreachFlagOn() || !process.env.WHATSAPP_TOKEN;
 }
 
 const OUTREACH_FROM_MINUTES = 9 * 60;

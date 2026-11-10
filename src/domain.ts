@@ -4,11 +4,12 @@ export type ApptSource = "whatsapp" | "walkin" | "web";
 
 export type ApptPriority = "normal" | "high" | "emergency";
 export type PaymentStatus = "paid" | "pending" | "free";
-export type PaymentMode = "cash" | "upi" | "card" | "zelle" | "insurance" | "other";
+export type PaymentMode = "cash" | "upi" | "card" | "other";
 
-export type ClinicCountry = "IN" | "US";
-export type ClinicCurrency = "INR" | "USD";
-export type ClinicDateFormat = "DD/MM/YYYY" | "MM/DD/YYYY";
+/** ClinicTurn is sold in India only: one country, rupees, Indian dates. */
+export type ClinicCountry = "IN";
+export type ClinicCurrency = "INR";
+export type ClinicDateFormat = "DD/MM/YYYY";
 
 /** Self-serve Pro trial. One per owner email and one per clinic mobile. */
 export const TRIAL_DAYS = 60;
@@ -93,6 +94,8 @@ export type ClinicSubscriptionStatus = "trialing" | "active" | "past_due" | "can
 export type PlanLimits = {
   label: string;
   maxDoctors: number;
+  /** WhatsApp messages the clinic may send each calendar month before using bought credits. */
+  monthlyMessageCredits: number;
   allowDedicatedWhatsApp: boolean;
   allowTvDisplay: boolean;
   allowGoogleReview: boolean;
@@ -105,16 +108,18 @@ export type PlanLimits = {
   allowReceptionistLogins: boolean;
 };
 
-export const PLAN_PRICES: Record<ClinicPlan, { INR: number; USD: number }> = {
-  starter: { INR: 1999, USD: 29 },
-  pro: { INR: 4999, USD: 79 },
-  enterprise: { INR: 9999, USD: 199 },
+/** Default monthly prices. The live prices are in the pricing store (Admin → Pricing). */
+export const PLAN_PRICES: Record<ClinicPlan, { INR: number }> = {
+  starter: { INR: 1999 },
+  pro: { INR: 4999 },
+  enterprise: { INR: 9999 },
 };
 
 export const PLAN_LIMITS: Record<ClinicPlan, PlanLimits> = {
   starter: {
     label: "Starter",
     maxDoctors: 1,
+    monthlyMessageCredits: 1000,
     allowDedicatedWhatsApp: false,
     allowTvDisplay: false,
     allowGoogleReview: false,
@@ -128,6 +133,7 @@ export const PLAN_LIMITS: Record<ClinicPlan, PlanLimits> = {
   pro: {
     label: "Pro",
     maxDoctors: 5,
+    monthlyMessageCredits: 5000,
     allowDedicatedWhatsApp: true,
     allowTvDisplay: true,
     allowGoogleReview: true,
@@ -142,6 +148,7 @@ export const PLAN_LIMITS: Record<ClinicPlan, PlanLimits> = {
   enterprise: {
     label: "Enterprise",
     maxDoctors: 50,
+    monthlyMessageCredits: 25000,
     allowDedicatedWhatsApp: true,
     allowTvDisplay: true,
     allowGoogleReview: true,
@@ -154,47 +161,70 @@ export const PLAN_LIMITS: Record<ClinicPlan, PlanLimits> = {
   },
 };
 
-/** Yearly totals, matching the public pricing page. */
-export const PLAN_ANNUAL_PRICES: Record<ClinicPlan, { INR: number; USD: number }> = {
-  starter: { INR: 19188, USD: 288 },
-  pro: { INR: 47988, USD: 768 },
-  enterprise: { INR: 95988, USD: 1908 },
+/** Default yearly totals. The live prices are in the pricing store (Admin → Pricing). */
+export const PLAN_ANNUAL_PRICES: Record<ClinicPlan, { INR: number }> = {
+  starter: { INR: 19188 },
+  pro: { INR: 47988 },
+  enterprise: { INR: 95988 },
 };
 
 export function planPeriodPrice(plan: ClinicPlan, currency: ClinicCurrency, months: BillingPeriodMonths): number {
   return months === 12 ? PLAN_ANNUAL_PRICES[plan][currency] : PLAN_PRICES[plan][currency];
 }
 
-/** What a clinic owner can switch off. Missing values use `DEFAULT_AUTOMATION`. */
-export type ClinicAutomation = {
-  noShowRebook: boolean;
-  refillReminders: boolean;
-  chronicRecalls: boolean;
-  dailySummary: boolean;
-};
+/**
+ * What a clinic owner can switch off: every WhatsApp message the clinic sends on its own, plus the
+ * owner's evening email. Missing values use `DEFAULT_AUTOMATION`, so older clinics keep sending.
+ */
+export const AUTOMATION_KEYS = [
+  "bookingConfirmation",
+  "reminderEvening",
+  "reminderMorning",
+  "turnAlert",
+  "yourTurn",
+  "delayNotice",
+  "leaveNotice",
+  "bookingCancelled",
+  "chamberHandoff",
+  "prescriptionSummary",
+  "npsFeedback",
+  "followUpRecall",
+  "noShowRebook",
+  "refillReminders",
+  "chronicRecalls",
+  "dailySummary",
+] as const;
 
-export const DEFAULT_AUTOMATION: ClinicAutomation = {
-  noShowRebook: true,
-  refillReminders: true,
-  chronicRecalls: true,
-  dailySummary: true,
-};
+export type ClinicAutomation = Record<(typeof AUTOMATION_KEYS)[number], boolean>;
+
+export const DEFAULT_AUTOMATION: ClinicAutomation = Object.fromEntries(
+  AUTOMATION_KEYS.map((key) => [key, true]),
+) as ClinicAutomation;
+
+/**
+ * Default extra WhatsApp credit packs. Superadmin can change credits and prices in Admin → Pricing;
+ * the ids stay fixed. Each credit must cost more than one Meta utility message (about ₹0.136 with GST).
+ */
+export const CREDIT_PACKS = [
+  { id: "credits_1k", credits: 1000, priceInr: 249 },
+  { id: "credits_5k", credits: 5000, priceInr: 999 },
+  { id: "credits_20k", credits: 20000, priceInr: 3499 },
+] as const;
+
+export type CreditPackId = (typeof CREDIT_PACKS)[number]["id"];
+
+/** Default credits for one message Meta bills as Marketing (about ₹1.02 with GST, vs ₹0.136 for Utility). */
+export const MARKETING_CREDIT_COST = 7;
 
 export function monthlyPlanPrice(plan: ClinicPlan, currency: ClinicCurrency = "INR"): number {
   return PLAN_PRICES[plan][currency];
 }
 
-export function allowedDeskModes(plan: ClinicPlan, country: ClinicCountry = "IN"): PaymentMode[] {
+export function allowedDeskModes(plan: ClinicPlan, _country: ClinicCountry = "IN"): PaymentMode[] {
   const limits = PLAN_LIMITS[plan];
   const modes: PaymentMode[] = ["cash"];
-  if (country === "US") {
-    if (limits.allowDeskUpi) modes.push("zelle");
-    if (limits.allowDeskCard) modes.push("card");
-    if (plan === "enterprise") modes.push("insurance");
-  } else {
-    if (limits.allowDeskUpi) modes.push("upi");
-    if (limits.allowDeskCard) modes.push("card");
-  }
+  if (limits.allowDeskUpi) modes.push("upi");
+  if (limits.allowDeskCard) modes.push("card");
   return modes;
 }
 

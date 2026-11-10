@@ -45,7 +45,9 @@ export function createQueueController(queue: QueueService, booking: BookingServi
     cancelVisit: async (header: string | undefined, appointmentId: string) => {
       const staff = await actor(header);
       const clinicId = clinicOf(staff);
-      await booking.cancel(clinicId, appointmentId, staff.role === "doctor" ? (staff.doctorId ?? "none") : undefined);
+      await booking.cancel(clinicId, appointmentId, staff.role === "doctor" ? (staff.doctorId ?? "none") : undefined, {
+        notifyPatient: true,
+      });
       await booking.flush(clinicId);
       return { ok: true as const };
     },

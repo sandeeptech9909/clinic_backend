@@ -1,4 +1,12 @@
 import { z } from "zod/v4";
+import { AUTOMATION_KEYS } from "../../domain.ts";
+
+/** One switch per automatic WhatsApp message, plus the owner's evening email. */
+export const automationSchema = z.object(Object.fromEntries(AUTOMATION_KEYS.map((key) => [key, z.boolean()])) as Record<
+  (typeof AUTOMATION_KEYS)[number],
+  z.ZodBoolean
+>);
+export const automationPatchSchema = automationSchema.partial();
 import { emailField, passwordField, timeZoneField } from "../../lib/validation.ts";
 
 export const staffSchema = z.object({
@@ -42,10 +50,10 @@ export const settingsResponseSchema = staffSchema.extend({
       emergencyPhone: z.string().nullable().optional(),
       logoUrl: z.string().nullable().optional(),
       bannerUrl: z.string().nullable().optional(),
-      country: z.enum(["IN", "US"]).default("IN"),
-      currency: z.enum(["INR", "USD"]).default("INR"),
+      country: z.enum(["IN"]).default("IN"),
+      currency: z.enum(["INR"]).default("INR"),
       currencySymbol: z.string().default("₹"),
-      dateFormat: z.enum(["DD/MM/YYYY", "MM/DD/YYYY"]).default("DD/MM/YYYY"),
+      dateFormat: z.enum(["DD/MM/YYYY"]).default("DD/MM/YYYY"),
       timezone: z.string().default("Asia/Kolkata"),
       phoneCountryCode: z.string().default("+91"),
       subscriptionStatus: z.enum(["trialing", "active", "past_due", "cancelled"]).default("trialing"),
@@ -67,6 +75,7 @@ export const settingsResponseSchema = staffSchema.extend({
       allowStaffInbox: z.boolean().default(false),
       allowReceptionistLogins: z.boolean().default(false),
       monthlyPrice: z.number().default(1999),
+      planMessages: z.object({ starter: z.number(), pro: z.number(), enterprise: z.number() }).optional(),
       planPrices: z
         .object({
           starter: z.number(),
@@ -87,14 +96,7 @@ export const settingsResponseSchema = staffSchema.extend({
         })
         .nullable()
         .optional(),
-      automation: z
-        .object({
-          noShowRebook: z.boolean(),
-          refillReminders: z.boolean(),
-          chronicRecalls: z.boolean(),
-          dailySummary: z.boolean(),
-        })
-        .optional(),
+      automation: automationSchema.optional(),
       onlinePaymentAvailable: z.boolean().default(false),
     })
     .nullable(),
@@ -113,10 +115,10 @@ export const registerClinicBodySchema = z.object({
   phone: z.string().min(8).max(32),
   specialty: z.string().max(120).nullable().optional(),
   address: z.string().max(300).nullable().optional(),
-  country: z.enum(["IN", "US"]).optional(),
-  currency: z.enum(["INR", "USD"]).optional(),
+  country: z.enum(["IN"]).optional(),
+  currency: z.enum(["INR"]).optional(),
   currencySymbol: z.string().max(4).optional(),
-  dateFormat: z.enum(["DD/MM/YYYY", "MM/DD/YYYY"]).optional(),
+  dateFormat: z.enum(["DD/MM/YYYY"]).optional(),
   timezone: timeZoneField.optional(),
   phoneCountryCode: z.string().regex(/^\+\d{1,4}$/).optional(),
   /** Self-serve register is Pro trial only. Starter/Enterprise go through admin. */

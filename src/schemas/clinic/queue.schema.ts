@@ -30,7 +30,7 @@ export const digitalRxSchema = z.object({
   instructions: z.string().nullable().optional(),
 });
 
-export const paymentModeSchema = z.enum(["cash", "upi", "card", "zelle", "insurance", "other"]);
+export const paymentModeSchema = z.enum(["cash", "upi", "card", "other"]);
 
 export const cardSchema = z.object({
   id: z.string(),

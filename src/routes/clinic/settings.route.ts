@@ -1,7 +1,7 @@
 import { z } from "zod/v4";
 import type { AppInstance } from "../types.ts";
 import { optionalHttpUrl, timeZoneField } from "../../lib/validation.ts";
-import { settingsResponseSchema } from "../../schemas/clinic/auth.schema.ts";
+import { automationPatchSchema, settingsResponseSchema } from "../../schemas/clinic/auth.schema.ts";
 import type { createSettingsController } from "../../controllers/clinic/settings.controller.ts";
 
 type SettingsController = ReturnType<typeof createSettingsController>;
@@ -26,20 +26,13 @@ export function registerSettingsRoutes(app: AppInstance, controller: SettingsCon
           whatsappPhoneNumberId: z.string().max(64).nullable().optional(),
           logoUrl: optionalHttpUrl.nullable().optional(),
           bannerUrl: optionalHttpUrl.nullable().optional(),
-          country: z.enum(["IN", "US"]).optional(),
-          currency: z.enum(["INR", "USD"]).optional(),
+          country: z.enum(["IN"]).optional(),
+          currency: z.enum(["INR"]).optional(),
           currencySymbol: z.string().max(4).optional(),
-          dateFormat: z.enum(["DD/MM/YYYY", "MM/DD/YYYY"]).optional(),
+          dateFormat: z.enum(["DD/MM/YYYY"]).optional(),
           timezone: timeZoneField.optional(),
           phoneCountryCode: z.string().regex(/^\+\d{1,4}$/).optional(),
-          automation: z
-            .object({
-              noShowRebook: z.boolean().optional(),
-              refillReminders: z.boolean().optional(),
-              chronicRecalls: z.boolean().optional(),
-              dailySummary: z.boolean().optional(),
-            })
-            .optional(),
+          automation: automationPatchSchema.optional(),
         }),
         response: { 200: settingsResponseSchema },
       },

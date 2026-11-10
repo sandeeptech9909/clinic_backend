@@ -27,7 +27,14 @@ import { createUploadController } from "../controllers/clinic/upload.controller.
 import { createUploadService } from "../services/clinic/upload.service.ts";
 import { createBillingController } from "../controllers/clinic/billing.controller.ts";
 import { createBillingService } from "../services/clinic/billing.service.ts";
-import { createPaymentService } from "../services/clinic/payment.service.ts";
+import { createCreditPaymentLink, createPaymentService, onlinePaymentAvailable } from "../services/clinic/payment.service.ts";
+import { createCreditService } from "../services/clinic/credit.service.ts";
+import { createCreditsController } from "../controllers/clinic/credits.controller.ts";
+import { createAdminCreditsController } from "../controllers/admin/admin-credits.controller.ts";
+import { createAdminPricingController } from "../controllers/admin/admin-pricing.controller.ts";
+import { createPublicPricingController } from "../controllers/public/pricing.controller.ts";
+import { createPricingService } from "../services/pricing/pricing.service.ts";
+import { registerPublicPricingRoutes } from "./public/pricing.route.ts";
 import { createSupportController } from "../controllers/clinic/support.controller.ts";
 import { createSupportService } from "../services/clinic/support.service.ts";
 import { createAdminSupportController } from "../controllers/admin/admin-support.controller.ts";
@@ -38,6 +45,9 @@ import { createStaffService } from "../services/clinic/staff.service.ts";
 import { createInboxService } from "../services/clinic/inbox.service.ts";
 import { createAdminInboxController } from "../controllers/admin/admin-inbox.controller.ts";
 import { createAdminInboxService } from "../services/admin/admin-inbox.service.ts";
+import { createAdminTemplatesController } from "../controllers/admin/admin-templates.controller.ts";
+import { createClinicTemplatesController } from "../controllers/clinic/templates.controller.ts";
+import { createTemplateAdminService } from "../services/whatsapp/template-admin.service.ts";
 import type { StorageService } from "../services/storage/r2-storage.service.ts";
 
 import { registerAdminRoutes } from "./admin/index.ts";
@@ -83,6 +93,15 @@ export function registerApiRoutes(app: AppInstance, services: Services) {
   const inboxCtrl = createInboxController(createInboxService(), actor);
   const staffCtrl = createStaffController(createStaffService(), actor);
   const adminInboxCtrl = createAdminInboxController(createAdminInboxService(), actor);
+  const creditService = createCreditService({ creditPaymentLink: createCreditPaymentLink, onlinePaymentAvailable });
+  const creditsCtrl = createCreditsController(creditService, actor);
+  const adminCreditsCtrl = createAdminCreditsController(creditService, actor);
+  const pricingService = createPricingService();
+  const adminPricingCtrl = createAdminPricingController(pricingService, actor);
+  const publicPricingCtrl = createPublicPricingController(pricingService);
+  const templateAdmin = createTemplateAdminService(services.env);
+  const adminTemplatesCtrl = createAdminTemplatesController(templateAdmin, actor);
+  const clinicTemplatesCtrl = createClinicTemplatesController(templateAdmin, actor);
   const whatsappCtrl = createWhatsAppController(services.bot, services.notifications, actor);
   const cronCtrl = createCronController(services.cron, services.env.CRON_SECRET);
   const healthCtrl = createHealthController(services.health);
@@ -96,6 +115,9 @@ export function registerApiRoutes(app: AppInstance, services: Services) {
     account: adminAccountCtrl,
     support: adminSupportCtrl,
     inbox: adminInboxCtrl,
+    templates: adminTemplatesCtrl,
+    credits: adminCreditsCtrl,
+    pricing: adminPricingCtrl,
   });
 
   // Clinic Desk
@@ -111,10 +133,13 @@ export function registerApiRoutes(app: AppInstance, services: Services) {
     support: supportCtrl,
     inbox: inboxCtrl,
     staff: staffCtrl,
+    templates: clinicTemplatesCtrl,
+    credits: creditsCtrl,
   });
 
   // Public Queue
   registerPublicQueueRoutes(app, publicQueueCtrl);
+  registerPublicPricingRoutes(app, publicPricingCtrl);
 
   // WhatsApp
   registerWhatsAppRoutes(app, whatsappCtrl, {

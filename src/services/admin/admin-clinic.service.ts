@@ -261,10 +261,10 @@ export function createAdminClinicService() {
         whatsappDisplayPhone?: string | null;
         logoUrl?: string | null;
         bannerUrl?: string | null;
-        country?: "IN" | "US";
-        currency?: "INR" | "USD";
+        country?: "IN";
+        currency?: "INR";
         currencySymbol?: string;
-        dateFormat?: "DD/MM/YYYY" | "MM/DD/YYYY";
+        dateFormat?: "DD/MM/YYYY";
         timezone?: string;
         phoneCountryCode?: string;
       },
@@ -660,10 +660,10 @@ export function createAdminClinicService() {
         whatsappDisplayPhone?: string | null;
         logoUrl?: string | null;
         bannerUrl?: string | null;
-        country?: "IN" | "US";
-        currency?: "INR" | "USD";
+        country?: "IN";
+        currency?: "INR";
         currencySymbol?: string;
-        dateFormat?: "DD/MM/YYYY" | "MM/DD/YYYY";
+        dateFormat?: "DD/MM/YYYY";
         timezone?: string;
         phoneCountryCode?: string;
       },
@@ -751,7 +751,7 @@ export function createAdminClinicService() {
             specialty: "General Physician",
             avgConsultMinutes: 10,
             whatsappPhone: phone,
-            consultationFee: targetCountry === "US" ? 50 : 500,
+            consultationFee: 500,
           });
           await replaceSchedules(
             doctorId,

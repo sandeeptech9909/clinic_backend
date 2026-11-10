@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
+import { currentPricing } from "../pricing/pricing.service.ts";
 import {
   PLAN_LIMITS,
   TRIAL_DAYS,
-  monthlyPlanPrice,
   type ClinicAutomation,
   type ClinicPlan,
   type StaffRecord,
@@ -222,10 +222,10 @@ export function createAuthService(secret: string) {
         whatsappPhoneNumberId?: string | null;
         logoUrl?: string | null;
         bannerUrl?: string | null;
-        country?: "IN" | "US";
-        currency?: "INR" | "USD";
+        country?: "IN";
+        currency?: "INR";
         currencySymbol?: string;
-        dateFormat?: "DD/MM/YYYY" | "MM/DD/YYYY";
+        dateFormat?: "DD/MM/YYYY";
         timezone?: string;
         phoneCountryCode?: string;
         automation?: Partial<ClinicAutomation>;
@@ -337,6 +337,7 @@ export function createAuthService(secret: string) {
       const rawDoctors = await listDoctors(clinic.id);
       const activeDoctorCount = rawDoctors.filter((d) => d.isActive).length;
       const limits = PLAN_LIMITS[clinic.plan || "starter"];
+      const pricing = await currentPricing();
       const maxDoctors = limits.maxDoctors;
       const isDowngradedExceeded = activeDoctorCount > maxDoctors;
 
@@ -398,11 +399,16 @@ export function createAuthService(secret: string) {
           allowPrioritySupport: limits.allowPrioritySupport,
           allowStaffInbox: limits.allowStaffInbox,
           allowReceptionistLogins: limits.allowReceptionistLogins,
-          monthlyPrice: monthlyPlanPrice(clinic.plan || "starter", clinic.currency),
+          monthlyPrice: pricing.plans[clinic.plan || "starter"].monthly,
           planPrices: {
-            starter: monthlyPlanPrice("starter", clinic.currency),
-            pro: monthlyPlanPrice("pro", clinic.currency),
-            enterprise: monthlyPlanPrice("enterprise", clinic.currency),
+            starter: pricing.plans.starter.monthly,
+            pro: pricing.plans.pro.monthly,
+            enterprise: pricing.plans.enterprise.monthly,
+          },
+          planMessages: {
+            starter: pricing.plans.starter.messages,
+            pro: pricing.plans.pro.messages,
+            enterprise: pricing.plans.enterprise.messages,
           },
           lastPaymentAt: clinic.lastPaymentAt,
           lastPaymentPlan: clinic.lastPaymentPlan,
@@ -422,10 +428,10 @@ export function createAuthService(secret: string) {
       phone: string;
       specialty?: string | null;
       address?: string | null;
-      country?: "IN" | "US";
-      currency?: "INR" | "USD";
+      country?: "IN";
+      currency?: "INR";
       currencySymbol?: string;
-      dateFormat?: "DD/MM/YYYY" | "MM/DD/YYYY";
+      dateFormat?: "DD/MM/YYYY";
       timezone?: string;
       phoneCountryCode?: string;
       plan?: ClinicPlan;

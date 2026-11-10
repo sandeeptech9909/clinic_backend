@@ -97,7 +97,7 @@ export function registerQueueRoutes(app: AppInstance, controller: QueueControlle
           priority: z.enum(["normal", "high", "emergency"]).optional(),
           consultationFee: z.number().min(0).max(1_000_000).nullable().optional(),
           paymentStatus: z.enum(["paid", "pending", "free"]).optional(),
-          paymentMode: z.enum(["cash", "upi", "card", "zelle", "insurance", "other"]).nullable().optional(),
+          paymentMode: z.enum(["cash", "upi", "card", "other"]).nullable().optional(),
           vitals: vitalsSchema.nullable().optional(),
         }),
         response: { 200: walkInResponseSchema },

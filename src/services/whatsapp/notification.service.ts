@@ -10,6 +10,8 @@ import {
   updateDeliveryStatus,
 } from "../../repositories/message.repository.ts";
 import { renderTemplate, type WhatsAppProvider } from "../../whatsapp/provider.ts";
+import { catalogByName } from "../../whatsapp/template-catalog.ts";
+import { chargeSentMessage, creditGate } from "../clinic/credit.service.ts";
 
 export type MessageJobs = {
   enqueue(messageId: string): Promise<unknown>;
@@ -27,7 +29,16 @@ export function createNotificationService(
       template: string;
       params: string[];
       to: string;
-    }) {
+    }): Promise<{ id: string | null; created: boolean; skipped?: "off" | "credits" }> {
+      // The clinic chose not to send this message, or has no WhatsApp credit left this month.
+      const clinic = await findClinicById(input.clinicId);
+      const switchKey = catalogByName(input.template)?.switchKey;
+      if (clinic && switchKey && clinic.automation[switchKey] === false) {
+        return { id: null, created: false, skipped: "off" };
+      }
+      if (clinic && !(await creditGate(clinic, input.template))) {
+        return { id: null, created: false, skipped: "credits" };
+      }
       return enqueueOutbound({
         clinicId: input.clinicId,
         appointmentId: input.appointmentId,
@@ -103,6 +114,14 @@ export function createNotificationService(
             : {}),
         });
         await markMessageSent(message.id, sent.id);
+        // Only automatic messages cost a credit; replies to a patient's own message are free.
+        if (message.template && clinic) {
+          try {
+            await chargeSentMessage(clinic, message.template);
+          } catch (error) {
+            console.error(`credit charge failed ${message.id}: ${error instanceof Error ? error.message : "unknown"}`);
+          }
+        }
       } catch (error) {
         const reason = error instanceof Error ? error.message.slice(0, 180) : "Send failed";
         await markMessageFailed(message.id, reason);

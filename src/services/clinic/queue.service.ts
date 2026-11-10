@@ -481,6 +481,17 @@ export function createQueueService(
             patientName: appointment.patientName,
           });
         }
+        // A patient waiting outside or in the car hears it is their turn. Sent once per visit.
+        if (status === "in_consultation" && appointment.patientPhone) {
+          const doctor = await findDoctor(clinicOf(staff), appointment.doctorId);
+          await notifications.queueTemplate({
+            clinicId: clinicOf(staff),
+            appointmentId: appointment.id,
+            template: "your_turn",
+            to: appointment.patientPhone,
+            params: [appointment.patientName, doctor?.name ?? appointment.doctorName, String(appointment.tokenNo)],
+          });
+        }
         // Starting a visit moves the line forward just as finishing one does.
         if (status === "in_consultation" || status === "done" || status === "no_show" || status === "cancelled") {
           await queueTurnAlerts(notifications, clinicOf(staff), appointment.doctorId, appointment.visitDate);

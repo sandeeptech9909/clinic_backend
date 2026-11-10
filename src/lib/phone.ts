@@ -13,13 +13,7 @@ export function toE164(input: string, country: ClinicCountry = "IN"): string {
 
   const digits = trimmed.replace(/\D/g, "");
   if (digits.length === 10) {
-    if (country === "US") {
-      return `+1${digits}`;
-    }
     return `+91${digits}`;
-  }
-  if (digits.length === 11 && digits.startsWith("1") && country === "US") {
-    return `+${digits}`;
   }
   if (digits.length === 12 && digits.startsWith("91")) {
     return `+${digits}`;
@@ -46,46 +40,19 @@ export function toE164FromWhatsApp(input: string, country: ClinicCountry = "IN")
   return toE164(trimmed, country);
 }
 
-export function maskPhone(phone: string, country: ClinicCountry = "IN"): string {
+export function maskPhone(phone: string, _country: ClinicCountry = "IN"): string {
   const digits = phone.replace(/\D/g, "");
   if (digits.length < 4) return phone;
   const last4 = digits.slice(-4);
-  if (country === "US" || (digits.length === 11 && digits.startsWith("1"))) {
-    return `(•••) •••-${last4}`;
-  }
   return `•••• ${last4}`;
 }
 
-export function detectCountryFromPhone(input: string): ClinicCountry {
-  const trimmed = input.trim();
-  const digits = trimmed.replace(/\D/g, "");
-
-  if (trimmed.startsWith("+1") || (digits.length === 11 && digits.startsWith("1"))) {
-    return "US";
-  }
-
-  if (trimmed.startsWith("+91") || (digits.length === 12 && digits.startsWith("91"))) {
-    return "IN";
-  }
-
-  if (digits.length === 10 && /^[6-9]/.test(digits)) {
-    return "IN";
-  }
-
+/** ClinicTurn serves Indian clinics only. Kept so callers need not change. */
+export function detectCountryFromPhone(_input: string): ClinicCountry {
   return "IN";
 }
 
-export function getCountryDefaults(country: ClinicCountry) {
-  if (country === "US") {
-    return {
-      country: "US" as const,
-      currency: "USD" as const,
-      currencySymbol: "$",
-      dateFormat: "MM/DD/YYYY" as const,
-      timezone: "America/New_York",
-      phoneCountryCode: "+1",
-    };
-  }
+export function getCountryDefaults(_country: ClinicCountry = "IN") {
   return {
     country: "IN" as const,
     currency: "INR" as const,
@@ -95,4 +62,3 @@ export function getCountryDefaults(country: ClinicCountry) {
     phoneCountryCode: "+91",
   };
 }
-

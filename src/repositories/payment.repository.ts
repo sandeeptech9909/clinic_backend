@@ -4,8 +4,11 @@ import type { BillingPeriodMonths, ClinicPlan } from "../domain.ts";
 export type PaymentRecord = {
   id: string;
   clinicId: string;
+  /** A plan renewal, or a WhatsApp credit pack. Older rows have no kind and are plans. */
+  kind: "plan" | "credits";
   plan: ClinicPlan;
   months: BillingPeriodMonths;
+  credits: number;
   amountPaise: number;
   status: "created" | "paid" | "mismatch";
 };
@@ -13,6 +16,8 @@ export type PaymentRecord = {
 type PaymentDoc = {
   _id: string;
   clinicId: string;
+  kind?: "plan" | "credits";
+  credits?: number;
   plan: ClinicPlan;
   months: BillingPeriodMonths;
   amountPaise: number;
@@ -25,14 +30,18 @@ type PaymentDoc = {
 export async function insertPayment(input: {
   id: string;
   clinicId: string;
+  kind?: "plan" | "credits";
   plan: ClinicPlan;
   months: BillingPeriodMonths;
+  credits?: number;
   amountPaise: number;
 }) {
   await collection<PaymentDoc>("payments").insertOne(
     {
       _id: input.id,
       clinicId: input.clinicId,
+      kind: input.kind ?? "plan",
+      credits: input.credits ?? 0,
       plan: input.plan,
       months: input.months,
       amountPaise: input.amountPaise,
@@ -51,8 +60,10 @@ export async function findPayment(id: string): Promise<PaymentRecord | undefined
   return {
     id: row._id,
     clinicId: row.clinicId,
+    kind: row.kind ?? "plan",
     plan: row.plan,
     months: row.months,
+    credits: row.credits ?? 0,
     amountPaise: row.amountPaise,
     status: row.status,
   };

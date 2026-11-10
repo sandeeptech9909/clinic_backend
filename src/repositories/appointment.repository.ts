@@ -587,8 +587,13 @@ export async function findRecentNoShows(clinicId: string, fromDate: string, toDa
   return hydrate(rows);
 }
 
-/** The visit a REBOOK reply refers to: the patient's latest missed visit at this clinic. */
-export async function latestNoShowForPhone(clinicId: string, phone: string, fromDate: string) {
+/** The visit a REBOOK reply refers to: the patient's latest missed (or clinic-cancelled) visit here. */
+export async function latestNoShowForPhone(
+  clinicId: string,
+  phone: string,
+  fromDate: string,
+  status: "no_show" | "cancelled" = "no_show",
+) {
   const patients = await collection<PatientDoc>("patients")
     .find({ clinicId, phoneE164: phone, deletedAt: null }, mongoOptions())
     .project<{ _id: string }>({ _id: 1 })
@@ -598,7 +603,7 @@ export async function latestNoShowForPhone(clinicId: string, phone: string, from
       {
         clinicId,
         patientId: { $in: patients.map((row) => row._id) },
-        status: "no_show",
+        status,
         visitDate: { $gte: fromDate },
         deletedAt: null,
         $or: [{ rescheduledToDate: { $exists: false } }, { rescheduledToDate: null }],

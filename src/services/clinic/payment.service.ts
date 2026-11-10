@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { planPeriodPrice, type BillingPeriodMonths, type ClinicPlan, type StaffRecord } from "../../domain.ts";
+import { type BillingPeriodMonths, type ClinicPlan, type CreditPackId, type StaffRecord } from "../../domain.ts";
+import { creditPack, planPrice } from "../pricing/pricing.service.ts";
 import { clinicOf } from "../../lib/access.ts";
 import { AppError } from "../../lib/errors.ts";
 import { findClinicById, type ClinicRecord } from "../../repositories/clinic.repository.ts";
 import { claimPaymentPaid, findPayment, insertPayment, markPaymentMismatch } from "../../repositories/payment.repository.ts";
+import { addCredits } from "../../repositories/credit.repository.ts";
 import { applyPaidPlan } from "./plan-activation.ts";
 
 const LINK_LIFETIME_SECONDS = 7 * 24 * 60 * 60;
@@ -20,8 +22,43 @@ export async function createPaymentLink(
   customer: { name: string; email: string },
 ): Promise<string> {
   if (!onlinePaymentAvailable(clinic)) throw new AppError(400, "Online payment is not available for this clinic. Ask ClinicTurn to renew.");
-  const amountPaise = planPeriodPrice(plan, "INR", months) * 100;
+  const amountPaise = (await planPrice(plan, months)) * 100;
   const label = plan.charAt(0).toUpperCase() + plan.slice(1);
+  return openRazorpayLink(clinic, customer, {
+    amountPaise,
+    description: `ClinicTurn ${label} plan, ${months === 12 ? "1 year" : "1 month"}`,
+    callbackPath: "/login",
+    record: { kind: "plan", plan, months },
+  });
+}
+
+/** A credit pack. Credits are added when Razorpay reports the link paid in full. */
+export async function createCreditPaymentLink(
+  clinic: ClinicRecord,
+  packId: CreditPackId,
+  customer: { name: string; email: string },
+): Promise<string> {
+  if (!onlinePaymentAvailable(clinic)) throw new AppError(400, "Online payment is not set up yet. Ask ClinicTurn to add credits.");
+  const pack = await creditPack(packId);
+  return openRazorpayLink(clinic, customer, {
+    amountPaise: pack.priceInr * 100,
+    description: `ClinicTurn ${pack.credits.toLocaleString("en-IN")} WhatsApp credits`,
+    callbackPath: "/app/settings#whatsapp-credits",
+    record: { kind: "credits", plan: clinic.plan, months: 1, credits: pack.credits },
+  });
+}
+
+async function openRazorpayLink(
+  clinic: ClinicRecord,
+  customer: { name: string; email: string },
+  input: {
+    amountPaise: number;
+    description: string;
+    callbackPath: string;
+    record: { kind: "plan" | "credits"; plan: ClinicPlan; months: BillingPeriodMonths; credits?: number };
+  },
+): Promise<string> {
+  const amountPaise = input.amountPaise;
   const appBase = (process.env.CLINIC_APP_URL || "http://localhost:3002").replace(/\/$/, "");
   const credentials = Buffer.from(`${process.env.RAZORPAY_KEY_ID}:${process.env.RAZORPAY_KEY_SECRET}`).toString("base64");
   const response = await fetch("https://api.razorpay.com/v1/payment_links", {
@@ -33,11 +70,11 @@ export async function createPaymentLink(
       accept_partial: false,
       expire_by: Math.floor(Date.now() / 1000) + LINK_LIFETIME_SECONDS,
       reference_id: randomUUID().replaceAll("-", "").slice(0, 32),
-      description: `ClinicTurn ${label} plan, ${months === 12 ? "1 year" : "1 month"}`,
+      description: input.description,
       customer: { name: customer.name, email: customer.email },
       notify: { sms: false, email: false },
       reminder_enable: false,
-      callback_url: `${appBase}/login`,
+      callback_url: `${appBase}${input.callbackPath}`,
       callback_method: "get",
     }),
     signal: AbortSignal.timeout(15_000),
@@ -48,7 +85,7 @@ export async function createPaymentLink(
   }
   const link = (await response.json()) as { id?: string; short_url?: string };
   if (!link.id || !link.short_url) throw new AppError(502, "The payment page could not be opened. Please try again.");
-  await insertPayment({ id: link.id, clinicId: clinic.id, plan, months, amountPaise });
+  await insertPayment({ id: link.id, clinicId: clinic.id, amountPaise, ...input.record });
   return link.short_url;
 }
 
@@ -92,6 +129,17 @@ export function createPaymentService() {
       }
       const paymentId = parsed.payload?.payment?.entity?.id ?? null;
       if (!(await claimPaymentPaid(row.id, paymentId))) return { ok: true as const };
+      if (row.kind === "credits") {
+        await addCredits({
+          clinicId: row.clinicId,
+          credits: row.credits,
+          kind: "purchase",
+          amountInr: row.amountPaise / 100,
+          note: paymentId ? `Razorpay ${paymentId}` : "Razorpay",
+          by: "razorpay",
+        });
+        return { ok: true as const };
+      }
       await applyPaidPlan(row.clinicId, row.plan, row.months, "Paid online", {
         amount: row.amountPaise / 100,
         ref: paymentId ?? row.id,

@@ -195,6 +195,8 @@ async function ensureIndexes() {
             "follow_up_recall",
             "no_show_rebook",
             "refill_reminder",
+            "your_turn",
+            "booking_cancelled",
           ],
         },
       },
@@ -220,6 +222,7 @@ async function ensureIndexes() {
   await collection<Document & { _id: string }>("support_tickets").createIndex({ status: 1, updatedAt: -1 });
   await collection<Document & { _id: string }>("inbox_items").createIndex({ audience: 1, clinicId: 1, createdAt: -1 });
   await collection<Document & { _id: string }>("inbox_items").createIndex({ audience: 1, clinicId: 1, readAt: 1 });
+  await collection<Document & { _id: string }>("credit_ledger").createIndex({ clinicId: 1, createdAt: -1 });
 }
 
 export type SeedOptions = {

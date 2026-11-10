@@ -39,13 +39,13 @@ function singleLine(value: string) {
   return value.replace(/[\r\n]+/g, " ").trim();
 }
 
-export function formatTrialExpiry(isoDateStr: string, dateFormat: "DD/MM/YYYY" | "MM/DD/YYYY"): string {
+export function formatTrialExpiry(isoDateStr: string, _dateFormat: "DD/MM/YYYY" = "DD/MM/YYYY"): string {
   try {
     const d = new Date(isoDateStr);
     const day = String(d.getDate()).padStart(2, "0");
     const month = d.toLocaleString("en-US", { month: "short" });
     const year = d.getFullYear();
-    return dateFormat === "MM/DD/YYYY" ? `${month} ${day}, ${year}` : `${day} ${month} ${year}`;
+    return `${day} ${month} ${year}`;
   } catch {
     return isoDateStr.slice(0, 10);
   }
@@ -143,7 +143,7 @@ export async function sendClinicWelcomeEmail(params: SendClinicWelcomeEmailParam
         </div>
         <div class="meta-row">
           <span class="meta-label">Operating Market:</span>
-          <span class="meta-val">${clinic.country === "US" ? "🇺🇸 United States (USD $)" : "🇮🇳 India (INR ₹)"}</span>
+          <span class="meta-val">🇮🇳 India (INR ₹)</span>
         </div>
         <div class="meta-row">
           <span class="meta-label">Trial Expiration Date:</span>
@@ -198,7 +198,7 @@ Your 2-month free trial is active.
 Practice Name: ${clinic.name}
 WhatsApp Booking Code: BOOK ${clinic.slug}
 Admin Email: ${ownerEmail}
-Market: ${clinic.country === "US" ? "United States (USD $)" : "India (INR ₹)"}
+Market: India (INR ₹)
 Trial Valid Until: ${expiryFormatted} (60 days)
 
 Live Access URLs:
@@ -657,6 +657,34 @@ export async function sendSystemAlertEmail(input: { to: string; subject: string;
     template: "system_alert",
     html: `<p>${escapeHtml(input.detail)}</p>`,
     text: input.detail,
+    storeHtml: true,
+  });
+}
+
+/** Tells the owner WhatsApp credits are low or used up, with where to add more. */
+export async function sendCreditAlertEmail(input: {
+  to: string;
+  clinicId: string;
+  clinicName: string;
+  empty: boolean;
+  left: number;
+  settingsUrl: string;
+}): Promise<boolean> {
+  const subject = input.empty
+    ? `${singleLine(input.clinicName)}: WhatsApp credits used up`
+    : `${singleLine(input.clinicName)}: WhatsApp credits running low`;
+  const line = input.empty
+    ? "Your clinic has used all its WhatsApp credits for this month. Reminders, turn alerts and other automatic messages are paused until you add credits or the month resets."
+    : `Your clinic has ${input.left} WhatsApp credits left this month.`;
+  const text = `${line}\nAdd credits in Settings: ${input.settingsUrl}`;
+  const html = `<p>${escapeHtml(line)}</p><p><a href="${escapeHtml(input.settingsUrl)}">Add credits in Settings</a></p>`;
+  return dispatchMail({
+    clinicId: input.clinicId,
+    to: input.to,
+    subject,
+    template: "general",
+    html,
+    text,
     storeHtml: true,
   });
 }

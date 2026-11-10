@@ -33,10 +33,10 @@ export function createAdminClinicController(adminClinic: AdminClinicService, act
         whatsappPhoneNumberId?: string | null;
         whatsappBusinessAccountId?: string | null;
         whatsappDisplayPhone?: string | null;
-        country?: "IN" | "US";
-        currency?: "INR" | "USD";
+        country?: "IN";
+        currency?: "INR";
         currencySymbol?: string;
-        dateFormat?: "DD/MM/YYYY" | "MM/DD/YYYY";
+        dateFormat?: "DD/MM/YYYY";
         timezone?: string;
         phoneCountryCode?: string;
       },
@@ -62,10 +62,10 @@ export function createAdminClinicController(adminClinic: AdminClinicService, act
         whatsappPhoneNumberId?: string | null;
         whatsappBusinessAccountId?: string | null;
         whatsappDisplayPhone?: string | null;
-        country?: "IN" | "US";
-        currency?: "INR" | "USD";
+        country?: "IN";
+        currency?: "INR";
         currencySymbol?: string;
-        dateFormat?: "DD/MM/YYYY" | "MM/DD/YYYY";
+        dateFormat?: "DD/MM/YYYY";
         timezone?: string;
         phoneCountryCode?: string;
       },

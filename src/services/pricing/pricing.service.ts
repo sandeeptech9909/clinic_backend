@@ -1,0 +1,148 @@
+import {
+  CREDIT_PACKS,
+  MARKETING_CREDIT_COST,
+  PLAN_ANNUAL_PRICES,
+  PLAN_LIMITS,
+  PLAN_PRICES,
+  type BillingPeriodMonths,
+  type ClinicPlan,
+  type CreditPackId,
+  type StaffRecord,
+} from "../../domain.ts";
+import { AppError } from "../../lib/errors.ts";
+import {
+  readPricing,
+  readTemplateCategories,
+  savePricing,
+  type PricingRecord,
+} from "../../repositories/pricing.repository.ts";
+import { requireSuperadmin } from "../admin/admin-clinic.service.ts";
+import { catalogByName } from "../../whatsapp/template-catalog.ts";
+
+const PLANS: ClinicPlan[] = ["starter", "pro", "enterprise"];
+
+/** What Meta charges per delivered message in India, with 18% GST. Used only to show margins. */
+export const META_COST_INR = { utility: 0.136, marketing: 1.02 } as const;
+
+export const DEFAULT_PRICING: PricingRecord = {
+  plans: Object.fromEntries(
+    PLANS.map((plan) => [
+      plan,
+      { monthly: PLAN_PRICES[plan].INR, annual: PLAN_ANNUAL_PRICES[plan].INR, messages: PLAN_LIMITS[plan].monthlyMessageCredits },
+    ]),
+  ) as PricingRecord["plans"],
+  packs: CREDIT_PACKS.map((pack) => ({ ...pack })),
+  marketingCredits: MARKETING_CREDIT_COST,
+  updatedAt: null,
+  updatedBy: null,
+};
+
+/** Prices change rarely; a short cache keeps every booking from reading them. */
+const TTL_MS = 30_000;
+let cached: { at: number; value: PricingRecord } | null = null;
+let categories: { at: number; value: Record<string, string> } | null = null;
+
+export async function currentPricing(): Promise<PricingRecord> {
+  if (cached && Date.now() - cached.at < TTL_MS) return cached.value;
+  const stored = await readPricing();
+  // A stored list fills any gap from the defaults, so a new pack or plan field never comes back empty.
+  const value: PricingRecord = stored
+    ? {
+        plans: Object.fromEntries(PLANS.map((plan) => [plan, { ...DEFAULT_PRICING.plans[plan], ...stored.plans?.[plan] }])) as PricingRecord["plans"],
+        packs: DEFAULT_PRICING.packs.map((pack) => ({ ...pack, ...stored.packs?.find((row) => row.id === pack.id), id: pack.id })),
+        marketingCredits: stored.marketingCredits ?? DEFAULT_PRICING.marketingCredits,
+        updatedAt: stored.updatedAt,
+        updatedBy: stored.updatedBy,
+      }
+    : DEFAULT_PRICING;
+  cached = { at: Date.now(), value };
+  return value;
+}
+
+export function clearPricingCache() {
+  cached = null;
+  categories = null;
+}
+
+export async function planPrice(plan: ClinicPlan, months: BillingPeriodMonths) {
+  const pricing = await currentPricing();
+  return months === 12 ? pricing.plans[plan].annual : pricing.plans[plan].monthly;
+}
+
+export async function monthlyMessages(plan: ClinicPlan) {
+  return (await currentPricing()).plans[plan].messages;
+}
+
+export async function creditPack(id: CreditPackId) {
+  const pack = (await currentPricing()).packs.find((row) => row.id === id);
+  if (!pack) throw new AppError(400, "Choose a credit pack");
+  return pack;
+}
+
+/** Credits one message costs: Meta's Marketing category costs far more than Utility. */
+export async function templateCreditCost(template: string) {
+  if (!categories || Date.now() - categories.at > TTL_MS) {
+    categories = { at: Date.now(), value: await readTemplateCategories() };
+  }
+  const category = (categories.value[template] ?? catalogByName(template)?.category ?? "UTILITY").toUpperCase();
+  return category === "MARKETING" ? (await currentPricing()).marketingCredits : 1;
+}
+
+/** The public price list: what the landing page and the clinic app show. */
+export async function publicPricing() {
+  const pricing = await currentPricing();
+  return {
+    plans: Object.fromEntries(
+      PLANS.map((plan) => {
+        const row = pricing.plans[plan];
+        return [
+          plan,
+          {
+            ...row,
+            annualMonthly: Math.round(row.annual / 12),
+            save: Math.max(0, row.monthly * 12 - row.annual),
+          },
+        ];
+      }),
+    ) as Record<ClinicPlan, PricingRecord["plans"][ClinicPlan] & { annualMonthly: number; save: number }>,
+    packs: pricing.packs,
+    marketingCredits: pricing.marketingCredits,
+    updatedAt: pricing.updatedAt,
+  };
+}
+
+export function createPricingService() {
+  return {
+    publicPricing,
+
+    async forAdmin(staff: StaffRecord) {
+      requireSuperadmin(staff);
+      return { ...(await publicPricing()), metaCost: META_COST_INR, updatedBy: (await currentPricing()).updatedBy };
+    },
+
+    async update(
+      staff: StaffRecord,
+      input: { plans: PricingRecord["plans"]; packs: PricingRecord["packs"]; marketingCredits: number },
+    ) {
+      requireSuperadmin(staff);
+      for (const plan of PLANS) {
+        const row = input.plans[plan];
+        if (!row) throw new AppError(400, `Missing ${plan} prices`);
+        if (row.annual > row.monthly * 12) throw new AppError(400, `The yearly ${plan} price is more than 12 months`);
+      }
+      if (input.plans.starter.monthly > input.plans.pro.monthly || input.plans.pro.monthly > input.plans.enterprise.monthly) {
+        throw new AppError(400, "Plans must cost more as they grow: Starter ≤ Pro ≤ Enterprise");
+      }
+      for (const pack of input.packs) {
+        if (!CREDIT_PACKS.some((row) => row.id === pack.id)) throw new AppError(400, "Unknown credit pack");
+        // Never sell a credit for less than the Meta Utility message it pays for.
+        if (pack.priceInr / pack.credits < META_COST_INR.utility) {
+          throw new AppError(400, `${pack.credits} credits for ₹${pack.priceInr} is below Meta's cost per message`);
+        }
+      }
+      await savePricing({ ...input, updatedBy: staff.email });
+      clearPricingCache();
+      return this.forAdmin(staff);
+    },
+  };
+}

@@ -23,10 +23,10 @@ export function createSettingsController(auth: AuthService, actor: ActorFn) {
         whatsappPhoneNumberId?: string | null;
         logoUrl?: string | null;
         bannerUrl?: string | null;
-        country?: "IN" | "US";
-        currency?: "INR" | "USD";
+        country?: "IN";
+        currency?: "INR";
         currencySymbol?: string;
-        dateFormat?: "DD/MM/YYYY" | "MM/DD/YYYY";
+        dateFormat?: "DD/MM/YYYY";
         timezone?: string;
         phoneCountryCode?: string;
         automation?: {

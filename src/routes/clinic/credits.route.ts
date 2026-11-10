@@ -1,0 +1,27 @@
+import { z } from "zod/v4";
+import type { AppInstance } from "../types.ts";
+import { assertRateLimit } from "../../lib/rate-limit.ts";
+import type { createCreditsController } from "../../controllers/clinic/credits.controller.ts";
+import { creditPackIdSchema, creditSummarySchema } from "../../schemas/credits/credits.schema.ts";
+
+type CreditsController = ReturnType<typeof createCreditsController>;
+
+export function registerCreditsRoutes(app: AppInstance, controller: CreditsController) {
+  app.get("/clinic/credits", { schema: { response: { 200: creditSummarySchema } } }, async (request) =>
+    controller.summary(request.headers.authorization),
+  );
+
+  app.post(
+    "/clinic/credits/payment-link",
+    {
+      schema: {
+        body: z.object({ packId: creditPackIdSchema }),
+        response: { 200: z.object({ url: z.string() }) },
+      },
+    },
+    async (request) => {
+      assertRateLimit(`billing:ip:${request.ip}`, 12, 10 * 60_000);
+      return controller.buy(request.headers.authorization, request.body.packId);
+    },
+  );
+}

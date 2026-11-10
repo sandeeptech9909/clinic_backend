@@ -26,6 +26,8 @@ const envSchema = z.object({
   WHATSAPP_VERIFY_TOKEN: z.string().min(1).optional(),
   WHATSAPP_APP_SECRET: z.string().min(1).optional(),
   WHATSAPP_SHARED_PHONE: z.string().min(1).optional(),
+  /** Shared Messaging Account / WABA id for ClinicTurn template submit + sync. */
+  WHATSAPP_BUSINESS_ACCOUNT_ID: z.string().min(1).optional(),
   R2_ACCOUNT_ID: z.string().min(1).optional(),
   R2_ACCESS_KEY_ID: z.string().min(1).optional(),
   R2_SECRET_ACCESS_KEY: z.string().min(1).optional(),
@@ -159,6 +161,7 @@ export function loadEnv(): Env {
     WHATSAPP_VERIFY_TOKEN: blankToUndefined(process.env.WHATSAPP_VERIFY_TOKEN),
     WHATSAPP_APP_SECRET: blankToUndefined(process.env.WHATSAPP_APP_SECRET),
     WHATSAPP_SHARED_PHONE: blankToUndefined(process.env.WHATSAPP_SHARED_PHONE),
+    WHATSAPP_BUSINESS_ACCOUNT_ID: blankToUndefined(process.env.WHATSAPP_BUSINESS_ACCOUNT_ID),
     R2_ACCOUNT_ID: blankToUndefined(process.env.R2_ACCOUNT_ID),
     R2_ACCESS_KEY_ID: blankToUndefined(process.env.R2_ACCESS_KEY_ID),
     R2_SECRET_ACCESS_KEY: blankToUndefined(process.env.R2_SECRET_ACCESS_KEY),

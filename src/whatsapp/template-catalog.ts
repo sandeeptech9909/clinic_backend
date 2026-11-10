@@ -1,0 +1,227 @@
+/** ClinicTurn outbound WhatsApp templates. Names must match Meta template names exactly. */
+
+import type { ClinicAutomation } from "../domain.ts";
+
+export type TemplateCategory = "UTILITY" | "MARKETING";
+
+export type CatalogTemplate = {
+  name: string;
+  category: TemplateCategory;
+  /**
+   * Meta rejects a body that starts or ends with a {{n}}, or has too little fixed text around them.
+   * Keep the count and order of {{n}} fixed: the senders pass params by position, and a body already
+   * approved on Meta keeps working only while those match.
+   */
+  body: string;
+  /** Sample values for Meta review (one per {{n}}). */
+  examples: string[];
+  /** Used for outreach cron; Meta must approve before enabling WHATSAPP_OUTREACH_TEMPLATES_APPROVED. */
+  outreach: boolean;
+  /** Sent on every booking day, so the patient misses visits without them. Submit these first. */
+  mustHave: boolean;
+  /** What triggers the send, for the admin screen. */
+  trigger: string;
+  /** The clinic's on/off switch for this message. */
+  switchKey: keyof ClinicAutomation;
+};
+
+/** The sender tries these in order, so `en` is the one submitted. An `en_US` copy made by hand still counts. */
+export const TEMPLATE_LANGUAGES = ["en", "en_US"] as const;
+export type TemplateLanguage = (typeof TEMPLATE_LANGUAGES)[number];
+export const SUBMIT_LANGUAGE: TemplateLanguage = "en";
+
+const QUEUE_LINK = "https://clinicturn.com/q/city-clinic/7f3c?token=12";
+const BOOK_LINK = "https://wa.me/917096986001?text=BOOK%20city-clinic";
+
+export const TEMPLATE_CATALOG: CatalogTemplate[] = [
+  {
+    name: "booking_confirmation",
+    switchKey: "bookingConfirmation",
+    category: "UTILITY",
+    body: "Hello {{1}}, your visit with {{2}} on {{3}} is confirmed. Your queue number is {{4}}. Reply CANCEL to cancel or CHANGE to reschedule.",
+    examples: ["Asha Shah", "Dr Mehta", "12 Nov 2026", "12"],
+    outreach: false,
+    mustHave: true,
+    trigger: "Booking made on WhatsApp, the queue page, or at the desk",
+  },
+  {
+    name: "turn_alert",
+    switchKey: "turnAlert",
+    category: "UTILITY",
+    body: "Hello {{1}}, {{2}} patients are ahead of you for {{3}}. Please start heading to the clinic. Live queue: {{4}}\nThank you.",
+    examples: ["Asha", "2", "Dr Mehta", QUEUE_LINK],
+    outreach: false,
+    mustHave: true,
+    trigger: "Queue moves to within the clinic's alert distance",
+  },
+  {
+    name: "reminder_morning",
+    switchKey: "reminderMorning",
+    category: "UTILITY",
+    body: "Good morning {{1}}. Today's visit: {{2}}, queue number {{3}}. Live queue: {{4}}\nSee you at the clinic.",
+    examples: ["Asha", "Dr Mehta", "12", QUEUE_LINK],
+    outreach: false,
+    mustHave: true,
+    trigger: "An hour before the doctor's first shift",
+  },
+  {
+    name: "reminder_evening",
+    switchKey: "reminderEvening",
+    category: "UTILITY",
+    body: "Reminder: your visit is tomorrow, {{1}}, with {{2}}. Your queue number is {{3}}. Reply CANCEL if you cannot come.",
+    examples: ["13 Nov 2026", "Dr Mehta", "12"],
+    outreach: false,
+    mustHave: true,
+    trigger: "6 pm the day before the visit",
+  },
+  {
+    name: "your_turn",
+    switchKey: "yourTurn",
+    category: "UTILITY",
+    body: "Hello {{1}}, it is your turn now with {{2}}. Your queue number is {{3}}. Please go to the consultation room.",
+    examples: ["Asha", "Dr Mehta", "12"],
+    outreach: false,
+    mustHave: false,
+    trigger: "Desk or doctor calls the patient in",
+  },
+  {
+    name: "booking_cancelled",
+    switchKey: "bookingCancelled",
+    category: "UTILITY",
+    body: "Hello {{1}}, your visit with {{2}} on {{3}} has been cancelled by the clinic. Reply REBOOK to pick a new day.",
+    examples: ["Asha", "Dr Mehta", "12 Nov 2026"],
+    outreach: false,
+    mustHave: false,
+    trigger: "Clinic cancels a booking at the desk",
+  },
+  {
+    name: "delay_notice",
+    switchKey: "delayNotice",
+    category: "UTILITY",
+    body: "Update from your clinic: {{1}} is running about {{2}} minutes late today. Your queue number {{3}} stays the same. Sorry for the wait.",
+    examples: ["Dr Mehta", "20", "12"],
+    outreach: false,
+    mustHave: false,
+    trigger: "Desk marks the doctor late",
+  },
+  {
+    name: "leave_notice",
+    switchKey: "leaveNotice",
+    category: "UTILITY",
+    body: "Update from your clinic: {{1}} will not be available on {{2}}. Reply CHANGE to pick another day.",
+    examples: ["Dr Mehta", "14 Nov 2026"],
+    outreach: false,
+    mustHave: false,
+    trigger: "Leave added on a day with bookings",
+  },
+  {
+    name: "chamber_handoff",
+    switchKey: "chamberHandoff",
+    category: "UTILITY",
+    body: "Namaste {{1}}, Dr. {{2}} has referred you to {{3}}. Your priority queue number is {{4}}. Please proceed directly to the chamber.",
+    examples: ["Asha", "Mehta", "Dr Shah", "3"],
+    outreach: false,
+    mustHave: false,
+    trigger: "Doctor refers the patient to another doctor",
+  },
+  {
+    name: "prescription_summary",
+    switchKey: "prescriptionSummary",
+    category: "UTILITY",
+    body: "Prescription from {{1}}\nHello {{2}}, {{3}} has sent your prescription.\nMedicines: {{4}}\nNotes: {{5}}\nPlease contact the clinic if you have any questions.",
+    examples: [
+      "City Clinic",
+      "Asha",
+      "Dr Mehta",
+      "Paracetamol 500mg twice daily 5 days",
+      "Follow-up in 7 days. PDF: https://api.clinicturn.com/public/rx?token=example",
+    ],
+    outreach: false,
+    mustHave: false,
+    trigger: "Doctor saves a prescription",
+  },
+  {
+    name: "nps_feedback",
+    switchKey: "npsFeedback",
+    category: "UTILITY",
+    body: "Namaste {{1}}, how was your consultation with Dr. {{2}} today? Please rate your experience here: {{3}}\nThank you for your feedback.",
+    examples: ["Asha", "Mehta", "https://g.page/r/example/review"],
+    outreach: false,
+    mustHave: false,
+    trigger: "Visit marked done (Pro and above, with a review link)",
+  },
+  {
+    name: "follow_up_recall",
+    switchKey: "followUpRecall",
+    category: "UTILITY",
+    body: "Namaste {{1}}, Dr. {{2}} recommended a follow-up consultation. Notes: {{3}}. Tap here to book your slot: {{4}}\nWe look forward to seeing you.",
+    examples: ["Asha", "Mehta", "Routine Health Review", BOOK_LINK],
+    outreach: false,
+    mustHave: false,
+    trigger: "Follow-up date set on a prescription arrives",
+  },
+  {
+    name: "no_show_rebook",
+    switchKey: "noShowRebook",
+    category: "UTILITY",
+    body: "Hello {{1}}, we missed you for your visit with Dr. {{2}} on {{3}}. Reply REBOOK to pick a new day, or STOP to end these reminders.",
+    examples: ["Asha", "Mehta", "12 Nov 2026"],
+    outreach: true,
+    mustHave: false,
+    trigger: "Patient did not come (automation switch)",
+  },
+  {
+    name: "refill_reminder",
+    switchKey: "refillReminders",
+    category: "UTILITY",
+    body: "Hello {{1}}, your medicines from Dr. {{2}} are about to run out. Please book a review before they finish: {{3}}. Reply STOP to end these reminders.",
+    examples: ["Asha", "Mehta", BOOK_LINK],
+    outreach: true,
+    mustHave: false,
+    trigger: "3 days before a 14+ day course ends (automation switch)",
+  },
+  {
+    name: "chronic_recall",
+    switchKey: "chronicRecalls",
+    category: "UTILITY",
+    body: "Hello {{1}}, it is time for your regular check-up at {{2}}. Book your visit here: {{3}}. Reply STOP to end these reminders.",
+    examples: ["Asha", "City Clinic", BOOK_LINK],
+    outreach: true,
+    mustHave: false,
+    trigger: "Patient's recall date arrives (automation switch)",
+  },
+];
+
+export const templateBodies: Record<string, string> = Object.fromEntries(
+  TEMPLATE_CATALOG.map((row) => [row.name, row.body]),
+);
+
+export function catalogByName(name: string): CatalogTemplate | undefined {
+  return TEMPLATE_CATALOG.find((row) => row.name === name);
+}
+
+export const MUST_HAVE_TEMPLATE_NAMES = TEMPLATE_CATALOG.filter((row) => row.mustHave).map((row) => row.name);
+export const OUTREACH_TEMPLATE_NAMES = TEMPLATE_CATALOG.filter((row) => row.outreach).map((row) => row.name);
+
+/** Problems Meta rejects a body for. The catalog test runs this on every entry. */
+export function templateLintErrors(template: Pick<CatalogTemplate, "body" | "examples">): string[] {
+  const errors: string[] = [];
+  const body = template.body;
+  const numbers = [...body.matchAll(/\{\{(\d+)\}\}/g)].map((match) => Number(match[1]));
+  if (/^\s*\{\{\d+\}\}/.test(body)) errors.push("starts with a variable");
+  if (/\{\{\d+\}\}\s*$/.test(body)) errors.push("ends with a variable");
+  if (numbers.some((value, index) => value !== index + 1)) errors.push("variables are not {{1}}, {{2}}, ... in order");
+  if (numbers.length !== template.examples.length) errors.push("example count does not match the variables");
+  if (template.examples.some((value) => !value.trim() || /[\n\t]/.test(value))) errors.push("an example is empty or has a newline");
+  const words = body.replace(/\{\{\d+\}\}/g, " ").split(/\s+/).filter(Boolean).length;
+  if (words < numbers.length * 2 + 1) errors.push("too many variables for its length");
+  if (body.length > 1024) errors.push("longer than 1024 characters");
+  // Meta reads "token" as a login code and rejects the template as the wrong category.
+  if (/\btoken\b/i.test(body)) errors.push('says "token"; write "queue number"');
+  return errors;
+}
+
+/** Set on the API once Meta approves the outreach templates. See SPEC.md. */
+export function outreachFlagOn() {
+  return process.env.WHATSAPP_OUTREACH_TEMPLATES_APPROVED === "1";
+}

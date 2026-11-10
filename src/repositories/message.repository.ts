@@ -13,6 +13,8 @@ const IDEMPOTENT_TEMPLATES = new Set([
   "follow_up_recall",
   "no_show_rebook",
   "refill_reminder",
+  "your_turn",
+  "booking_cancelled",
 ]);
 
 /** Delay can be updated mid-day — replace queued/failed, allow a fresh notice after a prior send. */

@@ -9,7 +9,7 @@ import {
 } from "../../domain.ts";
 import { AppError } from "../../lib/errors.ts";
 import { assertActiveSubscription } from "../../lib/subscription.ts";
-import { addDays, getClinicToday, isValidIsoDate, weekdayOf } from "../../lib/dates.ts";
+import { addDays, formatClinicDate, getClinicToday, isValidIsoDate, weekdayOf } from "../../lib/dates.ts";
 import { toE164 } from "../../lib/phone.ts";
 import { createTtlCache } from "../../lib/ttl-cache.ts";
 import {
@@ -244,8 +244,11 @@ export function createBookingService(notifications: NotificationService) {
       return appointment;
     },
 
-    /** `onlyDoctorId` limits a doctor account to its own queue. */
-    cancel(clinicId: string, appointmentId: string, onlyDoctorId?: string) {
+    /**
+     * `onlyDoctorId` limits a doctor account to its own queue. `notifyPatient` is for a cancel made by the
+     * clinic: a patient who cancelled on WhatsApp already got the bot's reply.
+     */
+    cancel(clinicId: string, appointmentId: string, onlyDoctorId?: string, options?: { notifyPatient?: boolean }) {
       return transaction(async () => {
         const appointment = await requireActive(clinicId, appointmentId, onlyDoctorId);
         const changed = await updateStatus(
@@ -255,6 +258,27 @@ export function createBookingService(notifications: NotificationService) {
           appointment.status,
         );
         if (!changed) throw new AppError(409, "This visit was just updated by someone else. Refresh and try again.");
+        const clinic = await findClinicById(clinicId);
+        // A walk-in is standing at the desk, and a past visit needs no notice.
+        if (
+          options?.notifyPatient &&
+          clinic &&
+          appointment.source !== "walkin" &&
+          appointment.patientPhone &&
+          appointment.visitDate >= getClinicToday(clinic.timezone)
+        ) {
+          await notifications.queueTemplate({
+            clinicId,
+            appointmentId: appointment.id,
+            template: "booking_cancelled",
+            to: appointment.patientPhone,
+            params: [
+              appointment.patientName,
+              appointment.doctorName,
+              formatClinicDate(appointment.visitDate, clinic.dateFormat, { monthStyle: "short" }),
+            ],
+          });
+        }
         return queueTurnAlerts(notifications, clinicId, appointment.doctorId, appointment.visitDate);
       });
     },
@@ -324,7 +348,12 @@ async function queueConfirmation(notifications: NotificationService, clinicId: s
     appointmentId,
     template: "booking_confirmation",
     to: appointment.patientPhone,
-    params: [appointment.patientName, appointment.doctorName, appointment.visitDate, String(appointment.tokenNo)],
+    params: [
+      appointment.patientName,
+      appointment.doctorName,
+      formatClinicDate(appointment.visitDate, clinic.dateFormat, { monthStyle: "short" }),
+      String(appointment.tokenNo),
+    ],
   });
   return queued.created ? queued.id : null;
 }
@@ -359,7 +388,7 @@ export async function queueTurnAlerts(
         notifications.queueLink(clinic.slug, doctor.id, appointment.tokenNo),
       ],
     });
-    if (queued.created) ids.push(queued.id);
+    if (queued.created && queued.id) ids.push(queued.id);
   }
   return ids;
 }

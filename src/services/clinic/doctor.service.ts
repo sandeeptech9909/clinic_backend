@@ -3,7 +3,7 @@ import { PLAN_LIMITS, type StaffRecord } from "../../domain.ts";
 import { clinicOf } from "../../lib/access.ts";
 import { AppError } from "../../lib/errors.ts";
 import { hashPassword, temporaryPassword } from "../../lib/password.ts";
-import { getClinicToday, isValidIsoDate, overlappingShiftDay, timeToMinutes } from "../../lib/dates.ts";
+import { formatClinicDate, getClinicToday, isValidIsoDate, overlappingShiftDay, timeToMinutes } from "../../lib/dates.ts";
 import { applyPlanCompliance } from "../../lib/plan-compliance.ts";
 import { toE164 } from "../../lib/phone.ts";
 import { findClinicById } from "../../repositories/clinic.repository.ts";
@@ -298,7 +298,7 @@ export function createDoctorService(notifications: NotificationService) {
             appointmentId: appointment.id,
             template: "leave_notice",
             to: appointment.patientPhone,
-            params: [doctor.name, leaveDate],
+            params: [doctor.name, formatClinicDate(leaveDate, clinic?.dateFormat, { monthStyle: "short" })],
           });
         }
       });
