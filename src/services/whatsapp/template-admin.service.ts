@@ -178,9 +178,10 @@ function toRow(item: CatalogTemplate, hit: MetaTemplateRow | undefined): Templat
     outdated,
     status: hit?.status ?? "NOT_SUBMITTED",
     metaId: hit?.id ?? null,
-    // Meta keeps the old reason while an edited template is back in review.
+    // Show any Meta reason (not only REJECTED). PENDING can still carry INCORRECT_CATEGORY
+    // after allow_category_change while Meta finishes review.
     rejectedReason:
-      hit?.status === "REJECTED" && hit.rejected_reason && hit.rejected_reason !== "NONE" ? hit.rejected_reason : null,
+      hit?.rejected_reason && hit.rejected_reason !== "NONE" ? hit.rejected_reason : null,
     quality: hit?.quality_score?.score && hit.quality_score.score !== "UNKNOWN" ? hit.quality_score.score : null,
   };
 }

@@ -30,8 +30,10 @@ export const TEMPLATE_LANGUAGES = ["en", "en_US"] as const;
 export type TemplateLanguage = (typeof TEMPLATE_LANGUAGES)[number];
 export const SUBMIT_LANGUAGE: TemplateLanguage = "en";
 
-const QUEUE_LINK = "https://clinicturn.com/q/city-clinic/7f3c?token=12";
+/** Avoid the word "token" in examples — Meta often misreads it as an auth/OTP template. */
+const QUEUE_LINK = "https://clinicturn.com/q/city-clinic/7f3c?n=12";
 const BOOK_LINK = "https://wa.me/917096986001?text=BOOK%20city-clinic";
+const RX_LINK = "https://api.clinicturn.com/public/rx?n=example";
 
 export const TEMPLATE_CATALOG: CatalogTemplate[] = [
   {
@@ -134,7 +136,7 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
       "Asha",
       "Dr Mehta",
       "Paracetamol 500mg twice daily 5 days",
-      "Follow-up in 7 days. PDF: https://api.clinicturn.com/public/rx?token=example",
+      `Follow-up in 7 days. PDF: ${RX_LINK}`,
     ],
     outreach: false,
     mustHave: false,
@@ -143,6 +145,7 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
   {
     name: "nps_feedback",
     switchKey: "npsFeedback",
+    // Prefer UTILITY (1 credit). Meta may still reclassify with allow_category_change.
     category: "UTILITY",
     body: "Namaste {{1}}, how was your consultation with Dr. {{2}} today? Please rate your experience here: {{3}}\nThank you for your feedback.",
     examples: ["Asha", "Mehta", "https://g.page/r/example/review"],
