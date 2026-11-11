@@ -37,10 +37,11 @@ const RX_LINK = "https://api.clinicturn.com/public/rx?n=example";
 
 export const TEMPLATE_CATALOG: CatalogTemplate[] = [
   {
-    name: "booking_confirmation",
+    name: "booking_confirmation_v2",
     switchKey: "bookingConfirmation",
     category: "UTILITY",
-    body: "Hello {{1}}, your visit with {{2}} on {{3}} is confirmed. Your queue number is {{4}}. Reply CANCEL to cancel or CHANGE to reschedule.",
+    // Dry appointment-update wording — soft greetings often get INCORRECT_CATEGORY from Meta.
+    body: "Appointment update for {{1}}: your appointment with {{2}} on {{3}} is confirmed. Queue number: {{4}}. Reply CANCEL to cancel or CHANGE to reschedule.",
     examples: ["Asha Shah", "Dr Mehta", "12 Nov 2026", "12"],
     outreach: false,
     mustHave: true,
@@ -57,20 +58,20 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
     trigger: "Queue moves to within the clinic's alert distance",
   },
   {
-    name: "reminder_morning",
+    name: "reminder_morning_v2",
     switchKey: "reminderMorning",
     category: "UTILITY",
-    body: "Good morning {{1}}. Today's visit: {{2}}, queue number {{3}}. Live queue: {{4}}\nSee you at the clinic.",
+    body: "Appointment reminder for {{1}}: appointment with {{2}} today. Queue number: {{3}}. Live queue link: {{4}}. Open the link for your place in line.",
     examples: ["Asha", "Dr Mehta", "12", QUEUE_LINK],
     outreach: false,
     mustHave: true,
     trigger: "An hour before the doctor's first shift",
   },
   {
-    name: "reminder_evening",
+    name: "reminder_evening_v2",
     switchKey: "reminderEvening",
     category: "UTILITY",
-    body: "Reminder: your visit is tomorrow, {{1}}, with {{2}}. Your queue number is {{3}}. Reply CANCEL if you cannot come.",
+    body: "Appointment reminder: your appointment is on {{1}} with {{2}}. Queue number: {{3}}. Reply CANCEL if you cannot attend.",
     examples: ["13 Nov 2026", "Dr Mehta", "12"],
     outreach: false,
     mustHave: true,
@@ -97,10 +98,10 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
     trigger: "Clinic cancels a booking at the desk",
   },
   {
-    name: "delay_notice",
+    name: "delay_notice_v2",
     switchKey: "delayNotice",
     category: "UTILITY",
-    body: "Update from your clinic: {{1}} is running about {{2}} minutes late today. Your queue number {{3}} stays the same. Sorry for the wait.",
+    body: "Appointment update: {{1}} is delayed by about {{2}} minutes. Queue number {{3}} is unchanged.",
     examples: ["Dr Mehta", "20", "12"],
     outreach: false,
     mustHave: false,
@@ -117,10 +118,10 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
     trigger: "Leave added on a day with bookings",
   },
   {
-    name: "chamber_handoff",
+    name: "chamber_handoff_v2",
     switchKey: "chamberHandoff",
     category: "UTILITY",
-    body: "Namaste {{1}}, Dr. {{2}} has referred you to {{3}}. Your priority queue number is {{4}}. Please proceed directly to the chamber.",
+    body: "Appointment update for {{1}}: Dr. {{2}} has referred you to {{3}}. Queue number: {{4}}. Please go to the consultation room.",
     examples: ["Asha", "Mehta", "Dr Shah", "3"],
     outreach: false,
     mustHave: false,
@@ -166,7 +167,8 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
   {
     name: "no_show_rebook",
     switchKey: "noShowRebook",
-    category: "UTILITY",
+    // Meta already holds this as MARKETING on the shared WABA — keep catalog aligned for credits.
+    category: "MARKETING",
     body: "Hello {{1}}, we missed you for your visit with Dr. {{2}} on {{3}}. Reply REBOOK to pick a new day, or STOP to end these reminders.",
     examples: ["Asha", "Mehta", "12 Nov 2026"],
     outreach: true,
@@ -199,8 +201,33 @@ export const templateBodies: Record<string, string> = Object.fromEntries(
   TEMPLATE_CATALOG.map((row) => [row.name, row.body]),
 );
 
+/**
+ * Old Meta names deleted during the INCORRECT_CATEGORY resubmit. Same name is locked ~4 weeks,
+ * so the live catalog uses `_v2`. Map leftovers (queued rows, older deploys) onto the new names.
+ */
+export const TEMPLATE_NAME_ALIASES: Record<string, string> = {
+  booking_confirmation: "booking_confirmation_v2",
+  reminder_morning: "reminder_morning_v2",
+  reminder_evening: "reminder_evening_v2",
+  delay_notice: "delay_notice_v2",
+  chamber_handoff: "chamber_handoff_v2",
+};
+
+export function resolveTemplateName(name: string): string {
+  return TEMPLATE_NAME_ALIASES[name] ?? name;
+}
+
+/** Canonical name plus any legacy aliases that mean the same message. */
+export function templateNameFamily(name: string): string[] {
+  const resolved = resolveTemplateName(name);
+  const aliases = Object.entries(TEMPLATE_NAME_ALIASES)
+    .filter(([, value]) => value === resolved)
+    .map(([key]) => key);
+  return [resolved, ...aliases.filter((key) => key !== resolved)];
+}
+
 export function catalogByName(name: string): CatalogTemplate | undefined {
-  return TEMPLATE_CATALOG.find((row) => row.name === name);
+  return TEMPLATE_CATALOG.find((row) => row.name === resolveTemplateName(name));
 }
 
 export const MUST_HAVE_TEMPLATE_NAMES = TEMPLATE_CATALOG.filter((row) => row.mustHave).map((row) => row.name);

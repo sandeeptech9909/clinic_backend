@@ -1,4 +1,4 @@
-import { templateBodies } from "./template-catalog.ts";
+import { resolveTemplateName, templateBodies } from "./template-catalog.ts";
 
 export type OutboundMessage = {
   to: string;
@@ -15,5 +15,9 @@ export interface WhatsAppProvider {
 }
 
 export function renderTemplate(template: string, params: string[]): string {
-  return params.reduce((text, value, index) => text.replaceAll(`{{${index + 1}}}`, value), templateBodies[template] ?? template);
+  const name = resolveTemplateName(template);
+  return params.reduce(
+    (text, value, index) => text.replaceAll(`{{${index + 1}}}`, value),
+    templateBodies[name] ?? templateBodies[template] ?? template,
+  );
 }

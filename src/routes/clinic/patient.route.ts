@@ -4,6 +4,7 @@ import {
   createPatientBodySchema,
   createPatientResponseSchema,
   patientDetailResponseSchema,
+  patientsByPhoneResponseSchema,
   patientsResponseSchema,
   revealResponseSchema,
 } from "../../schemas/clinic/patient.schema.ts";
@@ -17,6 +18,18 @@ export function registerPatientRoutes(app: AppInstance, controller: PatientContr
     "/patients",
     { schema: { querystring: z.object({ q: z.string().max(100).optional() }), response: { 200: patientsResponseSchema } } },
     async (request) => controller.patients(request.headers.authorization, request.query.q ?? ""),
+  );
+
+  // Must be registered before /patients/:patientId so "by-phone" is not treated as an id.
+  app.get(
+    "/patients/by-phone",
+    {
+      schema: {
+        querystring: z.object({ phone: z.string().min(8).max(32) }),
+        response: { 200: patientsByPhoneResponseSchema },
+      },
+    },
+    async (request) => controller.patientsByPhone(request.headers.authorization, request.query.phone),
   );
 
   app.post(

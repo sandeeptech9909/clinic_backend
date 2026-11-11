@@ -485,16 +485,23 @@ export async function listPatientVisits(clinicId: string, patientId: string, pho
   const doctors = await collection<DoctorDoc>("doctors")
     .find({ _id: { $in: rows.map((row) => row.doctorId) } }, mongoOptions())
     .toArray();
-  const names = new Map(doctors.map((row) => [row._id, row.name]));
+  const doctorNames = new Map(doctors.map((row) => [row._id, row.name]));
+  const patientRows = await collection<PatientDoc>("patients")
+    .find({ _id: { $in: [...ids] } }, mongoOptions())
+    .project<{ _id: string; name: string }>({ _id: 1, name: 1 })
+    .toArray();
+  const patientNames = new Map(patientRows.map((row) => [row._id, row.name]));
   return rows.map((row) => ({
     visitDate: row.visitDate,
     tokenNo: row.tokenNo,
     status: row.rescheduledToDate ? "rescheduled" : row.status,
-    doctorName: names.get(row.doctorId) ?? "",
+    doctorName: doctorNames.get(row.doctorId) ?? "",
     source: row.source,
     timeSlot: row.timeSlot ?? null,
     consultationFee: row.consultationFee ?? null,
     paymentStatus: row.paymentStatus ?? null,
+    patientId: row.patientId,
+    patientName: patientNames.get(row.patientId) ?? "",
     rescheduledFromDate: row.rescheduledFromDate ?? null,
     rescheduledFromToken: row.rescheduledFromToken ?? null,
     rescheduledToDate: row.rescheduledToDate ?? null,

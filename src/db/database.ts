@@ -184,13 +184,13 @@ async function ensureIndexes() {
         direction: "out",
         template: {
           $in: [
-            "booking_confirmation",
-            "reminder_evening",
-            "reminder_morning",
+            "booking_confirmation_v2",
+            "reminder_evening_v2",
+            "reminder_morning_v2",
             "turn_alert",
             "leave_notice",
             "nps_feedback",
-            "chamber_handoff",
+            "chamber_handoff_v2",
             "prescription_summary",
             "follow_up_recall",
             "no_show_rebook",

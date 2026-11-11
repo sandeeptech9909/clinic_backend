@@ -10,7 +10,7 @@ import {
   updateDeliveryStatus,
 } from "../../repositories/message.repository.ts";
 import { renderTemplate, type WhatsAppProvider } from "../../whatsapp/provider.ts";
-import { catalogByName } from "../../whatsapp/template-catalog.ts";
+import { catalogByName, resolveTemplateName } from "../../whatsapp/template-catalog.ts";
 import { chargeSentMessage, creditGate } from "../clinic/credit.service.ts";
 
 export type MessageJobs = {
@@ -31,18 +31,19 @@ export function createNotificationService(
       to: string;
     }): Promise<{ id: string | null; created: boolean; skipped?: "off" | "credits" }> {
       // The clinic chose not to send this message, or has no WhatsApp credit left this month.
+      const template = resolveTemplateName(input.template);
       const clinic = await findClinicById(input.clinicId);
-      const switchKey = catalogByName(input.template)?.switchKey;
+      const switchKey = catalogByName(template)?.switchKey;
       if (clinic && switchKey && clinic.automation[switchKey] === false) {
         return { id: null, created: false, skipped: "off" };
       }
-      if (clinic && !(await creditGate(clinic, input.template))) {
+      if (clinic && !(await creditGate(clinic, template))) {
         return { id: null, created: false, skipped: "credits" };
       }
       return enqueueOutbound({
         clinicId: input.clinicId,
         appointmentId: input.appointmentId,
-        template: input.template,
+        template,
         templateParams: input.params,
         to: input.to,
       });
@@ -94,8 +95,9 @@ export function createNotificationService(
       const clinic = await findClinicById(message.clinicId);
       // Never fall back to the clinic reception line — that mis-delivers patient templates.
       const to = ((message as { to?: string | null }).to || appointment?.patientPhone || "").trim();
-      const text = message.template
-        ? renderTemplate(message.template, message.templateParams ?? [])
+      const template = message.template ? resolveTemplateName(message.template) : null;
+      const text = template
+        ? renderTemplate(template, message.templateParams ?? [])
         : (message.body ?? "");
       if (!to || !text) {
         await markMessageFailed(message.id, "Missing patient destination");
@@ -105,8 +107,8 @@ export function createNotificationService(
         const sent = await provider.send({
           to,
           text,
-          ...(message.template
-            ? { templateName: message.template, templateParams: message.templateParams ?? [] }
+          ...(template
+            ? { templateName: template, templateParams: message.templateParams ?? [] }
             : {}),
           ...(message.interactive ? { interactive: message.interactive } : {}),
           ...(clinic?.whatsappChannelType === "dedicated" && clinic.whatsappPhoneNumberId
@@ -115,9 +117,9 @@ export function createNotificationService(
         });
         await markMessageSent(message.id, sent.id);
         // Only automatic messages cost a credit; replies to a patient's own message are free.
-        if (message.template && clinic) {
+        if (template && clinic) {
           try {
-            await chargeSentMessage(clinic, message.template);
+            await chargeSentMessage(clinic, template);
           } catch (error) {
             console.error(`credit charge failed ${message.id}: ${error instanceof Error ? error.message : "unknown"}`);
           }

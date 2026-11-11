@@ -1,4 +1,19 @@
 import { collection, mongoOptions } from "../db/database.ts";
+import {
+  compactPatientNameKey,
+  isMongoDuplicateKey,
+  namesLikelySame,
+  normalizePatientNameKey,
+  patientNameKey,
+} from "../lib/patient-name.ts";
+
+export {
+  compactPatientNameKey,
+  isMongoDuplicateKey,
+  namesLikelySame,
+  normalizePatientNameKey,
+  patientNameKey,
+};
 
 export type PatientRecord = {
   id: string;
@@ -66,10 +81,27 @@ export async function findPatientsByPhone(clinicId: string, phone: string) {
 
 export async function findPatientByPhoneAndName(clinicId: string, phone: string, name: string) {
   const row = await collection<PatientDoc>("patients").findOne(
-    { clinicId, phoneE164: phone, nameKey: name.trim().toLowerCase(), deletedAt: null },
+    { clinicId, phoneE164: phone, nameKey: patientNameKey(name), deletedAt: null },
     mongoOptions(),
   );
   return row ? mapPatient(row) : undefined;
+}
+
+/**
+ * Same person typed slightly differently ("Dr. Ravi" vs "ravi kumar") on a shared number.
+ * Prefers an exact compact match. If several people look "likely" the same, returns undefined
+ * so the desk must pick — never merge siblings by guessing.
+ */
+export async function findLikelyPatientOnPhone(clinicId: string, phone: string, name: string) {
+  const onPhone = await findPatientsByPhone(clinicId, phone);
+  const key = compactPatientNameKey(name);
+  if (!key) return undefined;
+  const exact = onPhone.filter((patient) => compactPatientNameKey(patient.name) === key);
+  if (exact.length === 1) return exact[0];
+  if (exact.length > 1) return undefined;
+  const likely = onPhone.filter((patient) => namesLikelySame(patient.name, name));
+  if (likely.length === 1) return likely[0];
+  return undefined;
 }
 
 export async function findPatient(clinicId: string, patientId: string) {
@@ -95,14 +127,14 @@ export async function insertPatient(input: {
 }) {
   const firstName = input.firstName?.trim() || input.name.trim().split(" ")[0] || "";
   const lastName = input.lastName?.trim() || input.name.trim().split(" ").slice(1).join(" ") || "";
-  const fullName = input.name.trim() || `${firstName} ${lastName}`.trim();
+  const fullName = (input.name.trim() || `${firstName} ${lastName}`.trim()).replace(/\s+/g, " ");
 
   await collection<PatientDoc>("patients").insertOne(
     {
       _id: input.id,
       clinicId: input.clinicId,
       name: fullName,
-      nameKey: fullName.toLowerCase(),
+      nameKey: patientNameKey(fullName),
       firstName: firstName || null,
       lastName: lastName || null,
       gender: input.gender ?? null,
@@ -119,6 +151,26 @@ export async function insertPatient(input: {
   );
 }
 
+/**
+ * Insert a patient, or if another request already created the same clinic+phone+nameKey, return that row.
+ * Prevents duplicate-key crashes under concurrent desk submits.
+ */
+export async function insertPatientOrFindExisting(input: Parameters<typeof insertPatient>[0]) {
+  try {
+    await insertPatient(input);
+    const created = await findPatient(input.clinicId, input.id);
+    if (!created) throw new Error("Patient insert succeeded but row missing");
+    return { patient: created, created: true as const };
+  } catch (err) {
+    if (!isMongoDuplicateKey(err)) throw err;
+    const existing =
+      (await findPatientByPhoneAndName(input.clinicId, input.phoneE164, input.name)) ??
+      (await findLikelyPatientOnPhone(input.clinicId, input.phoneE164, input.name));
+    if (!existing) throw err;
+    return { patient: existing, created: false as const };
+  }
+}
+
 export async function updatePatientDetails(
   clinicId: string,
   patientId: string,
@@ -127,9 +179,11 @@ export async function updatePatientDetails(
     lastName?: string | null;
     gender?: "male" | "female" | "other" | null;
     age?: number | null;
+    guardianName?: string | null;
   },
 ) {
   const update: Record<string, unknown> = {};
+  if (details.guardianName !== undefined) update.guardianName = details.guardianName;
   if (details.firstName !== undefined) update.firstName = details.firstName;
   if (details.lastName !== undefined) update.lastName = details.lastName;
   if (details.gender !== undefined) update.gender = details.gender;
@@ -145,17 +199,32 @@ export async function updatePatientDetails(
 
 export async function searchPatients(clinicId: string, query: string) {
   const text = query.trim();
-  const digits = text.replace(/\D/g, "");
+  let digits = text.replace(/\D/g, "");
+  // Drop a leading country code so "919876…" and "9876…" both match the national tail.
+  if (digits.length > 10) digits = digits.slice(-10);
+  if (digits.length === 12 && digits.startsWith("91")) digits = digits.slice(2);
   const filters: object[] = [];
-  if (text) filters.push({ name: { $regex: escapeRegex(text), $options: "i" } });
-  if (digits) filters.push({ phoneE164: { $regex: escapeRegex(digits) } });
+  const phoneLike = /^\+?\d[\d\s-]*$/.test(text);
+  const namePart = text.replace(/[\d+\-\s]/g, " ").trim();
+  // A short number ("12") is too little to match a phone; search names with it instead of listing everyone.
+  if (text && (!phoneLike || digits.length < 4)) {
+    const nameQuery = namePart || text;
+    filters.push({ nameKey: { $regex: escapeRegex(nameQuery.toLowerCase()), $options: "i" } });
+    filters.push({ name: { $regex: escapeRegex(nameQuery), $options: "i" } });
+  }
+  // 4–9 digits: contain match so typing a prefix still finds the number; 10 digits: exact tail.
+  if (digits.length >= 10) {
+    filters.push({ phoneE164: { $regex: `${escapeRegex(digits)}$` } });
+  } else if (digits.length >= 4) {
+    filters.push({ phoneE164: { $regex: escapeRegex(digits) } });
+  }
   const rows = await collection<PatientDoc>("patients")
     .find(
       { clinicId, deletedAt: null, ...(filters.length > 0 ? { $or: filters } : {}) },
       mongoOptions(),
     )
     .sort({ name: 1 })
-    .limit(30)
+    .limit(40)
     .toArray();
   return rows.map(mapPatient);
 }

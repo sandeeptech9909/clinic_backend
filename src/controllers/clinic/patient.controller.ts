@@ -7,6 +7,8 @@ type ActorFn = (header: string | undefined) => Promise<StaffRecord>;
 export function createPatientController(queue: QueueService, actor: ActorFn) {
   return {
     patients: async (header: string | undefined, query: string) => queue.patients(await actor(header), query),
+    patientsByPhone: async (header: string | undefined, phone: string) =>
+      queue.patientsByPhone(await actor(header), phone),
     patientDetail: async (header: string | undefined, patientId: string) =>
       queue.patientDetail(await actor(header), patientId),
     setRecall: async (header: string | undefined, patientId: string, everyMonths: number | null) =>
@@ -21,6 +23,8 @@ export function createPatientController(queue: QueueService, actor: ActorFn) {
         name?: string;
         gender?: "male" | "female" | "other" | null;
         phone: string;
+        patientId?: string | null;
+        forceNewPatient?: boolean;
         age?: number | null;
         guardianName?: string | null;
       },

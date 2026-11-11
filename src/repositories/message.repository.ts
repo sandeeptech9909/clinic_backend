@@ -1,14 +1,15 @@
 import { collection, isDuplicateKey, mongoOptions } from "../db/database.ts";
+import { resolveTemplateName, templateNameFamily } from "../whatsapp/template-catalog.ts";
 
 /** Once-per-appointment templates. Failed rows can be re-queued; sent rows stay locked. */
 const IDEMPOTENT_TEMPLATES = new Set([
-  "booking_confirmation",
-  "reminder_evening",
-  "reminder_morning",
+  "booking_confirmation_v2",
+  "reminder_evening_v2",
+  "reminder_morning_v2",
   "turn_alert",
   "leave_notice",
   "nps_feedback",
-  "chamber_handoff",
+  "chamber_handoff_v2",
   "prescription_summary",
   "follow_up_recall",
   "no_show_rebook",
@@ -18,7 +19,7 @@ const IDEMPOTENT_TEMPLATES = new Set([
 ]);
 
 /** Delay can be updated mid-day — replace queued/failed, allow a fresh notice after a prior send. */
-const REPLACEABLE_TEMPLATES = new Set(["delay_notice"]);
+const REPLACEABLE_TEMPLATES = new Set(["delay_notice_v2"]);
 
 /** Each run may re-queue a failed once-only template, so without a cap it retries all day. */
 const MAX_REQUEUES = 2;
@@ -46,9 +47,10 @@ type MessageDoc = {
 
 async function requeueFailed(
   row: MessageDoc,
-  input: { to?: string | null; templateParams?: string[] | null },
+  input: { to?: string | null; templateParams?: string[] | null; template?: string | null },
 ) {
   if ((row.requeues ?? 0) >= MAX_REQUEUES) return { id: row._id, created: false };
+  const template = input.template ? resolveTemplateName(input.template) : row.template;
   await collection<MessageDoc>("messages").updateOne(
     { _id: row._id },
     {
@@ -57,6 +59,7 @@ async function requeueFailed(
         error: null,
         attempts: 0,
         to: input.to ?? row.to ?? null,
+        template,
         templateParams: input.templateParams ?? row.templateParams ?? null,
       },
       $inc: { requeues: 1 },
@@ -76,25 +79,28 @@ export async function enqueueOutbound(input: {
   interactive?: { prompt: string; options: string[] } | null;
 }) {
   const messages = collection<MessageDoc>("messages");
-  if (input.template && input.appointmentId && REPLACEABLE_TEMPLATES.has(input.template)) {
+  const template = input.template ? resolveTemplateName(input.template) : null;
+  const family = template ? templateNameFamily(template) : [];
+  if (template && input.appointmentId && REPLACEABLE_TEMPLATES.has(template)) {
     await messages.deleteMany(
       {
         appointmentId: input.appointmentId,
-        template: input.template,
+        template: { $in: family },
         direction: "out",
         status: { $in: ["queued", "failed"] },
       },
       mongoOptions(),
     );
   }
-  if (input.template && input.appointmentId && IDEMPOTENT_TEMPLATES.has(input.template)) {
+  if (template && input.appointmentId && IDEMPOTENT_TEMPLATES.has(template)) {
+    // Treat legacy aliases (pre-_v2) as the same once-only message.
     const existing = await messages.findOne(
-      { appointmentId: input.appointmentId, template: input.template, direction: "out" },
+      { appointmentId: input.appointmentId, template: { $in: family }, direction: "out" },
       mongoOptions(),
     );
     if (existing) {
       // Failed once-only templates must be retryable (unique index otherwise blocks forever).
-      if (existing.status === "failed") return requeueFailed(existing, input);
+      if (existing.status === "failed") return requeueFailed(existing, { ...input, template });
       return { id: existing._id, created: false };
     }
   }
@@ -107,13 +113,13 @@ export async function enqueueOutbound(input: {
         appointmentId: input.appointmentId,
         direction: "out",
         to: input.to ?? null,
-        template: input.template,
+        template,
         waMessageId: null,
         status: "queued",
         error: null,
         attempts: 0,
         // Templates are reconstructed at send time. Free-form bot replies keep the body only until sent.
-        body: input.template ? null : (input.body ?? null),
+        body: template ? null : (input.body ?? null),
         templateParams: input.templateParams ?? null,
         interactive: input.interactive ?? null,
         createdAt: new Date().toISOString(),
@@ -122,17 +128,12 @@ export async function enqueueOutbound(input: {
     );
   } catch (error) {
     // Two concurrent requests queued the same once-only template. The unique index kept one row.
-    if (
-      isDuplicateKey(error) &&
-      input.template &&
-      input.appointmentId &&
-      IDEMPOTENT_TEMPLATES.has(input.template)
-    ) {
+    if (isDuplicateKey(error) && template && input.appointmentId && IDEMPOTENT_TEMPLATES.has(template)) {
       const winner = await messages.findOne(
-        { appointmentId: input.appointmentId, template: input.template, direction: "out" },
+        { appointmentId: input.appointmentId, template: { $in: family }, direction: "out" },
         mongoOptions(),
       );
-      if (winner?.status === "failed") return requeueFailed(winner, input);
+      if (winner?.status === "failed") return requeueFailed(winner, { ...input, template });
       if (winner) return { id: winner._id, created: false };
     }
     throw error;
@@ -279,8 +280,14 @@ export async function listRetryable(clinicId?: string) {
 }
 
 export async function hasTemplate(appointmentId: string, template: string) {
+  const family = templateNameFamily(template);
   const row = await collection<MessageDoc>("messages").findOne(
-    { appointmentId, template, direction: "out", status: { $in: ["sent", "delivered", "read"] } },
+    {
+      appointmentId,
+      template: { $in: family },
+      direction: "out",
+      status: { $in: ["sent", "delivered", "read"] },
+    },
     mongoOptions(),
   );
   return Boolean(row);

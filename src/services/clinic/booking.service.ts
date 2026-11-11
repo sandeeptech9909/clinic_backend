@@ -10,6 +10,7 @@ import {
 import { AppError } from "../../lib/errors.ts";
 import { assertActiveSubscription } from "../../lib/subscription.ts";
 import { addDays, formatClinicDate, getClinicToday, isValidIsoDate, weekdayOf } from "../../lib/dates.ts";
+import { namesLikelySame } from "../../lib/patient-name.ts";
 import { toE164 } from "../../lib/phone.ts";
 import { createTtlCache } from "../../lib/ttl-cache.ts";
 import {
@@ -33,7 +34,14 @@ import {
   type DoctorRecord,
 } from "../../repositories/doctor.repository.ts";
 import { hasTemplate } from "../../repositories/message.repository.ts";
-import { findPatientByPhoneAndName, findPatientsByPhone, insertPatient, updatePatientDetails } from "../../repositories/patient.repository.ts";
+import {
+  findPatient,
+  findLikelyPatientOnPhone,
+  findPatientByPhoneAndName,
+  findPatientsByPhone,
+  insertPatientOrFindExisting,
+  updatePatientDetails,
+} from "../../repositories/patient.repository.ts";
 import type { NotificationService } from "../whatsapp/notification.service.ts";
 
 const ACTIVE = new Set(["booked", "arrived", "in_consultation"]);
@@ -50,6 +58,13 @@ export type BookingInput = {
   lastName?: string | null;
   gender?: "male" | "female" | "other" | null;
   phone: string;
+  /** When set, reuse this patient (must match the typed phone) instead of resolving by name. */
+  patientId?: string | null;
+  /**
+   * Desk chose "New person on this number". Skip fuzzy name merge; only an exact nameKey match
+   * (true duplicate spelling) reuses a row.
+   */
+  forceNewPatient?: boolean;
   age?: number | null;
   guardianName?: string | null;
   source: "whatsapp" | "walkin" | "web";
@@ -85,21 +100,39 @@ async function bookInside(notifications: NotificationService, input: BookingInpu
   if (input.visitDate < getClinicToday(clinic.timezone)) throw new AppError(400, "Visits cannot be booked in the past");
 
   const phone = toE164(input.phone, clinic.country);
-  const computedFirstName = input.firstName?.trim() || (input.name ? input.name.trim().split(" ")[0] : "") || "";
-  const computedLastName = input.lastName?.trim() || (input.name ? input.name.trim().split(" ").slice(1).join(" ") : "") || "";
-  const name = (input.name?.trim() || `${computedFirstName} ${computedLastName}`).trim();
-  if (name.length < 2) throw new AppError(400, "Enter the patient name");
+  const nameParts = (input.name ?? "").trim().split(/\s+/).filter(Boolean);
+  const computedFirstName = input.firstName?.trim() || nameParts[0] || "";
+  const computedLastName = input.lastName?.trim() || nameParts.slice(1).join(" ") || "";
+  let name = (input.name?.trim() || `${computedFirstName} ${computedLastName}`.trim()).replace(/\s+/g, " ");
   const age = input.age !== undefined ? input.age : null;
-  // Families share one phone, so only the same name on the number is the same patient.
-  const existingPatient = await findPatientByPhoneAndName(input.clinicId, phone, name);
+  // Desk picked an existing patient from phone lookup — reuse that id (family numbers stay separate).
+  let existingPatient: Awaited<ReturnType<typeof findPatient>> | undefined;
+  let formNameMatchesPatient = false;
+  if (input.patientId) {
+    existingPatient = await findPatient(input.clinicId, input.patientId);
+    if (!existingPatient) throw new AppError(404, "Patient not found");
+    if (existingPatient.phoneE164 !== phone) {
+      throw new AppError(400, "That patient is registered on a different phone number");
+    }
+    // The booking belongs to the selected patient. A form name that drifted must never rename them.
+    formNameMatchesPatient = name.length >= 2 && namesLikelySame(name, existingPatient.name);
+    name = existingPatient.name;
+  } else if (name.length >= 2) {
+    // Exact spelling always reuses (unique index). Fuzzy merge is skipped for "New person".
+    existingPatient = await findPatientByPhoneAndName(input.clinicId, phone, name);
+    if (!existingPatient && !input.forceNewPatient) {
+      existingPatient = await findLikelyPatientOnPhone(input.clinicId, phone, name);
+    }
+    formNameMatchesPatient = Boolean(existingPatient);
+  }
+  if (name.length < 2) throw new AppError(400, "Enter the patient name");
   const sameNumber = existingPatient ? [] : await findPatientsByPhone(input.clinicId, phone);
-  // A returning minor keeps the guardian on file (rescheduling does not re-ask), and a sibling on
-  // the same number can reuse it.
+  // Returning minor keeps guardian; a new minor on the same number may reuse a sibling's guardian.
+  // Adults never inherit a child's guardian from the shared number.
+  const guardianFromHousehold =
+    age !== null && age < 18 ? sameNumber.find((patient) => patient.guardianName)?.guardianName : null;
   const guardianName =
-    input.guardianName?.trim() ||
-    existingPatient?.guardianName ||
-    sameNumber.find((patient) => patient.guardianName)?.guardianName ||
-    null;
+    input.guardianName?.trim() || existingPatient?.guardianName || guardianFromHousehold || null;
   if (age !== null && (age < 0 || age > 120)) throw new AppError(400, "Enter a valid age");
   if (age !== null && age < 18 && !guardianName) {
     throw new AppError(400, "A parent or guardian name is required");
@@ -134,9 +167,9 @@ async function bookInside(notifications: NotificationService, input: BookingInpu
   }
 
   const now = new Date().toISOString();
-  const patientId = existingPatient?.id ?? crypto.randomUUID();
+  let patientId = existingPatient?.id ?? crypto.randomUUID();
   if (!existingPatient) {
-    await insertPatient({
+    const inserted = await insertPatientOrFindExisting({
       id: patientId,
       clinicId: input.clinicId,
       name,
@@ -149,12 +182,20 @@ async function bookInside(notifications: NotificationService, input: BookingInpu
       consentAt: now,
       consentVersion: CONSENT_VERSION,
     });
+    // Concurrent desk submit may have won the unique index — reuse that row.
+    patientId = inserted.patient.id;
+    existingPatient = inserted.patient;
+    name = inserted.patient.name;
   } else {
+    // Keep the stored name; only fill blanks, and only when the form is about this same person.
+    const fillName = formNameMatchesPatient;
     await updatePatientDetails(input.clinicId, patientId, {
-      firstName: computedFirstName || existingPatient.firstName,
-      lastName: computedLastName || existingPatient.lastName,
+      firstName: existingPatient.firstName?.trim() ? existingPatient.firstName : fillName ? computedFirstName || null : null,
+      lastName: existingPatient.lastName?.trim() ? existingPatient.lastName : fillName ? computedLastName || null : null,
       gender: input.gender ?? existingPatient.gender,
       age: age ?? existingPatient.age,
+      // Fill a missing guardian from the form; never overwrite one already on file.
+      guardianName: existingPatient.guardianName || input.guardianName?.trim() || null,
     });
   }
   if (await findActiveForPatient(doctor.id, input.visitDate, patientId)) {
@@ -308,6 +349,7 @@ export function createBookingService(notifications: NotificationService) {
           lastName: appointment.patientLastName,
           gender: appointment.patientGender,
           phone: appointment.patientPhone,
+          patientId: appointment.patientId,
           age: appointment.patientAge,
           timeSlot: appointment.timeSlot ?? null,
           priority: appointment.priority,
@@ -346,7 +388,7 @@ async function queueConfirmation(notifications: NotificationService, clinicId: s
   const queued = await notifications.queueTemplate({
     clinicId,
     appointmentId,
-    template: "booking_confirmation",
+    template: "booking_confirmation_v2",
     to: appointment.patientPhone,
     params: [
       appointment.patientName,
