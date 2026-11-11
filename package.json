@@ -7,7 +7,7 @@
     "dev": "nodemon --watch src --ext ts --exec \"node --env-file-if-exists=.env src/server.ts\"",
     "start": "node --env-file-if-exists=.env.production src/server.ts",
     "typecheck": "tsc --noEmit",
-    "test": "node --test src/*.test.ts"
+    "test": "node --test src/tests/*.test.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1152.0",

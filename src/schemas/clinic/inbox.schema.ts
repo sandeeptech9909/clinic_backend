@@ -1,0 +1,29 @@
+import { z } from "zod/v4";
+
+export const inboxTypeSchema = z.enum(["booking", "arrival", "whatsapp_failed", "support", "plan", "leave"]);
+
+export const inboxItemSchema = z.object({
+  id: z.string(),
+  type: inboxTypeSchema,
+  title: z.string(),
+  body: z.string(),
+  href: z.string(),
+  clinicId: z.string().nullable(),
+  clinicName: z.string().optional(),
+  readAt: z.string().nullable(),
+  createdAt: z.string(),
+});
+
+export const inboxListResponseSchema = z.object({
+  items: z.array(inboxItemSchema),
+  unreadCount: z.number(),
+});
+
+export const inboxItemResponseSchema = z.object({
+  item: inboxItemSchema,
+});
+
+export const inboxReadAllResponseSchema = z.object({
+  ok: z.literal(true),
+  unreadCount: z.number(),
+});
