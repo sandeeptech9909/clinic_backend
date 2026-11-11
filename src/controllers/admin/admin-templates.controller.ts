@@ -16,6 +16,18 @@ export function createAdminTemplatesController(templates: TemplateAdminService, 
       body: { scope: "shared" | "clinic"; clinicId?: string | null; name: string },
     ) => templates.submitOneForAdmin(await actor(header), body),
 
+    createCustom: async (
+      header: string | undefined,
+      body: {
+        scope: "shared" | "clinic";
+        clinicId?: string | null;
+        name: string;
+        category: "UTILITY" | "MARKETING";
+        body: string;
+        examples: string[];
+      },
+    ) => templates.createCustomForAdmin(await actor(header), body),
+
     submitMissing: async (
       header: string | undefined,
       body: {

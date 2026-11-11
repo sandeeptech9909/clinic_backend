@@ -21,7 +21,10 @@ import {
   SUBMIT_LANGUAGE,
   TEMPLATE_CATALOG,
   TEMPLATE_LANGUAGES,
+  templateLintErrors,
   type CatalogTemplate,
+  type TemplateCategory,
+  type TemplateGroup,
 } from "../../whatsapp/template-catalog.ts";
 
 export type TemplateScope = "shared" | "clinic";
@@ -33,6 +36,8 @@ export type TemplateStatusRow = {
   mustHave: boolean;
   outreach: boolean;
   trigger: string;
+  group: TemplateGroup;
+  usedIn: string;
   body: string;
   /** The body with sample values, as a patient would read it. */
   sample: string;
@@ -73,6 +78,21 @@ export function createTemplateAdminService(env: Env) {
     async submitOneForAdmin(staff: StaffRecord, input: { scope: TemplateScope; clinicId?: string | null; name: string }) {
       requireSuperadmin(staff);
       return submitOne(env, input.scope, input.clinicId, input.name);
+    },
+
+    async createCustomForAdmin(
+      staff: StaffRecord,
+      input: {
+        scope: TemplateScope;
+        clinicId?: string | null;
+        name: string;
+        category: TemplateCategory;
+        body: string;
+        examples: string[];
+      },
+    ) {
+      requireSuperadmin(staff);
+      return createCustom(env, input);
     },
 
     async submitMissingForAdmin(
@@ -172,6 +192,8 @@ function toRow(item: CatalogTemplate, hit: MetaTemplateRow | undefined): Templat
     mustHave: item.mustHave,
     outreach: item.outreach,
     trigger: item.trigger,
+    group: item.group,
+    usedIn: item.usedIn,
     body: item.body,
     sample: renderTemplate(item.name, item.examples),
     metaBody: outdated ? metaBody : null,
@@ -342,5 +364,49 @@ async function submitMissing(
     failed: results.filter((row) => row.error).length,
     results,
     list: await listMerged(env, scope, target.clinicId),
+  };
+}
+
+/** Creates a one-off template on Meta that is not in the catalog. */
+async function createCustom(
+  env: Env,
+  input: {
+    scope: TemplateScope;
+    clinicId?: string | null;
+    name: string;
+    category: TemplateCategory;
+    body: string;
+    examples: string[];
+  },
+) {
+  const name = input.name.trim();
+  if (!/^[a-z0-9_]{2,64}$/.test(name)) {
+    throw new AppError(400, "Name must be 2-64 characters: lowercase letters, numbers and underscores");
+  }
+  const body = input.body.trim();
+  const examples = input.examples.map((value) => value.trim());
+  const problems = templateLintErrors({ body, examples });
+  if (problems.length > 0) throw new AppError(400, `Template not valid: ${problems.join("; ")}`);
+
+  const target = await requireConnection(env, input.scope, input.clinicId);
+  const existing = await listMessageTemplates(target.wabaId, target.token);
+  if (existing.some((row) => row.name === name)) {
+    throw new AppError(409, `A template named ${name} already exists on Meta`);
+  }
+  const created = await createMessageTemplate(target.wabaId, target.token, {
+    name,
+    language: SUBMIT_LANGUAGE,
+    category: input.category,
+    body,
+    examples,
+  });
+  return {
+    ok: true as const,
+    name,
+    language: SUBMIT_LANGUAGE,
+    status: created.status,
+    metaId: created.id,
+    action: "created" as const,
+    list: await listMerged(env, input.scope, target.clinicId),
   };
 }

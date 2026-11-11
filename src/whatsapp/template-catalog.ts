@@ -4,6 +4,8 @@ import type { ClinicAutomation } from "../domain.ts";
 
 export type TemplateCategory = "UTILITY" | "MARKETING";
 
+export type TemplateGroup = "booking" | "queue" | "reminders" | "visit_ops" | "after_visit" | "outreach";
+
 export type CatalogTemplate = {
   name: string;
   category: TemplateCategory;
@@ -21,6 +23,10 @@ export type CatalogTemplate = {
   mustHave: boolean;
   /** What triggers the send, for the admin screen. */
   trigger: string;
+  /** Journey group shown on the admin Usage map. */
+  group: TemplateGroup;
+  /** Short product surface where this message originates. */
+  usedIn: string;
   /** The clinic's on/off switch for this message. */
   switchKey: keyof ClinicAutomation;
 };
@@ -46,6 +52,8 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
     outreach: false,
     mustHave: true,
     trigger: "Booking made on WhatsApp, the queue page, or at the desk",
+    group: "booking",
+    usedIn: "Desk book / walk-in / WhatsApp BOOK / queue page",
   },
   {
     name: "turn_alert",
@@ -56,6 +64,8 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
     outreach: false,
     mustHave: true,
     trigger: "Queue moves to within the clinic's alert distance",
+    group: "queue",
+    usedIn: "Live queue (queue page alerts)",
   },
   {
     name: "reminder_morning_v2",
@@ -66,6 +76,8 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
     outreach: false,
     mustHave: true,
     trigger: "An hour before the doctor's first shift",
+    group: "reminders",
+    usedIn: "Morning reminder cron",
   },
   {
     name: "reminder_evening_v2",
@@ -76,6 +88,8 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
     outreach: false,
     mustHave: true,
     trigger: "6 pm the day before the visit",
+    group: "reminders",
+    usedIn: "Evening reminder cron",
   },
   {
     name: "your_turn",
@@ -86,6 +100,8 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
     outreach: false,
     mustHave: false,
     trigger: "Desk or doctor calls the patient in",
+    group: "queue",
+    usedIn: "Desk / doctor Call next",
   },
   {
     name: "booking_cancelled",
@@ -96,6 +112,8 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
     outreach: false,
     mustHave: false,
     trigger: "Clinic cancels a booking at the desk",
+    group: "booking",
+    usedIn: "Desk booking list - Cancel",
   },
   {
     name: "delay_notice_v2",
@@ -106,6 +124,8 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
     outreach: false,
     mustHave: false,
     trigger: "Desk marks the doctor late",
+    group: "visit_ops",
+    usedIn: "Desk - Doctor delay",
   },
   {
     name: "leave_notice",
@@ -116,6 +136,8 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
     outreach: false,
     mustHave: false,
     trigger: "Leave added on a day with bookings",
+    group: "visit_ops",
+    usedIn: "Doctor schedule - Add leave",
   },
   {
     name: "chamber_handoff_v2",
@@ -126,6 +148,8 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
     outreach: false,
     mustHave: false,
     trigger: "Doctor refers the patient to another doctor",
+    group: "visit_ops",
+    usedIn: "Doctor console - Refer / hand off",
   },
   {
     name: "prescription_summary",
@@ -142,6 +166,8 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
     outreach: false,
     mustHave: false,
     trigger: "Doctor saves a prescription",
+    group: "after_visit",
+    usedIn: "Doctor console - Prescription",
   },
   {
     name: "nps_feedback",
@@ -153,6 +179,8 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
     outreach: false,
     mustHave: false,
     trigger: "Visit marked done (Pro and above, with a review link)",
+    group: "after_visit",
+    usedIn: "Visit done (feedback request)",
   },
   {
     name: "follow_up_recall",
@@ -163,6 +191,8 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
     outreach: false,
     mustHave: false,
     trigger: "Follow-up date set on a prescription arrives",
+    group: "after_visit",
+    usedIn: "Follow-up recall cron",
   },
   {
     name: "no_show_rebook",
@@ -174,6 +204,8 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
     outreach: true,
     mustHave: false,
     trigger: "Patient did not come (automation switch)",
+    group: "outreach",
+    usedIn: "No-show outreach cron",
   },
   {
     name: "refill_reminder",
@@ -184,6 +216,8 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
     outreach: true,
     mustHave: false,
     trigger: "3 days before a 14+ day course ends (automation switch)",
+    group: "outreach",
+    usedIn: "Refill outreach cron",
   },
   {
     name: "chronic_recall",
@@ -194,6 +228,8 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
     outreach: true,
     mustHave: false,
     trigger: "Patient's recall date arrives (automation switch)",
+    group: "outreach",
+    usedIn: "Chronic recall cron",
   },
 ];
 

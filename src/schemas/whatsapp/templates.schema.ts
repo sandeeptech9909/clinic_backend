@@ -7,6 +7,8 @@ export const templateStatusRowSchema = z.object({
   mustHave: z.boolean(),
   outreach: z.boolean(),
   trigger: z.string(),
+  group: z.string(),
+  usedIn: z.string(),
   body: z.string(),
   sample: z.string(),
   metaBody: z.string().nullable(),

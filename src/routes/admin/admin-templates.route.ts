@@ -46,6 +46,24 @@ export function registerAdminTemplatesRoutes(app: AppInstance, controller: Admin
   );
 
   app.post(
+    "/admin/whatsapp/templates/create",
+    {
+      schema: {
+        body: z.object({
+          scope: z.enum(["shared", "clinic"]),
+          clinicId: z.string().uuid().nullable().optional(),
+          name: z.string().trim().min(2).max(64),
+          category: z.enum(["UTILITY", "MARKETING"]),
+          body: z.string().trim().min(10).max(1024),
+          examples: z.array(z.string().max(200)).max(20),
+        }),
+        response: { 200: submitOneResponseSchema },
+      },
+    },
+    async (request) => controller.createCustom(header(request.headers.authorization), request.body),
+  );
+
+  app.post(
     "/admin/whatsapp/templates/submit-missing",
     {
       schema: {
