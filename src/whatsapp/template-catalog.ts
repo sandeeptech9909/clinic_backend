@@ -43,7 +43,8 @@ const RX_LINK = "https://api.clinicturn.com/public/rx?n=example";
 
 export const TEMPLATE_CATALOG: CatalogTemplate[] = [
   {
-    name: "booking_confirmation_v2",
+    // Fresh Meta name — older visit_confirmed / booking_confirmation_* were deleted after stuck PENDING.
+    name: "visit_booked",
     switchKey: "bookingConfirmation",
     category: "UTILITY",
     // Dry appointment-update wording — soft greetings often get INCORRECT_CATEGORY from Meta.
@@ -68,7 +69,7 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
     usedIn: "Live queue (queue page alerts)",
   },
   {
-    name: "reminder_morning_v2",
+    name: "reminder_today",
     switchKey: "reminderMorning",
     category: "UTILITY",
     body: "Appointment reminder for {{1}}: appointment with {{2}} today. Queue number: {{3}}. Live queue link: {{4}}. Open the link for your place in line.",
@@ -80,7 +81,7 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
     usedIn: "Morning reminder cron",
   },
   {
-    name: "reminder_evening_v2",
+    name: "reminder_tomorrow",
     switchKey: "reminderEvening",
     category: "UTILITY",
     body: "Appointment reminder: your appointment is on {{1}} with {{2}}. Queue number: {{3}}. Reply CANCEL if you cannot attend.",
@@ -116,7 +117,7 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
     usedIn: "Desk booking list - Cancel",
   },
   {
-    name: "delay_notice_v2",
+    name: "delay_update",
     switchKey: "delayNotice",
     category: "UTILITY",
     body: "Appointment update: {{1}} is delayed by about {{2}} minutes. Queue number {{3}} is unchanged.",
@@ -140,7 +141,7 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
     usedIn: "Doctor schedule - Add leave",
   },
   {
-    name: "chamber_handoff_v2",
+    name: "chamber_refer",
     switchKey: "chamberHandoff",
     category: "UTILITY",
     body: "Appointment update for {{1}}: Dr. {{2}} has referred you to {{3}}. Queue number: {{4}}. Please go to the consultation room.",
@@ -238,15 +239,35 @@ export const templateBodies: Record<string, string> = Object.fromEntries(
 );
 
 /**
- * Old Meta names deleted during the INCORRECT_CATEGORY resubmit. Same name is locked ~4 weeks,
- * so the live catalog uses `_v2`. Map leftovers (queued rows, older deploys) onto the new names.
+ * Older Meta / code names map onto the live catalog. Keep until queued rows and old deploys drain.
  */
 export const TEMPLATE_NAME_ALIASES: Record<string, string> = {
-  booking_confirmation: "booking_confirmation_v2",
-  reminder_morning: "reminder_morning_v2",
-  reminder_evening: "reminder_evening_v2",
-  delay_notice: "delay_notice_v2",
-  chamber_handoff: "chamber_handoff_v2",
+  booking_confirmation: "visit_booked",
+  booking_confirmation_v2: "visit_booked",
+  opd_booking_confirmed: "visit_booked",
+  visit_confirmed: "visit_booked",
+  reminder_morning: "reminder_today",
+  reminder_morning_v2: "reminder_today",
+  visit_reminder_today: "reminder_today",
+  reminder_evening: "reminder_tomorrow",
+  reminder_evening_v2: "reminder_tomorrow",
+  visit_reminder_tomorrow: "reminder_tomorrow",
+  delay_notice: "delay_update",
+  delay_notice_v2: "delay_update",
+  chamber_handoff: "chamber_refer",
+  chamber_handoff_v2: "chamber_refer",
+};
+
+/**
+ * Extra Meta names to try when the primary catalog name is still PENDING / missing (132001).
+ * First successful APPROVED send wins. Keep empty unless a known APPROVED alias exists.
+ */
+export const TEMPLATE_SEND_FALLBACKS: Record<string, string[]> = {
+  visit_booked: ["visit_confirmed"],
+  reminder_today: ["visit_reminder_today"],
+  reminder_tomorrow: ["visit_reminder_tomorrow"],
+  delay_update: ["delay_notice_v2"],
+  chamber_refer: ["chamber_handoff_v2"],
 };
 
 export function resolveTemplateName(name: string): string {

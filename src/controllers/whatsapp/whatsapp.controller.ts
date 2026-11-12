@@ -20,9 +20,15 @@ export function createWhatsAppController(
         phoneNumberId?: string;
         displayPhoneNumber?: string;
       }>;
-      statuses?: Array<{ id: string; status: string }>;
+      statuses?: Array<{
+        id: string;
+        status: string;
+        errors?: Array<{ code?: number; title?: string; message?: string }>;
+      }>;
     }) => {
-      for (const status of body.statuses ?? []) await notifications.recordDelivery(status.id, status.status);
+      for (const status of body.statuses ?? []) {
+        await notifications.recordDelivery(status.id, status.status, status.errors);
+      }
       const replies: string[] = [];
       for (const message of body.messages ?? []) {
         replies.push(

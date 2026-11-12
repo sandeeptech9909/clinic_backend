@@ -103,6 +103,20 @@ export async function editMessageTemplate(
   return { status: "PENDING" };
 }
 
+/** Deletes by Meta template name (all languages). PENDING / REJECTED usually delete; APPROVED may be restricted. */
+export async function deleteMessageTemplate(
+  wabaId: string,
+  token: string,
+  name: string,
+): Promise<{ success: boolean }> {
+  const response = await graphFetch(
+    `${GRAPH}/${encodeURIComponent(wabaId)}/message_templates?name=${encodeURIComponent(name)}`,
+    { method: "DELETE", headers: { Authorization: `Bearer ${token}` } },
+  );
+  const data = await readGraph<{ success?: boolean }>(response);
+  return { success: data.success === true };
+}
+
 async function graphGet<T>(url: string, token: string): Promise<T> {
   const response = await graphFetch(url, { headers: { Authorization: `Bearer ${token}` } });
   return readGraph<T>(response);

@@ -7,6 +7,7 @@ import { findClinicById } from "../../repositories/clinic.repository.ts";
 import { requireSuperadmin } from "../admin/admin-clinic.service.ts";
 import {
   createMessageTemplate,
+  deleteMessageTemplate,
   editMessageTemplate,
   listMessageTemplates,
   metaBodyText,
@@ -103,9 +104,25 @@ export function createTemplateAdminService(env: Env) {
       return submitMissing(env, input.scope, input.clinicId, input.names, input.mustHaveOnly);
     },
 
+    async deleteForAdmin(
+      staff: StaffRecord,
+      input: { scope: TemplateScope; clinicId?: string | null; name: string },
+    ) {
+      requireSuperadmin(staff);
+      return deleteOne(env, input.scope, input.clinicId, input.name);
+    },
+
     async listForClinic(staff: StaffRecord) {
-      const clinic = await requireDedicatedOwnerClinic(staff);
-      return listMerged(env, "clinic", clinic.id);
+      if ((staff.role !== "owner" && staff.role !== "receptionist") || !staff.clinicId) {
+        throw new AppError(403, "Only the clinic owner or reception can view WhatsApp templates");
+      }
+      const clinic = await findClinicById(staff.clinicId);
+      if (!clinic) throw new AppError(404, "Clinic not found");
+      if (clinic.whatsappChannelType === "dedicated" && clinic.whatsappBusinessAccountId?.trim()) {
+        return listMerged(env, "clinic", clinic.id);
+      }
+      // Shared line (or dedicated without a WABA yet): read-only view of ClinicTurn's shared catalog.
+      return listMerged(env, "shared", null);
     },
 
     async submitOneForClinic(staff: StaffRecord, input: { name: string }) {
@@ -363,6 +380,28 @@ async function submitMissing(
     skipped: results.filter((row) => !row.created && !row.error).length,
     failed: results.filter((row) => row.error).length,
     results,
+    list: await listMerged(env, scope, target.clinicId),
+  };
+}
+
+/** Deletes a template from Meta by name (catalog or custom). */
+async function deleteOne(env: Env, scope: TemplateScope, clinicId: string | null | undefined, name: string) {
+  const clean = name.trim();
+  if (!clean) throw new AppError(400, "Template name is required");
+  const target = await requireConnection(env, scope, clinicId);
+  const existing = await listMessageTemplates(target.wabaId, target.token);
+  const hit = existing.find((row) => row.name === clean);
+  if (!hit) {
+    throw new AppError(404, `${clean} is not on Meta for this WhatsApp account`);
+  }
+  if (hit.status === "APPROVED") {
+    // Meta allows delete of approved templates, but warn via a soft gate: admin must confirm in UI.
+  }
+  await deleteMessageTemplate(target.wabaId, target.token, clean);
+  return {
+    ok: true as const,
+    name: clean,
+    deleted: true as const,
     list: await listMerged(env, scope, target.clinicId),
   };
 }

@@ -37,5 +37,10 @@ export function createAdminTemplatesController(templates: TemplateAdminService, 
         mustHaveOnly?: boolean;
       },
     ) => templates.submitMissingForAdmin(await actor(header), body),
+
+    deleteOne: async (
+      header: string | undefined,
+      body: { scope: "shared" | "clinic"; clinicId?: string | null; name: string },
+    ) => templates.deleteForAdmin(await actor(header), body),
   };
 }

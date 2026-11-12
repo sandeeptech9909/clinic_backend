@@ -78,4 +78,26 @@ export function registerAdminTemplatesRoutes(app: AppInstance, controller: Admin
     },
     async (request) => controller.submitMissing(header(request.headers.authorization), request.body),
   );
+
+  app.post(
+    "/admin/whatsapp/templates/delete",
+    {
+      schema: {
+        body: z.object({
+          scope: z.enum(["shared", "clinic"]),
+          clinicId: z.string().uuid().nullable().optional(),
+          name: z.string().trim().min(2).max(64),
+        }),
+        response: {
+          200: z.object({
+            ok: z.literal(true),
+            name: z.string(),
+            deleted: z.literal(true),
+            list: templatesListResponseSchema,
+          }),
+        },
+      },
+    },
+    async (request) => controller.deleteOne(header(request.headers.authorization), request.body),
+  );
 }

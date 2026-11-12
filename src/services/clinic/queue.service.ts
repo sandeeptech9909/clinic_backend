@@ -85,6 +85,8 @@ type PublicSnapshot = {
     roomNumber: string | null;
     nowServing: number | null;
     nowServingPatientName: string | null;
+    recentCompleted: number[];
+    lastCalled: number | null;
     waitingTokens: number[];
     waitingList: Array<{
       tokenNo: number;
@@ -197,9 +199,11 @@ export function createQueueService(
         const waiting = active
           .filter((row) => row.status === "booked" || row.status === "arrived")
           .map((row) => toCard(row, active, day.delay));
+        // Closed visits stay on the board (cancelled / no-show included); "checked/done" KPIs count only status=done.
         const done = day.rows
           .filter((row) => row.status === "done" || row.status === "no_show" || row.status === "cancelled")
           .map((row) => toCard(row, active, day.delay));
+        const checkedToday = day.rows.filter((row) => row.status === "done").length;
         const patientsChecked = completedTotals.get(doctor.id) ?? 0;
         patientsCheckedTotal += patientsChecked;
 
@@ -215,7 +219,7 @@ export function createQueueService(
         };
 
         if (day.delay > 0) delayedCount++;
-        doneCount += done.length;
+        doneCount += checkedToday;
         totalConsultMinutes += doctor.avgConsultMinutes || 8;
 
         if (nowServingCard) {
@@ -1118,6 +1122,12 @@ export function createQueueService(
     const active = orderedActive(day.rows);
     // Everyone still in line except the patient currently with the doctor.
     const waitingRows = active.filter((row) => row.status !== "in_consultation");
+    // Recently finished visits (token order) — patients scan the QR to see who already went.
+    const completedOrdered = day.rows
+      .filter((row) => row.status === "done")
+      .sort((a, b) => a.tokenNo - b.tokenNo);
+    const recentCompleted = completedOrdered.slice(-8).map((row) => row.tokenNo);
+    const lastCalled = recentCompleted.length > 0 ? recentCompleted[recentCompleted.length - 1]! : null;
     const expose = options.publicQueueExposeNames === true;
     return {
       base: {
@@ -1136,6 +1146,8 @@ export function createQueueService(
         // This endpoint has no login. Show initials only, and no age or gender, unless the
         // operator explicitly turned names on with PUBLIC_QUEUE_EXPOSE_NAMES.
         nowServingPatientName: day.serving ? (expose ? day.serving.patientName : initialsOf(day.serving.patientName)) : null,
+        recentCompleted,
+        lastCalled,
         waitingTokens: waitingRows.map((row) => row.tokenNo),
         waitingList: waitingRows.map((row, index) => ({
           tokenNo: row.tokenNo,

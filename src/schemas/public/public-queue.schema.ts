@@ -9,6 +9,10 @@ export const publicQueueResponseSchema = z.object({
   roomNumber: z.string().nullable().optional(),
   nowServing: z.number().nullable(),
   nowServingPatientName: z.string().nullable().optional(),
+  /** Most recent completed tokens (oldest → newest), so patients can see who already went. */
+  recentCompleted: z.array(z.number()).default([]),
+  /** Last token that finished consultation; useful when the room is briefly empty. */
+  lastCalled: z.number().nullable().optional(),
   waitingTokens: z.array(z.number()),
   waitingList: z
     .array(

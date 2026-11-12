@@ -3,12 +3,19 @@ import { resolveTemplateName, templateNameFamily } from "../whatsapp/template-ca
 
 /** Once-per-appointment templates. Failed rows can be re-queued; sent rows stay locked. */
 const IDEMPOTENT_TEMPLATES = new Set([
+  "visit_booked",
+  "visit_confirmed",
   "booking_confirmation_v2",
+  "reminder_tomorrow",
+  "visit_reminder_tomorrow",
   "reminder_evening_v2",
+  "reminder_today",
+  "visit_reminder_today",
   "reminder_morning_v2",
   "turn_alert",
   "leave_notice",
   "nps_feedback",
+  "chamber_refer",
   "chamber_handoff_v2",
   "prescription_summary",
   "follow_up_recall",
@@ -19,13 +26,20 @@ const IDEMPOTENT_TEMPLATES = new Set([
 ]);
 
 /** Delay can be updated mid-day — replace queued/failed, allow a fresh notice after a prior send. */
-const REPLACEABLE_TEMPLATES = new Set(["delay_notice_v2"]);
+const REPLACEABLE_TEMPLATES = new Set(["delay_update", "delay_notice_v2"]);
 
 /** Each run may re-queue a failed once-only template, so without a cap it retries all day. */
 const MAX_REQUEUES = 2;
 
 /** Meta can report these out of order. A later "delivered" must not undo "read". */
-const DELIVERY_RANK: Record<string, number> = { queued: 0, sent: 1, delivered: 2, read: 3 };
+const DELIVERY_RANK: Record<string, number> = {
+  queued: 0,
+  sent: 1,
+  delivered: 2,
+  read: 3,
+  failed: 4,
+  undelivered: 4,
+};
 
 type MessageDoc = {
   _id: string;
@@ -215,15 +229,25 @@ export async function markMessageFailed(id: string, errorText: string) {
   );
 }
 
-export async function updateDeliveryStatus(waMessageId: string, status: string) {
-  const rank = DELIVERY_RANK[status];
+export async function updateDeliveryStatus(
+  waMessageId: string,
+  status: string,
+  errorText?: string | null,
+) {
+  const normalized = status === "undelivered" ? "failed" : status;
+  const rank = DELIVERY_RANK[normalized];
   const allowedFrom =
     rank === undefined
       ? ["queued", "sent"]
       : Object.keys(DELIVERY_RANK).filter((name) => (DELIVERY_RANK[name] ?? 0) < rank);
   await collection<MessageDoc>("messages").updateOne(
     { direction: "out", waMessageId, status: { $in: allowedFrom } },
-    { $set: { status } },
+    {
+      $set: {
+        status: normalized,
+        ...(errorText ? { error: errorText.slice(0, 300) } : {}),
+      },
+    },
     mongoOptions(),
   );
 }

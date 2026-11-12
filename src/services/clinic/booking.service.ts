@@ -169,6 +169,14 @@ async function bookInside(notifications: NotificationService, input: BookingInpu
   const now = new Date().toISOString();
   let patientId = existingPatient?.id ?? crypto.randomUUID();
   if (!existingPatient) {
+    // Desk "Book Appointment" (source web) must not invent patient rows — register first, then book.
+    // Walk-in / WhatsApp may still create a patient as part of issuing the visit.
+    if (input.source === "web") {
+      throw new AppError(
+        400,
+        "Only registered patients can book an appointment. Register the patient first, then book.",
+      );
+    }
     const inserted = await insertPatientOrFindExisting({
       id: patientId,
       clinicId: input.clinicId,
@@ -324,7 +332,13 @@ export function createBookingService(notifications: NotificationService) {
       });
     },
 
-    reschedule(clinicId: string, appointmentId: string, visitDate: string, onlyDoctorId?: string) {
+    reschedule(
+      clinicId: string,
+      appointmentId: string,
+      visitDate: string,
+      onlyDoctorId?: string,
+      timeSlot?: string | null,
+    ) {
       return transaction(async () => {
         const appointment = await requireReschedulable(clinicId, appointmentId, onlyDoctorId);
         if (!isValidIsoDate(visitDate)) throw new AppError(400, "Choose a valid visit date");
@@ -351,7 +365,8 @@ export function createBookingService(notifications: NotificationService) {
           phone: appointment.patientPhone,
           patientId: appointment.patientId,
           age: appointment.patientAge,
-          timeSlot: appointment.timeSlot ?? null,
+          // Desk can pick a new slot for the moved visit; otherwise keep the previous one.
+          timeSlot: timeSlot !== undefined ? timeSlot : (appointment.timeSlot ?? null),
           priority: appointment.priority,
           guardianName: null,
           source: appointment.source,
@@ -388,7 +403,7 @@ async function queueConfirmation(notifications: NotificationService, clinicId: s
   const queued = await notifications.queueTemplate({
     clinicId,
     appointmentId,
-    template: "booking_confirmation_v2",
+    template: "visit_booked",
     to: appointment.patientPhone,
     params: [
       appointment.patientName,

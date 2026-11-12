@@ -131,12 +131,15 @@ export function registerQueueRoutes(app: AppInstance, controller: QueueControlle
     {
       schema: {
         params: z.object({ appointmentId: z.string() }),
-        body: z.object({ visitDate: dateField }),
+        body: z.object({
+          visitDate: dateField,
+          timeSlot: z.string().max(40).nullable().optional(),
+        }),
         response: { 200: createdResponseSchema },
       },
     },
     async (request) =>
-      controller.rescheduleVisit(request.headers.authorization, request.params.appointmentId, request.body.visitDate),
+      controller.rescheduleVisit(request.headers.authorization, request.params.appointmentId, request.body),
   );
 
   app.post(

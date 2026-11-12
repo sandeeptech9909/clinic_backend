@@ -5,7 +5,13 @@ export type WhatsAppInbound = {
   phoneNumberId?: string;
   displayPhoneNumber?: string;
 };
-export type WhatsAppStatus = { id: string; status: string };
+export type WhatsAppStatus = {
+  id: string;
+  status: string;
+  /** Meta failure codes when status is failed / undeliverable. */
+  errors?: Array<{ code?: number; title?: string; message?: string; href?: string }>;
+  recipientId?: string;
+};
 
 export function readWhatsAppEvents(body: unknown) {
   const messages: WhatsAppInbound[] = [];
@@ -74,7 +80,23 @@ function collect(value: unknown, messages: WhatsAppInbound[], statuses: WhatsApp
       if (!status || typeof status !== "object") continue;
       if (!("id" in status) || typeof status.id !== "string") continue;
       if (!("status" in status) || typeof status.status !== "string") continue;
-      statuses.push({ id: status.id, status: status.status });
+      const errors =
+        "errors" in status && Array.isArray(status.errors)
+          ? status.errors.flatMap((item: unknown) => {
+              if (!item || typeof item !== "object") return [];
+              return [
+                {
+                  code: "code" in item && typeof item.code === "number" ? item.code : undefined,
+                  title: "title" in item && typeof item.title === "string" ? item.title : undefined,
+                  message: "message" in item && typeof item.message === "string" ? item.message : undefined,
+                  href: "href" in item && typeof item.href === "string" ? item.href : undefined,
+                },
+              ];
+            })
+          : undefined;
+      const recipientId =
+        "recipient_id" in status && typeof status.recipient_id === "string" ? status.recipient_id : undefined;
+      statuses.push({ id: status.id, status: status.status, errors, recipientId });
     }
   }
 }

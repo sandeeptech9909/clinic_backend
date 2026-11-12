@@ -53,14 +53,19 @@ export function createQueueController(queue: QueueService, booking: BookingServi
       await booking.flush(clinicId);
       return { ok: true as const };
     },
-    rescheduleVisit: async (header: string | undefined, appointmentId: string, visitDate: string) => {
+    rescheduleVisit: async (
+      header: string | undefined,
+      appointmentId: string,
+      body: { visitDate: string; timeSlot?: string | null },
+    ) => {
       const staff = await actor(header);
       const clinicId = clinicOf(staff);
       const id = await booking.reschedule(
         clinicId,
         appointmentId,
-        visitDate,
+        body.visitDate,
         staff.role === "doctor" ? (staff.doctorId ?? "none") : undefined,
+        body.timeSlot,
       );
       await booking.flush(clinicId);
       return { id };

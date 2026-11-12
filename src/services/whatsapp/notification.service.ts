@@ -154,8 +154,25 @@ export function createNotificationService(
         console.error("whatsapp unrouted reply failed");
       }
     },
-    recordDelivery(waMessageId: string, status: string) {
-      return updateDeliveryStatus(waMessageId, status);
+    recordDelivery(
+      waMessageId: string,
+      status: string,
+      errors?: Array<{ code?: number; title?: string; message?: string }>,
+    ) {
+      const errorText =
+        errors && errors.length > 0
+          ? errors
+              .map((row) =>
+                [row.code != null ? `code ${row.code}` : null, row.title, row.message]
+                  .filter(Boolean)
+                  .join(": "),
+              )
+              .join(" · ")
+          : null;
+      if (status === "failed" || status === "undelivered") {
+        console.error(`whatsapp delivery ${status} ${waMessageId}${errorText ? ` · ${errorText}` : ""}`);
+      }
+      return updateDeliveryStatus(waMessageId, status, errorText);
     },
     queueLink(clinicSlug: string, doctorId: string, tokenNo?: number) {
       if (tokenNo) return `${appBaseUrl}/q/${clinicSlug}/${doctorId}?token=${tokenNo}`;

@@ -1,17 +1,27 @@
+import { TEMPLATE_SEND_FALLBACKS, resolveTemplateName } from "./template-catalog.ts";
 import type { OutboundMessage, WhatsAppProvider } from "./provider.ts";
 
 const TEMPLATE_LANGUAGES = ["en", "en_US"];
-/** Meta codes that mean this template name or language is not approved. Text can still go inside a 24-hour chat. */
+/** Meta codes that mean this template name or language is not approved. */
 const MISSING_TEMPLATE = new Set(["132000", "132001", "132005", "132007", "132012"]);
 
 export class WhatsAppSendError extends Error {
   readonly status: number;
   readonly metaCode: string | undefined;
-  constructor(status: number, metaCode: string | undefined) {
-    super(`WhatsApp API failed (${status}${metaCode ? ` code ${metaCode}` : ""})`);
+  constructor(status: number, metaCode: string | undefined, detail?: string) {
+    super(
+      detail?.trim() ||
+        `WhatsApp API failed (${status}${metaCode ? ` code ${metaCode}` : ""})`,
+    );
     this.status = status;
     this.metaCode = metaCode;
   }
+}
+
+function templateCandidates(name: string): string[] {
+  const primary = resolveTemplateName(name);
+  const extras = TEMPLATE_SEND_FALLBACKS[primary] ?? [];
+  return [primary, ...extras.filter((item) => item !== primary)];
 }
 
 export function createCloudProvider(input: { token: string; phoneNumberId: string }): WhatsAppProvider {
@@ -19,19 +29,38 @@ export function createCloudProvider(input: { token: string; phoneNumberId: strin
     async send(message: OutboundMessage) {
       const senderPhoneId = message.fromPhoneNumberId || input.phoneNumberId;
       if (message.templateName) {
-        let missing = false;
-        for (const language of TEMPLATE_LANGUAGES) {
-          try {
-            return await post(input.token, senderPhoneId, templateBody(message, language));
-          } catch (error) {
-            if (error instanceof WhatsAppSendError && error.metaCode && MISSING_TEMPLATE.has(error.metaCode)) {
-              missing = true;
-              continue;
+        let lastMissing: WhatsAppSendError | undefined;
+        for (const templateName of templateCandidates(message.templateName)) {
+          for (const language of TEMPLATE_LANGUAGES) {
+            try {
+              return await post(
+                input.token,
+                senderPhoneId,
+                templateBody({ ...message, templateName }, language),
+              );
+            } catch (error) {
+              if (error instanceof WhatsAppSendError && error.metaCode && MISSING_TEMPLATE.has(error.metaCode)) {
+                lastMissing = error;
+                continue;
+              }
+              throw error;
             }
-            throw error;
           }
         }
-        if (missing) return await post(input.token, senderPhoneId, textBody(message));
+        // Do NOT fall back to freeform text for templates. Cold walk-in numbers have no 24h
+        // session, Meta may accept the text, then never deliver — desk sees "sent" with no ticket.
+        if (lastMissing) {
+          throw new WhatsAppSendError(
+            lastMissing.status,
+            lastMissing.metaCode,
+            "WhatsApp template is not approved on Meta yet (or was deleted). Approve it in Admin → WhatsApp templates, then retry.",
+          );
+        }
+        throw new WhatsAppSendError(
+          400,
+          "132001",
+          "WhatsApp template is not approved on Meta yet. Approve it in Admin → WhatsApp templates, then retry.",
+        );
       }
       if (message.interactive) {
         try {

@@ -77,7 +77,7 @@ async function sendClinicMessages(
           await notifications.queueTemplate({
             clinicId: clinic.id,
             appointmentId: appointment.id,
-            template: "reminder_evening_v2",
+            template: "visit_reminder_tomorrow",
             to: appointment.patientPhone,
             params: [
               formatClinicDate(tomorrow, clinic.dateFormat, { monthStyle: "short" }),
@@ -101,7 +101,7 @@ async function sendClinicMessages(
       await notifications.queueTemplate({
         clinicId: clinic.id,
         appointmentId: appointment.id,
-        template: "reminder_morning_v2",
+        template: "visit_reminder_today",
         to: appointment.patientPhone,
         params: [
           appointment.patientName,
