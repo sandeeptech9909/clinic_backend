@@ -124,6 +124,7 @@ export function createPaymentService() {
           title: "Payment amount did not match",
           body: "A Razorpay payment link was paid with a different amount. The plan was not changed.",
           href: `/clinics/${row.clinicId}`,
+          emailAdmins: true,
         });
         return { ok: true as const };
       }

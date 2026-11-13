@@ -1,6 +1,6 @@
 import { z } from "zod/v4";
 
-export const inboxTypeSchema = z.enum(["booking", "arrival", "whatsapp_failed", "support", "plan", "leave"]);
+export const inboxTypeSchema = z.enum(["booking", "arrival", "whatsapp_failed", "support", "plan", "leave", "system"]);
 
 export const inboxItemSchema = z.object({
   id: z.string(),

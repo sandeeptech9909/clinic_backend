@@ -14,6 +14,7 @@ import {
   readCredits,
   recordBlocked,
 } from "../../repositories/credit.repository.ts";
+import { countQueuedTemplates } from "../../repositories/message.repository.ts";
 import { listClinicStaff } from "../../repositories/staff.repository.ts";
 import { requireSuperadmin } from "../admin/admin-clinic.service.ts";
 
@@ -37,7 +38,11 @@ async function balance(clinic: CreditClinic) {
 /** Whether one more automatic message may go out. A blocked message is counted for the clinic. */
 export async function creditGate(clinic: CreditClinic, template: string): Promise<boolean> {
   const { month, available } = await balance(clinic);
-  if (available >= (await templateCreditCost(template))) return true;
+  // Credits are charged only when Meta accepts a message, so messages still in the queue have
+  // not been charged yet. Count them as spent, or a burst of bookings with one credit left
+  // would all pass this gate and overspend.
+  const pending = await countQueuedTemplates(clinic.id);
+  if (available - pending >= (await templateCreditCost(template))) return true;
   await recordBlocked(clinic.id, month);
   await alertOwner(clinic, true, 0);
   return false;

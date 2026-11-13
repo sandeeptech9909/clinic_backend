@@ -650,12 +650,13 @@ export async function sendDailySummaryEmail(input: {
 }
 
 export async function sendSystemAlertEmail(input: { to: string; subject: string; detail: string }): Promise<boolean> {
+  const htmlBody = escapeHtml(input.detail).replace(/\n/g, "<br/>");
   return dispatchMail({
     clinicId: null,
     to: input.to,
     subject: `[ClinicTurn alert] ${singleLine(input.subject)}`,
     template: "system_alert",
-    html: `<p>${escapeHtml(input.detail)}</p>`,
+    html: `<div style="font-family:ui-sans-serif,system-ui,sans-serif;line-height:1.5;font-size:14px">${htmlBody}</div>`,
     text: input.detail,
     storeHtml: true,
   });

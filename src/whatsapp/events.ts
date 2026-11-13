@@ -2,6 +2,8 @@ export type WhatsAppInbound = {
   id: string;
   from: string;
   text: { body: string };
+  /** "text" for anything the bot can read (typed text, a tapped button or list row). */
+  kind?: InboundKind;
   phoneNumberId?: string;
   displayPhoneNumber?: string;
 };
@@ -28,6 +30,30 @@ export function readWhatsAppEvents(body: unknown) {
     }
   }
   return { messages, statuses };
+}
+
+export type InboundKind = "text" | "image" | "audio" | "video" | "document" | "location" | "sticker" | "contacts" | "other";
+
+const MEDIA_KINDS = new Set<InboundKind>(["image", "audio", "video", "document", "location", "sticker", "contacts"]);
+
+const MEDIA_LABELS: Record<InboundKind, string> = {
+  text: "",
+  image: "[photo]",
+  audio: "[voice note]",
+  video: "[video]",
+  document: "[document]",
+  location: "[location]",
+  sticker: "[sticker]",
+  contacts: "[contact card]",
+  other: "[unsupported message]",
+};
+
+/** What a patient sent that is not text, so it can be logged and answered instead of dropped. */
+function mediaKind(message: object): InboundKind | undefined {
+  const type = "type" in message && typeof message.type === "string" ? message.type : undefined;
+  if (!type || type === "text" || type === "button" || type === "interactive") return undefined;
+  if (type === "voice") return "audio";
+  return MEDIA_KINDS.has(type as InboundKind) ? (type as InboundKind) : "other";
 }
 
 function inboundText(message: object): string | undefined {
@@ -65,11 +91,13 @@ function collect(value: unknown, messages: WhatsAppInbound[], statuses: WhatsApp
       if (!("id" in message) || typeof message.id !== "string") continue;
       if (!("from" in message) || typeof message.from !== "string") continue;
       const body = inboundText(message);
-      if (!body) continue;
+      const media = body ? undefined : mediaKind(message);
+      if (!body && !media) continue;
       messages.push({
         id: message.id,
         from: message.from,
-        text: { body },
+        text: { body: body ?? MEDIA_LABELS[media ?? "other"] },
+        kind: media ?? "text",
         phoneNumberId,
         displayPhoneNumber,
       });

@@ -24,7 +24,12 @@ type Messages = {
   noActiveChange: string;
   status: (doctor: string, date: string, token: number, status: string) => string;
   cancelled: (token: number) => string;
+  cancelPick: (visits: string) => string;
+  cancelOption: (token: number) => string;
+  cancelKeep: string;
+  cancelKept: string;
   changePrompt: string;
+  changePick: (visits: string) => string;
   moved: (date: string) => string;
   rebookNone: string;
   noDoctors: (contact: string) => string;
@@ -32,6 +37,7 @@ type Messages = {
   stopped: string;
   resumed: string;
   languageHint: string;
+  textOnly: string;
 };
 
 /** Translated by hand from the English. Ask a native speaker to read the consent line before launch. */
@@ -60,7 +66,12 @@ const messages: Record<BotLanguage, Messages> = {
     noActiveChange: "You have no active visit to change. Reply MENU to book a new one.",
     status: (doctor, date, token, status) => `${doctor} on ${date}. Token ${token}. Status: ${status}.`,
     cancelled: (token) => `Token ${token} is cancelled.`,
+    cancelPick: (visits) => `Which visit should be cancelled? A cancelled token cannot be brought back.\n\n${visits}`,
+    cancelOption: (token) => `Cancel token ${token}`,
+    cancelKeep: "Keep it",
+    cancelKept: "OK, nothing was cancelled. Your visit stays booked.",
     changePrompt: "Choose a new day for your visit. Reply with a number or a date like 2026-12-31.",
+    changePick: (visits) => `Which visit do you want to move?\n\n${visits}`,
     moved: (date) => `Your visit is moved to ${date}. A new token confirmation is on the way.`,
     rebookNone: "We could not find a recent missed visit. Reply MENU to book a new one.",
     noDoctors: (contact) => `No doctor is available for booking right now. Please contact the clinic reception${contact}.`,
@@ -68,6 +79,7 @@ const messages: Record<BotLanguage, Messages> = {
     stopped: "You will no longer get recall and reminder offers from this clinic. Messages about visits you book will still come. Reply START to turn them back on.",
     resumed: "Reminders are back on.",
     languageHint: "हिंदी के लिए HINDI लिखें · ગુજરાતી માટે GUJARATI લખો",
+    textOnly: "Thanks, the clinic can see your message. This booking line reads text only: reply MENU to book, STATUS for your token, or call the clinic for anything else.",
   },
   hi: {
     chooseDoctor: "डॉक्टर चुनें:",
@@ -93,7 +105,12 @@ const messages: Record<BotLanguage, Messages> = {
     noActiveChange: "बदलने के लिए कोई चालू विज़िट नहीं है। नई बुकिंग के लिए MENU भेजें।",
     status: (doctor, date, token, status) => `${doctor}, ${date}। टोकन ${token}। स्थिति: ${status}।`,
     cancelled: (token) => `टोकन ${token} रद्द हो गया है।`,
+    cancelPick: (visits) => `कौन-सी विज़िट रद्द करनी है? रद्द टोकन वापस नहीं मिलता।\n\n${visits}`,
+    cancelOption: (token) => `टोकन ${token} रद्द करें`,
+    cancelKeep: "रहने दें",
+    cancelKept: "ठीक है, कुछ रद्द नहीं हुआ। आपकी विज़िट बुक है।",
     changePrompt: "अपनी विज़िट के लिए नया दिन चुनें। नंबर या 2026-12-31 जैसी तारीख भेजें।",
+    changePick: (visits) => `कौन-सी विज़िट बदलनी है?\n\n${visits}`,
     moved: (date) => `आपकी विज़िट ${date} पर कर दी गई है। नया टोकन संदेश आ रहा है।`,
     rebookNone: "हाल की कोई छूटी हुई विज़िट नहीं मिली। नई बुकिंग के लिए MENU भेजें।",
     noDoctors: (contact) => `अभी बुकिंग के लिए कोई डॉक्टर उपलब्ध नहीं है। कृपया क्लिनिक रिसेप्शन से संपर्क करें${contact}।`,
@@ -101,6 +118,7 @@ const messages: Record<BotLanguage, Messages> = {
     stopped: "अब आपको इस क्लिनिक से रिकॉल और रिमाइंडर ऑफ़र नहीं मिलेंगे। बुक की गई विज़िट के संदेश आते रहेंगे। दोबारा चालू करने के लिए START भेजें।",
     resumed: "रिमाइंडर फिर से चालू हो गए हैं।",
     languageHint: "For English send ENGLISH · ગુજરાતી માટે GUJARATI લખો",
+    textOnly: "धन्यवाद, क्लिनिक आपका संदेश देख सकता है। यह बुकिंग लाइन सिर्फ़ टेक्स्ट पढ़ती है: बुकिंग के लिए MENU, टोकन के लिए STATUS भेजें, या बाकी बातों के लिए क्लिनिक को कॉल करें।",
   },
   gu: {
     chooseDoctor: "ડૉક્ટર પસંદ કરો:",
@@ -126,7 +144,12 @@ const messages: Record<BotLanguage, Messages> = {
     noActiveChange: "બદલવા માટે કોઈ ચાલુ મુલાકાત નથી. નવા બુકિંગ માટે MENU મોકલો.",
     status: (doctor, date, token, status) => `${doctor}, ${date}. ટોકન ${token}. સ્થિતિ: ${status}.`,
     cancelled: (token) => `ટોકન ${token} રદ થયો છે.`,
+    cancelPick: (visits) => `કઈ મુલાકાત રદ કરવી છે? રદ થયેલો ટોકન પાછો મળતો નથી.\n\n${visits}`,
+    cancelOption: (token) => `ટોકન ${token} રદ કરો`,
+    cancelKeep: "રહેવા દો",
+    cancelKept: "બરાબર, કંઈ રદ થયું નથી. તમારી મુલાકાત બુક છે.",
     changePrompt: "તમારી મુલાકાત માટે નવો દિવસ પસંદ કરો. નંબર અથવા 2026-12-31 જેવી તારીખ મોકલો.",
+    changePick: (visits) => `કઈ મુલાકાત બદલવી છે?\n\n${visits}`,
     moved: (date) => `તમારી મુલાકાત ${date} પર ખસેડાઈ છે. નવો ટોકન સંદેશ આવી રહ્યો છે.`,
     rebookNone: "તાજેતરની કોઈ ચૂકી ગયેલી મુલાકાત મળી નથી. નવા બુકિંગ માટે MENU મોકલો.",
     noDoctors: (contact) => `હમણાં બુકિંગ માટે કોઈ ડૉક્ટર ઉપલબ્ધ નથી. કૃપા કરીને ક્લિનિક રિસેપ્શનનો સંપર્ક કરો${contact}.`,
@@ -134,6 +157,7 @@ const messages: Record<BotLanguage, Messages> = {
     stopped: "હવે તમને આ ક્લિનિક તરફથી રિકૉલ અને રિમાઇન્ડર ઑફર મળશે નહીં. બુક કરેલી મુલાકાતના સંદેશા આવતા રહેશે. ફરી ચાલુ કરવા START મોકલો.",
     resumed: "રિમાઇન્ડર ફરી ચાલુ થયા છે.",
     languageHint: "For English send ENGLISH · हिंदी के लिए HINDI लिखें",
+    textOnly: "આભાર, ક્લિનિક તમારો સંદેશ જોઈ શકે છે. આ બુકિંગ લાઇન ફક્ત ટેક્સ્ટ વાંચે છે: બુકિંગ માટે MENU, ટોકન માટે STATUS મોકલો, અથવા બીજી વાત માટે ક્લિનિકને કૉલ કરો.",
   },
 };
 

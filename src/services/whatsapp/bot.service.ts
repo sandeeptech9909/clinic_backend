@@ -51,6 +51,7 @@ export function createBotService(booking: BookingService, notifications: Notific
       text: string,
       waMessageId: string,
       metadata?: { phoneNumberId?: string; displayPhoneNumber?: string },
+      kind: string = "text",
     ) {
       let phone: string;
       try {
@@ -66,11 +67,19 @@ export function createBotService(booking: BookingService, notifications: Notific
         await notifications.replyUnrouted(phone, reply);
         return reply;
       }
-      if (!(await claimInbound({ clinicId: clinic.id, waMessageId }))) {
+      if (!(await claimInbound({ clinicId: clinic.id, waMessageId, from: phone, body: text.trim() }))) {
         return "";
       }
       try {
-        const reply = await replyFor(booking, clinic, phone, text.trim().slice(0, 500));
+        // A voice note, photo, or location cannot answer a booking question. It is logged for the
+        // desk and answered, and the conversation state is left as it was.
+        let reply: BotReply;
+        if (kind === "text") {
+          reply = await replyFor(booking, clinic, phone, text.trim().slice(0, 500));
+        } else {
+          reply = botText(await conversationLanguage(clinic.id, phone)).textOnly;
+          await forwardMedia(clinic, phone, kind);
+        }
         const full = replyText(reply);
         if (full) {
           await notifications.queueText({
@@ -128,6 +137,11 @@ async function resolveClinic(
   return undefined;
 }
 
+async function conversationLanguage(clinicId: string, phone: string): Promise<BotLanguage> {
+  const stored = await findConversation(clinicId, phone);
+  return isBotLanguage(stored?.language) ? stored.language : "en";
+}
+
 function contactSuffix(clinic: ClinicRecord) {
   return clinic.phone ? ` (${clinic.phone})` : "";
 }
@@ -160,12 +174,9 @@ async function replyFor(booking: BookingService, clinic: ClinicRecord, phone: st
     return t.resumed;
   }
 
-  if (clinic.status && clinic.status !== "active") {
-    const statusMsg = clinic.status === "suspended" ? "temporarily suspended" : "currently inactive";
-    const reason = clinic.statusReason ? `\nReason: ${clinic.statusReason}` : "";
-    return `*${clinic.name}*\n\nNotice: This clinic is ${statusMsg}.${reason}\n\nPlease reach out directly to clinic reception.`;
-  }
-  if (isTrialExpired(clinic)) {
+  // The suspension reason is written for the clinic (often billing), so patients only get the next
+  // step, in their language, the same as for an expired plan.
+  if ((clinic.status && clinic.status !== "active") || isTrialExpired(clinic)) {
     // The plan details are between the clinic and ClinicTurn. Patients only need the next step.
     return t.paused(clinic.name, contactSuffix(clinic));
   }
@@ -174,7 +185,7 @@ async function replyFor(booking: BookingService, clinic: ClinicRecord, phone: st
     return startMenu(clinic, phone, booking, lang);
   }
   if (keyword === "status") return statusReply(clinic, phone, lang);
-  if (keyword === "cancel") return cancelReply(booking, clinic, phone, lang);
+  if (keyword === "cancel") return cancelReply(clinic, phone, lang);
   if (keyword === "change") return changeReply(booking, clinic, phone, lang);
   if (keyword === "rebook") return rebookReply(booking, clinic, phone, lang);
 
@@ -191,6 +202,8 @@ async function replyFor(booking: BookingService, clinic: ClinicRecord, phone: st
 
   // Conversations saved before day choices were numbered.
   if (state === "CHANGE_DAY") return changeReply(booking, clinic, phone, lang);
+  if (state === "CANCEL_PICK") return cancelPick(booking, clinic, phone, text, context, lang);
+  if (state === "CHANGE_PICK") return changePick(booking, clinic, phone, text, context, lang);
   if (state === "START") return startMenu(clinic, phone, booking, lang);
   if (state === "CHOOSE_DOCTOR") return chooseDoctor(booking, clinic, phone, text, context, lang);
   if (state === "CHOOSE_DAY") return chooseDay(booking, clinic, phone, text, context, lang);
@@ -257,6 +270,21 @@ async function forwardLowRating(clinic: ClinicRecord, phone: string, rating: str
     title: "Low patient rating",
     body: `${who} (${maskPhone(phone, clinic.country)}) rated their visit: ${rating}. Please follow up.`,
     href: "/app/patients",
+  });
+}
+
+/** The bot cannot read a voice note or photo, so a person at the desk has to. */
+async function forwardMedia(clinic: ClinicRecord, phone: string, kind: string) {
+  const patients = await findPatientsByPhone(clinic.id, phone);
+  const who = patients.map((patient) => patient.name).join(", ") || "A patient";
+  const what = kind === "audio" ? "a voice note" : kind === "image" ? "a photo" : kind === "location" ? "a location" : `a ${kind}`;
+  const { pushClinicInbox } = await import("../inbox.notify.ts");
+  await pushClinicInbox({
+    clinicId: clinic.id,
+    type: "support",
+    title: "Patient sent media on WhatsApp",
+    body: `${who} (${maskPhone(phone, clinic.country)}) sent ${what}, which the booking bot cannot read. Please call them back.`,
+    href: "/app/messages",
   });
 }
 
@@ -440,6 +468,10 @@ async function confirmConsent(booking: BookingService, clinic: ClinicRecord, pho
   } catch (error) {
     // Asking for consent again cannot help. The day may be full, so let them choose again.
     await saveConversation({ clinicId: clinic.id, phoneE164: phone, state: "START", context: {} });
+    if (!(error instanceof AppError)) {
+      // An unexpected failure must reach the logs; the patient only sees a short line.
+      console.error(`whatsapp booking failed: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`);
+    }
     return t.tryAgain(error instanceof AppError ? error.message : "The booking could not be saved.");
   }
 }
@@ -447,40 +479,130 @@ async function confirmConsent(booking: BookingService, clinic: ClinicRecord, pho
 async function statusReply(clinic: ClinicRecord, phone: string, lang: BotLanguage) {
   const t = botText(lang);
   const active = await activeForClinic(clinic.id, phone);
+  if (active.length === 0) return t.noActive;
+  // A family phone can hold several visits; show each one with the patient's name.
+  if (active.length > 1) return active.map((visit) => `${visitLine(clinic, visit)} · ${visit.status}`).join("\n");
   const appointment = active[0];
-  if (!appointment) return t.noActive;
   const formattedDate = formatClinicDate(appointment.visitDate, clinic.dateFormat, { monthStyle: "short" });
   return t.status(appointment.doctorName, formattedDate, appointment.tokenNo, appointment.status);
 }
 
-async function cancelReply(booking: BookingService, clinic: ClinicRecord, phone: string, lang: BotLanguage) {
+/** Most visits one cancel question can list: WhatsApp shows ten choices, and one is "keep". */
+const MAX_CANCEL_CHOICES = 9;
+
+function visitLine(clinic: ClinicRecord, visit: { tokenNo: number; patientName: string; doctorName: string; visitDate: string }) {
+  const date = formatClinicDate(visit.visitDate, clinic.dateFormat, { monthStyle: "short" });
+  return `Token ${visit.tokenNo} · ${visit.patientName} · ${visit.doctorName} · ${date}`;
+}
+
+/**
+ * Asks before cancelling, because one family phone often holds several visits and a cancelled
+ * token cannot come back. The patient picks the visit by number; the last choice keeps everything.
+ */
+async function cancelReply(clinic: ClinicRecord, phone: string, lang: BotLanguage): Promise<BotReply> {
   const t = botText(lang);
-  const active = await activeForClinic(clinic.id, phone);
-  const appointment = active[0];
-  if (!appointment) return t.noActiveCancel;
+  const active = (await activeForClinic(clinic.id, phone)).slice(0, MAX_CANCEL_CHOICES);
+  if (active.length === 0) {
+    await saveConversation({ clinicId: clinic.id, phoneE164: phone, state: "START", context: {} });
+    return t.noActiveCancel;
+  }
+  await saveConversation({
+    clinicId: clinic.id,
+    phoneE164: phone,
+    state: "CANCEL_PICK",
+    context: { cancelIds: active.map((visit) => visit.id).join(",") },
+  });
+  const lines = numbered(active.map((visit) => visitLine(clinic, visit))).join("\n");
+  return {
+    prompt: t.cancelPick(lines),
+    options: numbered([...active.map((visit) => t.cancelOption(visit.tokenNo)), t.cancelKeep]),
+  };
+}
+
+async function cancelPick(
+  booking: BookingService,
+  clinic: ClinicRecord,
+  phone: string,
+  text: string,
+  context: Context,
+  lang: BotLanguage,
+): Promise<BotReply> {
+  const t = botText(lang);
+  const ids = (context.cancelIds ?? "").split(",").filter(Boolean);
+  const choice = parseChoice(text);
+  if (choice === null || choice < 1 || choice > ids.length + 1) {
+    return t.replyNumber(ids.length + 1);
+  }
+  await saveConversation({ clinicId: clinic.id, phoneE164: phone, state: "START", context: {} });
+  if (choice === ids.length + 1) return t.cancelKept;
+  // Re-read the visit: it must still belong to this clinic and this phone, and still be open.
+  const visit = (await activeForClinic(clinic.id, phone)).find((row) => row.id === ids[choice - 1]);
+  if (!visit) return t.noActiveCancel;
   try {
-    await booking.cancel(clinic.id, appointment.id);
+    await booking.cancel(clinic.id, visit.id);
   } catch (error) {
     return error instanceof AppError ? error.message : "The visit could not be cancelled.";
   }
-  return t.cancelled(appointment.tokenNo);
+  return t.cancelled(visit.tokenNo);
 }
 
 /** Offers the next open days. A visit on the doctor's leave day is the one to move first. */
 async function changeReply(booking: BookingService, clinic: ClinicRecord, phone: string, lang: BotLanguage): Promise<BotReply> {
   const t = botText(lang);
   const active = await activeForClinic(clinic.id, phone);
-  let visit = active[0];
-  for (const row of active) {
-    if (await findLeave(row.doctorId, row.visitDate)) {
-      visit = row;
-      break;
-    }
+  if (active.length === 0) {
+    await saveConversation({ clinicId: clinic.id, phoneE164: phone, state: "START", context: {} });
+    return t.noActiveChange;
   }
+  // A family phone can hold several visits: ask which one to move instead of guessing.
+  // Visits on a doctor's leave day must move, so they come first.
+  if (active.length > 1) {
+    const onLeave = new Set<string>();
+    for (const row of active) if (await findLeave(row.doctorId, row.visitDate)) onLeave.add(row.id);
+    const ordered = [...active.filter((row) => onLeave.has(row.id)), ...active.filter((row) => !onLeave.has(row.id))];
+    const shown = ordered.slice(0, MAX_CANCEL_CHOICES + 1);
+    await saveConversation({
+      clinicId: clinic.id,
+      phoneE164: phone,
+      state: "CHANGE_PICK",
+      context: { changeIds: shown.map((row) => row.id).join(",") },
+    });
+    return {
+      prompt: t.changePick(numbered(shown.map((row) => visitLine(clinic, row))).join("\n")),
+      options: numbered(shown.map((row) => `Token ${row.tokenNo} ${row.patientName.split(" ")[0] ?? ""}`.trim())),
+    };
+  }
+  return askToMove(booking, clinic, phone, active[0], lang);
+}
+
+async function changePick(
+  booking: BookingService,
+  clinic: ClinicRecord,
+  phone: string,
+  text: string,
+  context: Context,
+  lang: BotLanguage,
+): Promise<BotReply> {
+  const t = botText(lang);
+  const ids = (context.changeIds ?? "").split(",").filter(Boolean);
+  const choice = parseChoice(text);
+  if (choice === null || choice < 1 || choice > ids.length) return t.replyNumber(ids.length);
+  const visit = (await activeForClinic(clinic.id, phone)).find((row) => row.id === ids[choice - 1]);
   if (!visit) {
     await saveConversation({ clinicId: clinic.id, phoneE164: phone, state: "START", context: {} });
     return t.noActiveChange;
   }
+  return askToMove(booking, clinic, phone, visit, lang);
+}
+
+async function askToMove(
+  booking: BookingService,
+  clinic: ClinicRecord,
+  phone: string,
+  visit: { id: string; doctorId: string; doctorName: string },
+  lang: BotLanguage,
+): Promise<BotReply> {
+  const t = botText(lang);
   return askForDay(
     booking,
     clinic,

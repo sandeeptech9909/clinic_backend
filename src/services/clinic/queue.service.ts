@@ -740,6 +740,10 @@ export function createQueueService(
         medicines: PrescriptionItem[];
       },
     ) {
+      // A prescription carries the doctor's name, so reception may print one but never write it.
+      if (staff.role === "receptionist") {
+        throw new AppError(403, "Only the doctor or the clinic owner can write a prescription");
+      }
       const appointment = await findAppointment(clinicOf(staff), appointmentId);
       if (!appointment) throw new AppError(404, "Visit not found");
       await doctorForStaff(staff, appointment.doctorId);

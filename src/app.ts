@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import cors from "@fastify/cors";
 import { PASSWORD_RULE_MESSAGES } from "./lib/validation.ts";
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "@fastify/type-provider-zod";
@@ -41,6 +42,12 @@ export async function buildApp(env: Env) {
   });
 
   const app = Fastify({
+    // Every log line and every response carries one id, so a desk error can be traced in the logs.
+    // An incoming X-Request-Id is kept only if it looks like one of ours.
+    genReqId: (request) => {
+      const incoming = request.headers["x-request-id"];
+      return typeof incoming === "string" && /^[A-Za-z0-9-]{8,64}$/.test(incoming) ? incoming : randomUUID();
+    },
     // Needed so rate limits see the real client IP behind a load balancer. Off unless configured,
     // because trusting X-Forwarded-For without a proxy lets clients spoof their address. A hop count
     // (TRUST_PROXY=1 behind one platform proxy) trusts only the address that proxy added.
@@ -62,7 +69,8 @@ export async function buildApp(env: Env) {
 
   registerRawJsonBody(app);
 
-  app.addHook("onSend", async (_request, reply) => {
+  app.addHook("onSend", async (request, reply) => {
+    reply.header("X-Request-Id", request.id);
     reply.header("X-Content-Type-Options", "nosniff");
     reply.header("Referrer-Policy", "no-referrer");
     reply.header("X-Frame-Options", "DENY");
@@ -97,7 +105,7 @@ export async function buildApp(env: Env) {
     const rule = issues.map((issue: { message?: string }) => issue.message ?? "").find((message: string) => PASSWORD_RULE_MESSAGES.has(message));
     if (statusCode < 500) return reply.status(statusCode).send({ error: rule ?? "Invalid request" });
     request.log.error({ statusCode, message: error instanceof Error ? error.message : "request failed" });
-    return reply.status(500).send({ error: "Something went wrong" });
+    return reply.status(500).send({ error: "Something went wrong", requestId: request.id });
   });
 
   await app.register(cors, {
@@ -105,7 +113,7 @@ export async function buildApp(env: Env) {
     credentials: true,
     methods: ["GET", "HEAD", "POST", "PATCH", "PUT", "DELETE"],
     allowedHeaders: ["Content-Type", "Authorization", "Cookie"],
-    exposedHeaders: ["Set-Cookie"],
+    exposedHeaders: ["Set-Cookie", "X-Request-Id"],
   });
 
   // Local static file serving for image uploads when R2 is not enabled.

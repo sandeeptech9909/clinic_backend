@@ -1,0 +1,24 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      # Tests use an in-memory MongoDB and Redis, so no services are needed.
+      # They are skipped while *.test.ts stays in .gitignore.
+      - name: Test
+        run: |
+          if ls src/tests/*.test.ts >/dev/null 2>&1; then npm test; else echo "No tests committed"; fi

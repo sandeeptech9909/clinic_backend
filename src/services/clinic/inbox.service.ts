@@ -13,7 +13,7 @@ import {
 function publicItem(item: {
   id: string;
   clinicId: string | null;
-  type: "booking" | "arrival" | "whatsapp_failed" | "support" | "plan" | "leave";
+  type: "booking" | "arrival" | "whatsapp_failed" | "support" | "plan" | "leave" | "system";
   title: string;
   body: string;
   href: string;

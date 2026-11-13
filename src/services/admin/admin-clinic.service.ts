@@ -474,6 +474,8 @@ export function createAdminClinicService() {
       billingMonths: BillingPeriodMonths,
       askedBy: string,
     ) {
+      // Its callers check too, but this opens a paid plan, so it must not rely on them.
+      requireSuperadmin(staff);
       await applyPaidPlan(clinicId, plan, billingMonths, askedBy);
       return this.clinic(staff, clinicId);
     },

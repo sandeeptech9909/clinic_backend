@@ -6,7 +6,7 @@ import { listDirectory } from "../../repositories/staff.repository.ts";
 import { createPaymentLink, onlinePaymentAvailable } from "../clinic/payment.service.ts";
 import { sendPlanEndingEmail, sendTrialEndingEmail } from "../email/mail.service.ts";
 
-const OPS_EMAIL = "info@buildbysandeep.dev";
+import { opsEmail } from "../../lib/ops-email.ts";
 
 /** One mail each on the clinic-local day that is 2 days before the trial ends, and the day before. */
 export async function sendPlanExpiryNotices(now = new Date()) {
@@ -35,7 +35,7 @@ async function sendNotices(
   const owner = directory.find((row) => row.clinicId === clinic.id && row.role === "owner");
   const endsOn = clinic.trialEndsAt ? getClinicToday(clinic.timezone || "Asia/Kolkata", new Date(clinic.trialEndsAt)) : "";
   const adminUrl = `${(process.env.ADMIN_APP_URL || "http://localhost:3003").replace(/\/$/, "")}/clinics/${clinic.id}`;
-  const recipients = new Set<string>([OPS_EMAIL]);
+  const recipients = new Set<string>([opsEmail()]);
   for (const admin of directory) {
     if (admin.role === "superadmin" && admin.email) recipients.add(admin.email.trim().toLowerCase());
   }

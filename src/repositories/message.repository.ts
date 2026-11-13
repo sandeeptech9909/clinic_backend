@@ -157,7 +157,7 @@ export async function enqueueOutbound(input: {
 }
 
 /** Record an inbound message id for de-duplication. The text itself is deliberately not stored. */
-export async function claimInbound(input: { clinicId: string; waMessageId: string }) {
+export async function claimInbound(input: { clinicId: string; waMessageId: string; from?: string; body?: string }) {
   const messages = collection<MessageDoc>("messages");
   const existing = await messages.findOne({ waMessageId: input.waMessageId, direction: "in" }, mongoOptions());
   if (existing) return false;
@@ -168,12 +168,15 @@ export async function claimInbound(input: { clinicId: string; waMessageId: strin
         clinicId: input.clinicId,
         appointmentId: null,
         direction: "in",
+        // For a reply, `to` holds the patient's number: the other end of the chat.
+        to: input.from ?? null,
         template: null,
         waMessageId: input.waMessageId,
         status: "received",
         error: null,
         attempts: 0,
-        body: null,
+        // What the patient wrote, so the desk can read it. Purged with the clinic's retention.
+        body: input.body ? input.body.slice(0, 1000) : null,
         createdAt: new Date().toISOString(),
       },
       mongoOptions(),
@@ -237,8 +240,10 @@ export async function updateDeliveryStatus(
 ) {
   const normalized = status === "undelivered" ? "failed" : status;
   const rank = DELIVERY_RANK[normalized];
+  // A message the phone already received or read cannot fail afterwards. A late "failed" from Meta
+  // must not undo that, or `hasTemplate` stops counting it and the reminder goes out again.
   const allowedFrom =
-    rank === undefined
+    rank === undefined || normalized === "failed"
       ? ["queued", "sent"]
       : Object.keys(DELIVERY_RANK).filter((name) => (DELIVERY_RANK[name] ?? 0) < rank);
   await collection<MessageDoc>("messages").updateOne(
@@ -268,8 +273,18 @@ export async function listMessages(clinicId: string) {
     .toArray();
   const appointmentById = new Map(appointments.map((row) => [row._id, row]));
   const patientById = new Map(patients.map((row) => [row._id, row.name]));
+  // Chat rows (patient replies and bot answers) have no visit; name them from the patient on that phone.
+  const replyPhones = [...new Set(messages.flatMap((row) => (!row.appointmentId && row.to ? [row.to] : [])))];
+  const replyPatients = replyPhones.length
+    ? await collection<{ _id: string; name: string; phoneE164: string }>("patients")
+        .find({ clinicId, phoneE164: { $in: replyPhones }, deletedAt: null }, mongoOptions())
+        .toArray()
+    : [];
+  const nameByPhone = new Map<string, string>();
+  for (const row of replyPatients) if (!nameByPhone.has(row.phoneE164)) nameByPhone.set(row.phoneE164, row.name);
   return messages.map((row) => {
     const appointment = row.appointmentId ? appointmentById.get(row.appointmentId) : undefined;
+    const inbound = row.direction === "in";
     return {
       id: row._id,
       direction: row.direction === "out" ? "outbound" : row.direction === "in" ? "inbound" : row.direction,
@@ -277,10 +292,14 @@ export async function listMessages(clinicId: string) {
       status: row.status,
       attempts: row.attempts,
       error: row.error,
-      body: null,
+      body: inbound ? (row.body ?? null) : null,
       createdAt: row.createdAt,
       tokenNo: appointment?.tokenNo ?? null,
-      patientName: appointment ? (patientById.get(appointment.patientId) ?? null) : null,
+      patientName: appointment
+        ? (patientById.get(appointment.patientId) ?? null)
+        : row.to
+          ? (nameByPhone.get(row.to) ?? null)
+          : null,
       to: row.to ?? null,
     };
   });
@@ -318,6 +337,14 @@ export async function hasTemplate(appointmentId: string, template: string) {
   return Boolean(row);
 }
 
+/** Automatic template messages waiting to send. Each will take a credit once Meta accepts it. */
+export async function countQueuedTemplates(clinicId: string) {
+  return collection<MessageDoc>("messages").countDocuments(
+    { clinicId, direction: "out", status: "queued", template: { $ne: null } },
+    mongoOptions(),
+  );
+}
+
 export async function countTemplates(template: string) {
   return collection<MessageDoc>("messages").countDocuments({ template }, mongoOptions());
 }
@@ -337,6 +364,25 @@ export async function countFailedSince(sinceIso: string) {
     { direction: "out", status: "failed", createdAt: { $gte: sinceIso } },
     mongoOptions(),
   );
+}
+
+/** Recent failed outbound rows so platform alerts can show what actually broke. */
+export async function listFailedSince(sinceIso: string, limit = 12) {
+  const rows = await collection<MessageDoc>("messages")
+    .find({ direction: "out", status: "failed", createdAt: { $gte: sinceIso } }, mongoOptions())
+    .sort({ createdAt: -1 })
+    .limit(limit)
+    .toArray();
+  return rows.map((row) => ({
+    id: row._id,
+    clinicId: row.clinicId,
+    appointmentId: row.appointmentId,
+    template: row.template,
+    error: row.error,
+    attempts: row.attempts,
+    to: row.to ?? null,
+    createdAt: row.createdAt,
+  }));
 }
 
 /** The clinic that last wrote to this phone. A STOP or REBOOK is a reply to that message. */

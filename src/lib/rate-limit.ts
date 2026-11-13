@@ -8,6 +8,11 @@ const MAX_TRACKED_KEYS = 50_000;
 let nextSweepAt = 0;
 let redis: Redis | null = null;
 
+const INCR_WITH_TTL = `
+local count = redis.call("INCR", KEYS[1])
+if redis.call("PTTL", KEYS[1]) < 0 then redis.call("PEXPIRE", KEYS[1], ARGV[1]) end
+return count`;
+
 /** Optional shared Redis so rate limits hold across API instances. Falls back to memory if Redis is down. */
 export function configureRateLimitRedis(redisUrl: string | undefined) {
   if (redis) {
@@ -67,8 +72,9 @@ export async function assertRateLimit(key: string, limit: number, windowMs: numb
       if (redis.status !== "ready") await redis.connect().catch(() => undefined);
       if (redis.status === "ready") {
         const redisKey = `rl:${key}`;
-        const count = await redis.incr(redisKey);
-        if (count === 1) await redis.pexpire(redisKey, windowMs);
+        // One server-side script: a crash between INCR and PEXPIRE can never leave a counter
+        // without a TTL (a permanent lockout). Works on every Redis version, unlike PEXPIRE NX.
+        const count = Number(await redis.eval(INCR_WITH_TTL, 1, redisKey, String(windowMs)));
         if (count > limit) throw new AppError(429, "Too many requests");
         return;
       }

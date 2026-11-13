@@ -17,6 +17,7 @@ import { detectCountryFromPhone, getCountryDefaults, toE164 } from "../../lib/ph
 import { isValidTimeZone } from "../../lib/dates.ts";
 import { clinicPasswordError } from "../../lib/validation.ts";
 import { clinicBookingLink } from "../../lib/booking-link.ts";
+import { opsEmail } from "../../lib/ops-email.ts";
 import {
   findClinicById,
   findClinicByPhone,
@@ -49,20 +50,23 @@ export function createAuthService(secret: string) {
   return {
     async login(email: string, password: string) {
       const staff = await findStaffByEmail(email.trim(), { includeDeleted: true });
-      if (staff?.deletedAt) {
-        throw new AppError(403, "This login has been removed. Ask ClinicTurn to restore it.");
-      }
-      if (staff && !staff.passwordSet) {
-        throw new AppError(403, "Finish clinic setup. Open the verification link in the clinic email, then choose a password.");
-      }
       if (!staff) {
         // Keep timing close to a real password check so missing emails are not free.
         await verifyDecoyPassword(password);
         throw new AppError(401, "Email or password is wrong");
       }
-      const passwordOk = await verifyPasswordAsync(password, staff.passwordHash);
+      // Check the password before saying anything about the account, so the answers below
+      // cannot be used to find out which emails are registered.
+      const passwordOk = staff.passwordHash ? await verifyPasswordAsync(password, staff.passwordHash) : false;
       if (!passwordOk) {
+        if (!staff.passwordHash) await verifyDecoyPassword(password);
         throw new AppError(401, "Email or password is wrong");
+      }
+      if (staff.deletedAt) {
+        throw new AppError(403, "This login has been removed. Ask ClinicTurn to restore it.");
+      }
+      if (!staff.passwordSet) {
+        throw new AppError(403, "Finish clinic setup. Open the verification link in the clinic email, then choose a password.");
       }
       if (staff.role !== "superadmin" && staff.clinicId) {
         const clinic = await findClinicById(staff.clinicId);
@@ -188,7 +192,7 @@ export function createAuthService(secret: string) {
       });
       const directory = await listDirectory();
       const adminUrl = (process.env.ADMIN_APP_URL || "http://localhost:3003").replace(/\/$/, "");
-      const recipients = new Set<string>(["info@buildbysandeep.dev"]);
+      const recipients = new Set<string>([opsEmail()]);
       for (const admin of directory) {
         if (admin.role === "superadmin" && admin.email) recipients.add(admin.email.trim().toLowerCase());
       }

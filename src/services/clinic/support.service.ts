@@ -78,6 +78,7 @@ export function createSupportService() {
         title: "New support ticket",
         body: `${clinic.name} · ${ticket.subject}`,
         href: `/support?ticketId=${ticket.id}`,
+        emailAdmins: true,
       });
       return { ticket: publicTicket(ticket) };
     },
@@ -112,6 +113,7 @@ export function createSupportService() {
         title: "Clinic replied on support",
         body: `${clinic.name} · ${next.subject}`,
         href: `/support?ticketId=${next.id}`,
+        emailAdmins: true,
       });
       return { ticket: publicTicket(next) };
     },

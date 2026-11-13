@@ -81,9 +81,56 @@ export async function openDatabase(options: { uri?: string; ephemeral?: boolean 
   }
 
   await client.connect();
+  // Bookings, reschedules and token numbers run in transactions, which a standalone mongod rejects
+  // ("Transaction numbers are only allowed on a replica set member"). Catch that at startup instead
+  // of on the first booking.
+  if (!(await supportsTransactions(client))) {
+    if (process.env.NODE_ENV === "production") {
+      throw new Error("MongoDB must be a replica set (Atlas is). Transactions are required for bookings");
+    }
+    console.warn(
+      `[database] The MongoDB on this machine is a standalone server, which cannot run transactions. ` +
+        `Starting an embedded replica set on port ${EMBEDDED_FALLBACK_PORT} for this API instead.`,
+    );
+    await client.close().catch(() => undefined);
+    // After a dev restart the fallback from the last run is usually still up: reuse it.
+    client = (await reuseReplicaSet(EMBEDDED_FALLBACK_PORT)) ?? (await connectEmbedded(EMBEDDED_FALLBACK_PORT));
+    await client.connect();
+  }
   database = client.db("clinic_queue");
   await ensureIndexes();
   return database;
+}
+
+const EMBEDDED_FALLBACK_PORT = 27018;
+
+async function reuseReplicaSet(port: number) {
+  const candidate = new MongoClient(`mongodb://127.0.0.1:${port}/?directConnection=true`, { serverSelectionTimeoutMS: 800 });
+  try {
+    await candidate.connect();
+    if (await supportsTransactions(candidate)) return candidate;
+  } catch {
+    // Nothing listening there yet.
+  }
+  await candidate.close().catch(() => undefined);
+  return undefined;
+}
+
+async function supportsTransactions(candidate: MongoClient) {
+  const hello = await candidate.db("admin").command({ hello: 1 });
+  return Boolean(hello.setName) || hello.msg === "isdbgrid";
+}
+
+async function connectEmbedded(port: number) {
+  // A replica set's data folder remembers its port, so the fallback keeps its own folder.
+  const folder = port === 27017 ? "../../data/mongo" : `../../data/mongo-${port}`;
+  const dbPath = fileURLToPath(new URL(folder, import.meta.url));
+  mkdirSync(dbPath, { recursive: true });
+  localServer = await MongoMemoryReplSet.create({
+    replSet: { name: "testset", count: 1, dbName: "clinic_queue", storageEngine: "wiredTiger" },
+    instanceOpts: [{ port, dbPath, storageEngine: "wiredTiger" }],
+  });
+  return new MongoClient(localServer.getUri("clinic_queue"));
 }
 
 async function connectLocal() {
@@ -97,13 +144,7 @@ async function connectLocal() {
     await probe.close().catch(() => undefined);
   }
 
-  const dbPath = fileURLToPath(new URL("../../data/mongo", import.meta.url));
-  mkdirSync(dbPath, { recursive: true });
-  localServer = await MongoMemoryReplSet.create({
-    replSet: { name: "testset", count: 1, dbName: "clinic_queue", storageEngine: "wiredTiger" },
-    instanceOpts: [{ port: 27017, dbPath, storageEngine: "wiredTiger" }],
-  });
-  return new MongoClient(localServer.getUri("clinic_queue"));
+  return connectEmbedded(27017);
 }
 
 export async function closeDatabase() {

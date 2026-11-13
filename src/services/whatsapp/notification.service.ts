@@ -145,7 +145,14 @@ export function createNotificationService(
         await markMessageFailed(message.id, reason);
         const current = await findOutbound(messageId);
         if (current?.status === "failed") {
-          const { pushClinicInbox } = await import("../inbox.notify.ts");
+          const { pushAdminInbox, pushClinicInbox } = await import("../inbox.notify.ts");
+          const failBody = [
+            appointment ? `Token ${appointment.tokenNo} · ${appointment.patientName}` : "Outbound alert did not send",
+            template ? `Template: ${template}` : null,
+            reason,
+          ]
+            .filter(Boolean)
+            .join(" · ");
           await pushClinicInbox({
             clinicId: message.clinicId,
             type: "whatsapp_failed",
@@ -154,6 +161,14 @@ export function createNotificationService(
               ? `Token ${appointment.tokenNo} · ${appointment.patientName}`
               : "An outbound alert did not send.",
             href: "/app/messages",
+          });
+          // Platform inbox keeps the real Meta/error line so ops can open the modal and act.
+          await pushAdminInbox({
+            clinicId: message.clinicId,
+            type: "whatsapp_failed",
+            title: "WhatsApp send failed",
+            body: failBody,
+            href: `/clinics/${message.clinicId}`,
           });
         }
         if ((current?.attempts ?? 3) >= 3 || current?.status === "failed") {

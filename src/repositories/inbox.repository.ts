@@ -1,7 +1,7 @@
 import { collection, mongoOptions } from "../db/database.ts";
 
 export type InboxAudience = "clinic" | "admin" | "doctor";
-export type InboxType = "booking" | "arrival" | "whatsapp_failed" | "support" | "plan" | "leave";
+export type InboxType = "booking" | "arrival" | "whatsapp_failed" | "support" | "plan" | "leave" | "system";
 
 export type InboxItem = {
   id: string;
