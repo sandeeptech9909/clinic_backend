@@ -20,6 +20,8 @@ export async function createPaymentLink(
   plan: ClinicPlan,
   months: BillingPeriodMonths,
   customer: { name: string; email: string },
+  /** Where Razorpay sends the owner back: the signup plan step, or sign-in for a renewal. */
+  returnTo: "onboarding" | "login" = "login",
 ): Promise<string> {
   if (!onlinePaymentAvailable(clinic)) throw new AppError(400, "Online payment is not available for this clinic. Ask ClinicTurn to renew.");
   const amountPaise = (await planPrice(plan, months)) * 100;
@@ -27,7 +29,7 @@ export async function createPaymentLink(
   return openRazorpayLink(clinic, customer, {
     amountPaise,
     description: `ClinicTurn ${label} plan, ${months === 12 ? "1 year" : "1 month"}`,
-    callbackPath: "/login",
+    callbackPath: returnTo === "onboarding" ? "/onboarding/plan?paid=1" : "/login",
     record: { kind: "plan", plan, months },
   });
 }
@@ -91,11 +93,11 @@ async function openRazorpayLink(
 
 export function createPaymentService() {
   return {
-    async paymentLink(staff: StaffRecord, plan: ClinicPlan, months: BillingPeriodMonths) {
+    async paymentLink(staff: StaffRecord, plan: ClinicPlan, months: BillingPeriodMonths, returnTo: "onboarding" | "login" = "login") {
       if (staff.role !== "owner") throw new AppError(403, "Only the clinic owner can pay for a plan");
       const clinic = await findClinicById(clinicOf(staff));
       if (!clinic) throw new AppError(404, "Clinic not found");
-      return { url: await createPaymentLink(clinic, plan, months, { name: staff.name, email: staff.email }) };
+      return { url: await createPaymentLink(clinic, plan, months, { name: staff.name, email: staff.email }, returnTo) };
     },
 
     /** Handles a signature-checked Razorpay event. The plan comes from our own row, never the event. */

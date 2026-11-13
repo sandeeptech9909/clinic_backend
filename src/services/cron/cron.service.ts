@@ -33,6 +33,7 @@ import { checkSystemHealth, recordCronHeartbeat } from "./system-alerts.ts";
 import type { NotificationService } from "../whatsapp/notification.service.ts";
 import { outreachFlagOn } from "../../whatsapp/template-catalog.ts";
 import { sendPlanExpiryNotices } from "./plan-expiry.ts";
+import { purgeAbandonedUnverifiedSignups } from "./purge-unverified-signups.ts";
 
 /** Someone who booked a moment ago just got a confirmation. A reminder on top of it is noise. */
 const REMINDER_MIN_LEAD_MS = 2 * 60 * 60 * 1000;
@@ -264,6 +265,11 @@ export function createCronService(
         } catch {
           console.error(`cron failed for clinic ${clinicId}`);
         }
+      }
+      try {
+        await purgeAbandonedUnverifiedSignups(now);
+      } catch {
+        console.error("cron purge unverified signups failed");
       }
       try {
         await checkSystemHealth({ redisUrl: options.redisUrl }, now);

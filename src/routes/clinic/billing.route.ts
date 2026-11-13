@@ -28,13 +28,17 @@ export function registerBillingRoutes(app: AppInstance, controller: BillingContr
     "/billing/payment-link",
     {
       schema: {
-        body: z.object({ plan: z.enum(["starter", "pro", "enterprise"]), months: z.union([z.literal(1), z.literal(12)]) }),
+        body: z.object({
+          plan: z.enum(["starter", "pro", "enterprise"]),
+          months: z.union([z.literal(1), z.literal(12)]),
+          returnTo: z.enum(["onboarding", "login"]).optional(),
+        }),
         response: { 200: z.object({ url: z.string() }) },
       },
     },
     async (request) => {
       await assertRateLimit(`billing:ip:${clientIp(request)}`, 12, 10 * 60_000);
-      return controller.paymentLink(request.headers.authorization, request.body.plan, request.body.months);
+      return controller.paymentLink(request.headers.authorization, request.body.plan, request.body.months, request.body.returnTo);
     },
   );
 

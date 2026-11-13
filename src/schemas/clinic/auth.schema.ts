@@ -29,6 +29,10 @@ export const settingsResponseSchema = staffSchema.extend({
       slug: z.string(),
       name: z.string(),
       address: z.string().nullable(),
+      addressLine: z.string().nullable().optional(),
+      city: z.string().nullable().optional(),
+      state: z.string().nullable().optional(),
+      pincode: z.string().nullable().optional(),
       phone: z.string().nullable(),
       turnAlertAhead: z.number(),
       bookingLink: z.string(),
@@ -75,6 +79,7 @@ export const settingsResponseSchema = staffSchema.extend({
       allowStaffInbox: z.boolean().default(false),
       allowReceptionistLogins: z.boolean().default(false),
       monthlyPrice: z.number().default(2499),
+      planAnnualPrices: z.object({ starter: z.number(), pro: z.number(), enterprise: z.number() }).optional(),
       planMessages: z.object({ starter: z.number(), pro: z.number(), enterprise: z.number() }).optional(),
       planPrices: z
         .object({
@@ -109,12 +114,20 @@ export const changePasswordBodySchema = z.object({
 
 export const registerClinicBodySchema = z.object({
   clinicName: z.string().trim().min(2).max(120),
-  slug: z.string().trim().min(2).max(40),
+  slug: z.string().trim().max(40).optional(),
   ownerName: z.string().trim().min(2).max(120),
   ownerEmail: emailField,
   phone: z.string().min(8).max(32),
   specialty: z.string().max(120).nullable().optional(),
-  address: z.string().max(300).nullable().optional(),
+  /** Optional: signup stays short and the owner adds the address from the clinic profile. */
+  location: z
+    .object({
+      addressLine: z.string().max(200),
+      city: z.string().max(80),
+      state: z.string().max(80),
+      pincode: z.string().max(10),
+    })
+    .optional(),
   country: z.enum(["IN"]).optional(),
   currency: z.enum(["INR"]).optional(),
   currencySymbol: z.string().max(4).optional(),
@@ -132,6 +145,14 @@ export const registerClinicResponseSchema = z.object({
   verificationEmailSent: z.boolean(),
   plan: z.enum(["starter", "pro", "enterprise"]),
   slug: z.string(),
+  cancelToken: z.string(),
+  /** Local development only (no mail provider): the code the email would carry. */
+  devCode: z.string().optional(),
+});
+
+export const registerAvailabilityResponseSchema = z.object({
+  slug: z.object({ available: z.boolean(), suggestion: z.string().nullable() }).optional(),
+  phone: z.object({ available: z.boolean() }).optional(),
 });
 
 export const verifyOutcomeSchema = z.union([

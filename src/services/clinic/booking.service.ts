@@ -1,4 +1,5 @@
 import { transaction } from "../../db/database.ts";
+import { recordConsent } from "./patient-privacy.service.ts";
 import {
   CONSENT_VERSION,
   isDeskModeAllowed,
@@ -191,6 +192,18 @@ async function bookInside(notifications: NotificationService, input: BookingInpu
       consentAt: now,
       consentVersion: CONSENT_VERSION,
     });
+    if (inserted.created) {
+      await recordConsent({
+        clinicId: input.clinicId,
+        patientId: inserted.patient.id,
+        phone,
+        event: "given",
+        channel: input.source === "whatsapp" ? "whatsapp" : input.source === "walkin" ? "walkin" : "web",
+        version: CONSENT_VERSION,
+        // On WhatsApp the patient replied YES themselves; at the desk, staff recorded it.
+        actor: input.source === "whatsapp" ? "patient" : "desk",
+      });
+    }
     // Concurrent desk submit may have won the unique index — reuse that row.
     patientId = inserted.patient.id;
     existingPatient = inserted.patient;

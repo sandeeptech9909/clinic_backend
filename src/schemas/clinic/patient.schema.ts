@@ -69,3 +69,56 @@ export const createPatientResponseSchema = z.object({
   ok: z.literal(true),
   existing: z.boolean().optional(),
 });
+
+const consentRow = z.object({
+  event: z.enum(["given", "messages_withdrawn", "messages_restored"]),
+  channel: z.enum(["whatsapp", "desk", "walkin", "web"]),
+  version: z.string().nullable(),
+  at: z.string(),
+});
+
+export const patientExportResponseSchema = z.object({
+  generatedAt: z.string(),
+  clinic: z.object({ name: z.string(), address: z.string().nullable(), phone: z.string().nullable() }),
+  patient: z.object({
+    name: z.string(),
+    gender: z.string().nullable(),
+    age: z.number().nullable(),
+    phone: z.string(),
+    guardianName: z.string().nullable(),
+    registeredAt: z.string(),
+    recallEveryMonths: z.number().nullable(),
+  }),
+  consent: z.array(consentRow.extend({ actor: z.string() })),
+  visits: z.array(
+    z.object({
+      visitDate: z.string(),
+      tokenNo: z.number(),
+      status: z.string(),
+      doctor: z.string().nullable(),
+      bookedVia: z.string(),
+      timeSlot: z.string().nullable(),
+      consultationFee: z.number().nullable(),
+      paymentStatus: z.string().nullable(),
+      paymentMode: z.string().nullable(),
+      vitals: z.unknown(),
+      prescription: z.unknown(),
+      followUpDate: z.string().nullable(),
+      bookedAt: z.string(),
+    }),
+  ),
+  whatsapp: z.array(
+    z.object({
+      direction: z.enum(["from_patient", "to_patient"]),
+      template: z.string().nullable(),
+      status: z.string(),
+      text: z.string().nullable(),
+      at: z.string(),
+    }),
+  ),
+});
+
+export const patientAccessLogResponseSchema = z.object({
+  access: z.array(z.object({ action: z.string(), by: z.string(), at: z.string() })),
+  consent: z.array(consentRow.extend({ by: z.string() })),
+});

@@ -36,6 +36,13 @@ export type ClinicRecord = {
   slug: string;
   name: string;
   address: string | null;
+  /** Structured location (newer clinics). `address` stays the one-line form shown to patients. */
+  addressLine?: string | null;
+  city?: string | null;
+  state?: string | null;
+  pincode?: string | null;
+  /** The practice's main specialty, from signup. */
+  specialty?: string | null;
   phone: string | null;
   timezone: string;
   defaultLanguage: string;
@@ -89,6 +96,13 @@ type ClinicDoc = {
   slug: string;
   name: string;
   address: string | null;
+  /** Structured location (newer clinics). `address` stays the one-line form shown to patients. */
+  addressLine?: string | null;
+  city?: string | null;
+  state?: string | null;
+  pincode?: string | null;
+  /** The practice's main specialty, from signup. */
+  specialty?: string | null;
   phone: string | null;
   timezone: string;
   defaultLanguage: string;
@@ -148,6 +162,11 @@ function mapClinic(row: ClinicDoc): ClinicRecord {
     slug: row.slug,
     name: row.name,
     address: row.address,
+    addressLine: row.addressLine ?? null,
+    city: row.city ?? null,
+    state: row.state ?? null,
+    pincode: row.pincode ?? null,
+    specialty: row.specialty ?? null,
     phone: row.phone,
     timezone: row.timezone || defaultTimezone,
     defaultLanguage: row.defaultLanguage,
@@ -256,6 +275,13 @@ export async function insertClinic(input: {
   slug: string;
   name: string;
   address: string | null;
+  /** Structured location (newer clinics). `address` stays the one-line form shown to patients. */
+  addressLine?: string | null;
+  city?: string | null;
+  state?: string | null;
+  pincode?: string | null;
+  /** The practice's main specialty, from signup. */
+  specialty?: string | null;
   phone: string | null;
   timezone?: string;
   plan?: ClinicPlan;
@@ -308,6 +334,11 @@ export async function insertClinic(input: {
       slug: input.slug,
       name: input.name,
       address: input.address,
+      addressLine: input.addressLine ?? null,
+      city: input.city ?? null,
+      state: input.state ?? null,
+      pincode: input.pincode ?? null,
+      specialty: input.specialty ?? null,
       phone: input.phone,
       timezone,
       defaultLanguage: "en",
@@ -354,6 +385,13 @@ export async function updateClinic(
   input: {
     name?: string;
     address?: string | null;
+  /** Structured location (newer clinics). `address` stays the one-line form shown to patients. */
+  addressLine?: string | null;
+  city?: string | null;
+  state?: string | null;
+  pincode?: string | null;
+  /** The practice's main specialty, from signup. */
+  specialty?: string | null;
     phone?: string | null;
     timezone?: string;
     turnAlertAhead?: number;
@@ -398,6 +436,9 @@ export async function updateClinic(
   const updateFields: Record<string, unknown> = {};
   if (input.name !== undefined) updateFields.name = input.name;
   if (input.address !== undefined) updateFields.address = input.address;
+  for (const key of ["addressLine", "city", "state", "pincode", "specialty"] as const) {
+    if (input[key] !== undefined) updateFields[key] = input[key];
+  }
   if (input.phone !== undefined) updateFields.phone = input.phone;
   if (input.timezone !== undefined) updateFields.timezone = input.timezone;
   if (input.turnAlertAhead !== undefined) updateFields.turnAlertAhead = input.turnAlertAhead;

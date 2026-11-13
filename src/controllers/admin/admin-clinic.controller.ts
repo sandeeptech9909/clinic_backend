@@ -9,12 +9,15 @@ export function createAdminClinicController(adminClinic: AdminClinicService, act
     adminClinics: async (header: string | undefined) => adminClinic.clinics(await actor(header)),
     adminDoctors: async (header: string | undefined) => adminClinic.doctors(await actor(header)),
     adminClinic: async (header: string | undefined, clinicId: string) => adminClinic.clinic(await actor(header), clinicId),
+    resendOwnerInvite: async (header: string | undefined, clinicId: string) =>
+      adminClinic.resendOwnerInvite(await actor(header), clinicId),
     createClinic: async (
       header: string | undefined,
       body: {
         clinicName: string;
         slug: string;
         address: string | null;
+        location?: { addressLine: string; city: string; state: string; pincode: string };
         phone: string | null;
         plan?: "starter" | "pro" | "enterprise";
         billingMonths?: 1 | 12;
@@ -23,7 +26,6 @@ export function createAdminClinicController(adminClinic: AdminClinicService, act
         statusReason?: string | null;
         ownerName: string;
         ownerEmail: string;
-        ownerPassword: string;
         googleMapsUrl?: string | null;
         googleReviewUrl?: string | null;
         operatingHours?: string | null;

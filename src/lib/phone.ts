@@ -1,6 +1,13 @@
 import { AppError } from "./errors.ts";
 import type { ClinicCountry } from "../domain.ts";
 
+/** Indian mobiles start with 6–9 (same rule as the signup form). */
+function assertIndianMobileNational(national10: string) {
+  if (!/^[6-9]\d{9}$/.test(national10)) {
+    throw new AppError(400, "Enter a valid Indian mobile number (10 digits, starting with 6–9)");
+  }
+}
+
 export function toE164(input: string, country: ClinicCountry = "IN"): string {
   const trimmed = input.trim();
   if (trimmed.startsWith("+")) {
@@ -8,17 +15,23 @@ export function toE164(input: string, country: ClinicCountry = "IN"): string {
     if (digits.length < 10 || digits.length > 15) {
       throw new AppError(400, "Enter a valid phone number");
     }
+    if (country === "IN" && digits.length === 12 && digits.startsWith("91")) {
+      assertIndianMobileNational(digits.slice(2));
+    }
     return `+${digits}`;
   }
 
   const digits = trimmed.replace(/\D/g, "");
   if (digits.length === 10) {
+    if (country === "IN") assertIndianMobileNational(digits);
     return `+91${digits}`;
   }
   if (digits.length === 12 && digits.startsWith("91")) {
+    if (country === "IN") assertIndianMobileNational(digits.slice(2));
     return `+${digits}`;
   }
   if (digits.length === 11 && digits.startsWith("0") && country === "IN") {
+    assertIndianMobileNational(digits.slice(1));
     return `+91${digits.slice(1)}`;
   }
   throw new AppError(400, "Enter a valid phone number");

@@ -15,8 +15,8 @@ export function createBillingController(billing: BillingService, payments: Payme
       await billing.subscribe(staff, plan);
       return auth.settings(staff);
     },
-    paymentLink: async (header: string | undefined, plan: ClinicPlan, months: BillingPeriodMonths) =>
-      payments.paymentLink(await actor(header), plan, months),
+    paymentLink: async (header: string | undefined, plan: ClinicPlan, months: BillingPeriodMonths, returnTo?: "onboarding" | "login") =>
+      payments.paymentLink(await actor(header), plan, months, returnTo),
     razorpayWebhook: (event: unknown) => payments.handleWebhook(event),
   };
 }

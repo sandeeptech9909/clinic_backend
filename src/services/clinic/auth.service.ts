@@ -1,4 +1,5 @@
-import { randomUUID } from "node:crypto";
+import { createHmac, randomUUID } from "node:crypto";
+import { safeEqual } from "../../lib/crypto.ts";
 import { currentPricing } from "../pricing/pricing.service.ts";
 import {
   PLAN_LIMITS,
@@ -8,7 +9,7 @@ import {
   type StaffRecord,
 } from "../../domain.ts";
 import { onlinePaymentAvailable } from "./payment.service.ts";
-import { transaction } from "../../db/database.ts";
+import { isDuplicateKey, transaction } from "../../db/database.ts";
 import { clinicOf } from "../../lib/access.ts";
 import { AppError } from "../../lib/errors.ts";
 import { hashPassword, verifyDecoyPassword, verifyPasswordAsync } from "../../lib/password.ts";
@@ -17,6 +18,9 @@ import { detectCountryFromPhone, getCountryDefaults, toE164 } from "../../lib/ph
 import { isValidTimeZone } from "../../lib/dates.ts";
 import { clinicPasswordError } from "../../lib/validation.ts";
 import { clinicBookingLink } from "../../lib/booking-link.ts";
+import { clinicLocation, type ClinicLocationInput } from "../../lib/location.ts";
+import { deliverVerification } from "./verification-mail.ts";
+import { hardDeleteClinic } from "../../repositories/clinic-lifecycle.repository.ts";
 import { opsEmail } from "../../lib/ops-email.ts";
 import {
   findClinicById,
@@ -27,11 +31,11 @@ import {
   isClinicPhoneTaken,
   updateClinic,
 } from "../../repositories/clinic.repository.ts";
-import { consumeEmailCode, consumeEmailVerification, hasDeliveredPendingVerification, hasPendingEmailVerification, issueEmailVerification, markVerificationDelivered } from "../../repositories/email-verification.repository.ts";
+import { consumeEmailCode, consumeEmailVerification, hasDeliveredPendingVerification, hasPendingEmailVerification } from "../../repositories/email-verification.repository.ts";
 import { consumePasswordReset, issuePasswordReset } from "../../repositories/password-reset.repository.ts";
 import { findStaffByEmail, findStaffById, insertStaff, listDirectory, rotatePassword } from "../../repositories/staff.repository.ts";
 import { listDoctors } from "../../repositories/doctor.repository.ts";
-import { sendClinicOpenedEmail, sendClinicVerifyEmail, sendClinicWelcomeEmail, sendPasswordResetEmail, sendPlanRequestEmail } from "../email/mail.service.ts";
+import { sendClinicOpenedEmail, sendClinicWelcomeEmail, sendPasswordResetEmail, sendPlanRequestEmail } from "../email/mail.service.ts";
 import {
   daysUntilPlanEnd,
   getEffectiveSubscriptionStatus,
@@ -39,6 +43,52 @@ import {
   isTrialExpired,
   planAccessBlockedMessage,
 } from "../../lib/subscription.ts";
+
+/** Long enough to finish email verify + password; cron also purges abandoned signups after this. */
+const CANCEL_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+export const UNVERIFIED_SIGNUP_TTL_MS = CANCEL_WINDOW_MS;
+export const AWAITING_EMAIL_REASON = "Awaiting email verification";
+
+export function slugFrom(text: string) {
+  return text
+    .toLowerCase()
+    .normalize("NFKD")
+    .replace(/[^a-z0-9\s-]+/g, "")
+    .trim()
+    .replace(/[\s_-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 36)
+    .replace(/-+$/g, "");
+}
+
+/** The clinic's WhatsApp booking code: from its name, with -2, -3… when that code is taken. */
+export async function uniqueSlug(preferred: string) {
+  const base = slugFrom(preferred).length >= 2 ? slugFrom(preferred) : "clinic";
+  if (!(await findClinicBySlug(base))) return base;
+  for (let n = 2; n <= 50; n += 1) {
+    const candidate = `${base}-${n}`;
+    if (!(await findClinicBySlug(candidate))) return candidate;
+  }
+  return `${base}-${randomUUID().slice(0, 4)}`;
+}
+
+function signRegistrationCancel(clinicId: string, secret: string, now = Date.now()) {
+  const body = Buffer.from(JSON.stringify({ c: clinicId, e: now + CANCEL_WINDOW_MS })).toString("base64url");
+  return `${body}.${createHmac("sha256", `register-cancel:${secret}`).update(body).digest("base64url")}`;
+}
+
+function readRegistrationCancel(token: string, secret: string): string | null {
+  const [body, signature] = token.split(".");
+  if (!body || !signature) return null;
+  const expected = createHmac("sha256", `register-cancel:${secret}`).update(body).digest("base64url");
+  if (!safeEqual(signature, expected)) return null;
+  try {
+    const payload = JSON.parse(Buffer.from(body, "base64url").toString()) as { c?: string; e?: number };
+    return payload.c && payload.e && payload.e > Date.now() ? payload.c : null;
+  } catch {
+    return null;
+  }
+}
 
 /** The platform's shared WhatsApp line routes every clinic's patients, so no clinic may claim it. */
 function isSharedWhatsAppPhone(phone: string) {
@@ -55,18 +105,23 @@ export function createAuthService(secret: string) {
         await verifyDecoyPassword(password);
         throw new AppError(401, "Email or password is wrong");
       }
-      // Check the password before saying anything about the account, so the answers below
-      // cannot be used to find out which emails are registered.
+      if (staff.deletedAt) {
+        await verifyDecoyPassword(password);
+        throw new AppError(403, "This login has been removed. Ask ClinicTurn to restore it.");
+      }
+      // Unfinished signup uses a random hash the owner never chose — do not pretend the password is wrong.
+      if (!staff.passwordSet) {
+        await verifyDecoyPassword(password);
+        throw new AppError(
+          403,
+          "Finish clinic setup. Verify the clinic email, then choose a password.",
+          "registration_pending",
+        );
+      }
       const passwordOk = staff.passwordHash ? await verifyPasswordAsync(password, staff.passwordHash) : false;
       if (!passwordOk) {
         if (!staff.passwordHash) await verifyDecoyPassword(password);
         throw new AppError(401, "Email or password is wrong");
-      }
-      if (staff.deletedAt) {
-        throw new AppError(403, "This login has been removed. Ask ClinicTurn to restore it.");
-      }
-      if (!staff.passwordSet) {
-        throw new AppError(403, "Finish clinic setup. Open the verification link in the clinic email, then choose a password.");
       }
       if (staff.role !== "superadmin" && staff.clinicId) {
         const clinic = await findClinicById(staff.clinicId);
@@ -218,6 +273,8 @@ export function createAuthService(secret: string) {
       input: {
         name: string;
         address: string | null;
+        /** Structured address. When sent, it replaces `address` with the one-line form. */
+        location?: ClinicLocationInput;
         phone: string | null;
         turnAlertAhead: number;
         googleMapsUrl?: string | null;
@@ -265,6 +322,16 @@ export function createAuthService(secret: string) {
         address: input.address?.trim() || null,
         phone: nextPhone,
       };
+      if (input.location) {
+        const location = clinicLocation(input.location);
+        Object.assign(updates, {
+          address: location.address,
+          addressLine: location.addressLine,
+          city: location.city,
+          state: location.state,
+          pincode: location.pincode,
+        });
+      }
       // Optional fields: omitted means "keep what is stored"; null or empty means "clear".
       const text = (value: string | null | undefined) => value?.trim() || null;
       if (input.googleMapsUrl !== undefined) updates.googleMapsUrl = text(input.googleMapsUrl);
@@ -361,6 +428,10 @@ export function createAuthService(secret: string) {
           slug: clinic.slug,
           name: clinic.name,
           address: clinic.address,
+          addressLine: clinic.addressLine ?? null,
+          city: clinic.city ?? null,
+          state: clinic.state ?? null,
+          pincode: clinic.pincode ?? null,
           phone: clinic.phone,
           turnAlertAhead: clinic.turnAlertAhead,
           plan: clinic.plan || "starter",
@@ -413,6 +484,11 @@ export function createAuthService(secret: string) {
             pro: pricing.plans.pro.monthly,
             enterprise: pricing.plans.enterprise.monthly,
           },
+          planAnnualPrices: {
+            starter: pricing.plans.starter.annual,
+            pro: pricing.plans.pro.annual,
+            enterprise: pricing.plans.enterprise.annual,
+          },
           planMessages: {
             starter: pricing.plans.starter.messages,
             pro: pricing.plans.pro.messages,
@@ -430,12 +506,14 @@ export function createAuthService(secret: string) {
     },
     async registerClinic(input: {
       clinicName: string;
-      slug: string;
+      /** A preferred booking code. Optional: it is made from the clinic name and kept unique. */
+      slug?: string;
       ownerName: string;
       ownerEmail: string;
       phone: string;
       specialty?: string | null;
-      address?: string | null;
+      /** Usually omitted: the owner adds the address from the clinic profile after signup. */
+      location?: ClinicLocationInput;
       country?: "IN";
       currency?: "INR";
       currencySymbol?: string;
@@ -444,13 +522,9 @@ export function createAuthService(secret: string) {
       phoneCountryCode?: string;
       plan?: ClinicPlan;
     }) {
-      const slug = input.slug.trim().toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-|-$/g, "");
-      if (slug.length < 2) {
-        throw new AppError(400, "Clinic WhatsApp slug must be at least 2 characters");
-      }
-      if (await findClinicBySlug(slug)) {
-        throw new AppError(409, `The WhatsApp code "${slug}" is already taken. Please choose another.`);
-      }
+      // When a location is sent, check it first: a typo in the PIN should not cost a booking code check.
+      const location = input.location ? clinicLocation(input.location) : null;
+      let slug = await uniqueSlug(input.slug?.trim() || input.clinicName);
 
       const email = input.ownerEmail.trim().toLowerCase();
       const existing = await findStaffByEmail(email, { includeDeleted: true });
@@ -491,21 +565,34 @@ export function createAuthService(secret: string) {
       const trialDays = TRIAL_DAYS;
       const trialEndsAt = new Date(Date.now() + trialDays * 24 * 60 * 60 * 1000).toISOString();
 
+      // Two signups can pick the same free code at once; the unique index catches the loser,
+      // which simply takes the next free code.
+      for (let attempt = 0; ; attempt += 1) {
+        try {
       await transaction(async () => {
         await insertClinic({
           id: clinicId,
           slug,
           name: input.clinicName.trim(),
-          address: input.address?.trim() || null,
+          address: location?.address ?? null,
+          addressLine: location?.addressLine ?? null,
+          city: location?.city ?? null,
+          state: location?.state ?? null,
+          pincode: location?.pincode ?? null,
+          specialty: input.specialty?.trim() || null,
           phone: normalizedPhone,
           plan,
-          status: "active",
+          // Not bookable / not messaged until the owner proves the email.
+          status: "inactive",
+          statusReason: AWAITING_EMAIL_REASON,
           subscriptionStatus: "trialing",
           trialEndsAt,
           trialDays,
           planExpiresAt: null,
           billingPeriodMonths: null,
-          planChosenAt: new Date().toISOString(),
+          // The plan is the owner's last signup step, after the password: the desk asks for it
+          // then. Until they choose, the clinic runs on the Pro trial.
+          planChosenAt: null,
           country,
           currency,
           currencySymbol,
@@ -524,31 +611,38 @@ export function createAuthService(secret: string) {
           passwordSet: false,
         });
       });
+          break;
+        } catch (error) {
+          if (attempt >= 3 || !isDuplicateKey(error) || !(await findClinicBySlug(slug))) throw error;
+          slug = await uniqueSlug(slug);
+        }
+      }
 
       const clinic = await findClinicById(clinicId);
       if (!clinic) throw new AppError(500, "Clinic creation could not be verified");
 
-      const issued = await issueEmailVerification(ownerId);
-      const appBase = (process.env.CLINIC_APP_URL || "http://localhost:3002").replace(/\/$/, "");
-      let verificationEmailSent = false;
-      try {
-        verificationEmailSent = await sendClinicVerifyEmail({
-          to: email,
-          clinicName: clinic.name,
-          verifyUrl: `${appBase}/verify-email?token=${encodeURIComponent(issued.token)}`,
-        });
-        if (verificationEmailSent) await markVerificationDelivered(ownerId);
-      } catch (err) {
-        console.error("[AUTH SERVICE] Could not dispatch verification email:", err);
+      // No email, no clinic: an owner who never gets the code would be locked out of their own
+      // email and phone ("already registered"), so undo everything and say what to fix.
+      const delivery = await deliverVerification({ kind: "signup", staffId: ownerId, to: email, clinicName: clinic.name });
+      if (!delivery.sent) {
+        await hardDeleteClinic(clinicId);
+        throw new AppError(
+          503,
+          `We could not send the verification email to ${email}. Check the address for a typo, or try again in a minute. Nothing was saved.`,
+          "email_failed",
+        );
       }
 
       return {
         verificationRequired: true as const,
         email,
         clinicName: clinic.name,
-        verificationEmailSent,
+        verificationEmailSent: true as const,
         plan: clinic.plan || plan,
         slug: clinic.slug,
+        // Lets this browser undo its own unverified signup ("wrong email"), and nobody else's.
+        cancelToken: signRegistrationCancel(clinicId, secret),
+        ...(delivery.preview ? { devCode: delivery.preview.code } : {}),
       };
     },
     async verifyEmailCode(email: string, code: string) {
@@ -561,7 +655,7 @@ export function createAuthService(secret: string) {
       if (result === "expired") throw new AppError(400, "That code has expired. Send a new one.");
       if (result === "locked") throw new AppError(429, "Too many tries. Send a new code.");
       if (result !== "ok") throw new AppError(400, "That code is not correct.");
-      return this.afterEmailConfirmed(staff);
+      return await this.afterEmailConfirmed(staff);
     },
     async verifyEmail(token: string, password?: string) {
       if (password !== undefined) {
@@ -574,11 +668,18 @@ export function createAuthService(secret: string) {
       if (!staff) throw new AppError(400, "This verification link is invalid or has expired");
       if (password !== undefined) {
         if (staff.passwordSet) throw new AppError(409, "This clinic already has a password. Sign in.");
+        await this.afterEmailConfirmed(staff);
         return this.finishPassword(staff, password);
       }
-      return this.afterEmailConfirmed(staff);
+      return await this.afterEmailConfirmed(staff);
     },
-    afterEmailConfirmed(staff: StaffRecord) {
+    async afterEmailConfirmed(staff: StaffRecord) {
+      if (staff.clinicId) {
+        const clinic = await findClinicById(staff.clinicId);
+        if (clinic && clinic.status === "inactive" && clinic.statusReason === AWAITING_EMAIL_REASON) {
+          await updateClinic(clinic.id, { status: "active", statusReason: null });
+        }
+      }
       if (!staff.passwordSet) {
         return {
           passwordRequired: true as const,
@@ -603,7 +704,8 @@ export function createAuthService(secret: string) {
       const latest = await findStaffById(staff.id);
       if (!latest) throw new AppError(401, "Send a new verification link and try again.");
       const clinic = latest.clinicId ? await findClinicById(latest.clinicId) : undefined;
-      if (clinic) {
+      // A self-serve owner still has to pick the plan; that step sends the right welcome email.
+      if (clinic && !clinic.needsPlanChoice) {
         try {
           if (clinic.plan === "pro" && clinic.subscriptionStatus === "trialing") {
             await sendClinicWelcomeEmail({
@@ -629,6 +731,55 @@ export function createAuthService(secret: string) {
       }
       return { token: signToken(latest.id, secret, tokenVersion), staff: publicStaff(latest) };
     },
+    /** Removes a signup that was never verified, for the browser that started it. */
+    async cancelRegistration(token: string) {
+      const clinicId = readRegistrationCancel(token, secret);
+      if (!clinicId) throw new AppError(400, "This signup can no longer be changed. Start again with a new email.");
+      return this.deleteUnfinishedClinic(clinicId);
+    },
+    /** Same as cancel, when the cancel token expired but the owner still never set a password. */
+    async abandonPendingRegistration(email: string) {
+      const staff = await findStaffByEmail(email.trim());
+      if (!staff?.clinicId || staff.passwordSet || staff.role !== "owner") {
+        await verifyDecoyPassword(email);
+        return { ok: true as const };
+      }
+      return this.deleteUnfinishedClinic(staff.clinicId);
+    },
+    async deleteUnfinishedClinic(clinicId: string) {
+      const owner = (await listDirectory()).find((row) => row.clinicId === clinicId && row.role === "owner");
+      const record = owner ? await findStaffById(owner.id) : undefined;
+      if (!record) return { ok: true as const };
+      if (record.passwordSet) throw new AppError(409, "This clinic is already set up. Sign in instead.");
+      await hardDeleteClinic(clinicId);
+      return { ok: true as const };
+    },
+    /** Lets the signup form say "taken" while the person types, before anything is created. */
+    async registerAvailability(input: { slug?: string; phone?: string }) {
+      const result: { slug?: { available: boolean; suggestion: string | null }; phone?: { available: boolean } } = {};
+      if (input.slug !== undefined) {
+        const slug = input.slug.trim().toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-|-$/g, "");
+        const available = slug.length >= 2 && !(await findClinicBySlug(slug));
+        let suggestion: string | null = null;
+        if (!available && slug.length >= 2) {
+          for (let n = 2; n <= 20 && !suggestion; n += 1) {
+            if (!(await findClinicBySlug(`${slug}-${n}`))) suggestion = `${slug}-${n}`;
+          }
+        }
+        result.slug = { available, suggestion };
+      }
+      if (input.phone !== undefined) {
+        let available = false;
+        try {
+          const phone = toE164(input.phone, "IN");
+          available = !(await findClinicByPhone(phone)) && !isSharedWhatsAppPhone(phone);
+        } catch {
+          available = false;
+        }
+        result.phone = { available };
+      }
+      return result;
+    },
     async registrationStatus(email: string) {
       const staff = await findStaffByEmail(email.trim(), { includeDeleted: true });
       if (!staff) return { state: "new" as const };
@@ -644,15 +795,14 @@ export function createAuthService(secret: string) {
         return { ok: true as const, sent: false };
       }
       const clinic = staff.clinicId ? await findClinicById(staff.clinicId) : undefined;
-      const issued = await issueEmailVerification(staff.id);
-      const appBase = (process.env.CLINIC_APP_URL || "http://localhost:3002").replace(/\/$/, "");
-      const sent = await sendClinicVerifyEmail({
-        to: staff.email,
-        clinicName: clinic?.name || "your clinic",
-        verifyUrl: `${appBase}/verify-email?token=${encodeURIComponent(issued.token)}`,
-      });
-      if (sent) await markVerificationDelivered(staff.id);
-      return { ok: true as const, sent };
+      const delivery = await deliverVerification({ kind: "signup", staffId: staff.id, to: staff.email, clinicName: clinic?.name || "your clinic" });
+      return {
+        ok: true as const,
+        sent: delivery.sent,
+        // Fresh cancel token so "Wrong email?" still works after the first hour.
+        ...(staff.clinicId && !staff.passwordSet ? { cancelToken: signRegistrationCancel(staff.clinicId, secret) } : {}),
+        ...(delivery.preview ? { devCode: delivery.preview.code } : {}),
+      };
     },
     async choosePlan(staff: StaffRecord, plan: ClinicPlan) {
       if (staff.role !== "owner") throw new AppError(403, "Only the clinic owner can choose a plan");

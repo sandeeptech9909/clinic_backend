@@ -18,6 +18,7 @@ import { createSettingsController } from "../controllers/clinic/settings.control
 import { createDoctorController } from "../controllers/clinic/doctor.controller.ts";
 import { createQueueController } from "../controllers/clinic/queue.controller.ts";
 import { createPatientController } from "../controllers/clinic/patient.controller.ts";
+import { createPatientPrivacyService } from "../services/clinic/patient-privacy.service.ts";
 import { createMessageController } from "../controllers/clinic/message.controller.ts";
 import { createPublicQueueController } from "../controllers/public/public-queue.controller.ts";
 import { createWhatsAppController } from "../controllers/whatsapp/whatsapp.controller.ts";
@@ -83,7 +84,7 @@ export function registerApiRoutes(app: AppInstance, services: Services) {
   const settingsCtrl = createSettingsController(services.auth, actor);
   const doctorCtrl = createDoctorController(services.doctors, actor);
   const queueCtrl = createQueueController(services.queue, services.booking, actor);
-  const patientCtrl = createPatientController(services.queue, actor);
+  const patientCtrl = createPatientController(services.queue, actor, createPatientPrivacyService());
   const messageCtrl = createMessageController(services.queue, actor);
   const publicQueueCtrl = createPublicQueueController(services.queue, services.env.SESSION_SECRET);
   const uploadCtrl = createUploadController(createUploadService(services.storage), actor);

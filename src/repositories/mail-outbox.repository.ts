@@ -5,7 +5,7 @@ export type OutboxEmailDoc = {
   clinicId: string;
   to: string;
   subject: string;
-  template: "welcome_trial" | "trial_reminder" | "general" | "password_reset" | "plan_request" | "verify_email" | "doctor_login" | "plan_reminder" | "daily_summary" | "system_alert";
+  template: "welcome_trial" | "trial_reminder" | "general" | "password_reset" | "plan_request" | "verify_email" | "clinic_invite" | "doctor_login" | "plan_reminder" | "daily_summary" | "system_alert";
   contentHtml: string;
   contentText: string;
   status: "sent" | "delivered" | "failed";

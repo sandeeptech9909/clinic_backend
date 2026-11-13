@@ -11,6 +11,7 @@ export function createSettingsController(auth: AuthService, actor: ActorFn) {
       body: {
         name: string;
         address: string | null;
+        location?: { addressLine: string; city: string; state: string; pincode: string };
         phone: string | null;
         turnAlertAhead: number;
         googleMapsUrl?: string | null;

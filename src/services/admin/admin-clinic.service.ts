@@ -39,7 +39,9 @@ import {
   replaceSchedules,
   updateDoctor,
 } from "../../repositories/doctor.repository.ts";
-import { findStaffByEmail, findStaffById, insertStaff, listDirectory, rotatePassword } from "../../repositories/staff.repository.ts";
+import { findStaffByEmail, findStaffById, insertStaff, listClinicStaff, listDirectory, rotatePassword } from "../../repositories/staff.repository.ts";
+import { deliverVerification } from "../clinic/verification-mail.ts";
+import { clinicLocation, type ClinicLocationInput } from "../../lib/location.ts";
 import {
   applyClinicAccessHold,
   hardDeleteClinic,
@@ -233,6 +235,7 @@ export function createAdminClinicService() {
             email: row.email,
             role: row.role as "owner" | "receptionist" | "doctor",
             deletedAt: row.deletedAt,
+            passwordSet: row.passwordSet,
           })),
         doctors,
       };
@@ -643,6 +646,8 @@ export function createAdminClinicService() {
         clinicName: string;
         slug: string;
         address: string | null;
+        /** Structured address; when sent it is checked and becomes `address`. */
+        location?: ClinicLocationInput;
         phone: string | null;
         plan?: "starter" | "pro" | "enterprise";
         /** Required for Starter/Enterprise (and paid Pro). Omit only to start a Pro trial. */
@@ -650,7 +655,6 @@ export function createAdminClinicService() {
         startProTrial?: boolean;
         ownerName: string;
         ownerEmail: string;
-        ownerPassword: string;
         googleMapsUrl?: string | null;
         googleReviewUrl?: string | null;
         operatingHours?: string | null;
@@ -671,9 +675,9 @@ export function createAdminClinicService() {
       },
     ) {
       requireSuperadmin(staff);
+      const location = input.location ? clinicLocation(input.location) : null;
       const slug = input.slug.trim().toLowerCase();
       if (!slugPattern.test(slug)) throw new AppError(400, "Clinic code uses lowercase letters, numbers, and hyphens");
-      if (input.ownerPassword.length < 8) throw new AppError(400, "Password needs at least 8 characters");
       if (await findClinicBySlug(slug)) throw new AppError(409, "That clinic code is already used");
       const email = input.ownerEmail.trim().toLowerCase();
       if (await findStaffByEmail(email)) throw new AppError(409, "That email is already used");
@@ -690,7 +694,6 @@ export function createAdminClinicService() {
       }
       const clinicId = randomUUID();
       const ownerId = randomUUID();
-      const doctorId = randomUUID();
       const targetCountry = input.country || "IN";
       const phone = input.phone?.trim() ? toE164(input.phone, targetCountry) : null;
       const emergencyPhone = input.emergencyPhone?.trim() ? toE164(input.emergencyPhone, targetCountry) : null;
@@ -707,7 +710,10 @@ export function createAdminClinicService() {
             id: clinicId,
             slug,
             name: input.clinicName.trim(),
-            address: input.address?.trim() || null,
+            address: location?.address ?? (input.address?.trim() || null),
+            ...(location
+              ? { addressLine: location.addressLine, city: location.city, state: location.state, pincode: location.pincode }
+              : {}),
             phone,
             plan,
             ...(startProTrial
@@ -737,39 +743,60 @@ export function createAdminClinicService() {
             timezone: input.timezone,
             phoneCountryCode: input.phoneCountryCode,
           });
+          // The owner picks their own password from the invite. Nobody else ever knows it.
+          // Doctors are added by the owner from the desk, the same as a self-serve signup.
           await insertStaff({
             id: ownerId,
             clinicId,
             role: "owner",
-            name: input.ownerName,
-            email,
-            passwordHash: hashPassword(input.ownerPassword),
-          });
-          // Same start as self-serve signup: one doctor, no receptionist login.
-          await insertDoctor({
-            id: doctorId,
-            clinicId,
             name: input.ownerName.trim(),
-            specialty: "General Physician",
-            avgConsultMinutes: 10,
-            whatsappPhone: phone,
-            consultationFee: 500,
+            email,
+            passwordHash: hashPassword(randomUUID()),
+            passwordSet: false,
           });
-          await replaceSchedules(
-            doctorId,
-            [1, 2, 3, 4, 5, 6].map((weekday) => ({
-              weekday,
-              startTime: "09:00",
-              endTime: "13:00",
-              maxTokens: 30,
-            })),
-          );
         });
       } catch (error) {
         if (isDuplicateKey(error)) throw new AppError(409, "That clinic or email is already used");
         throw error;
       }
-      return { id: ownerId, email };
+      const delivery = await deliverVerification({
+        kind: "invite",
+        staffId: ownerId,
+        to: email,
+        clinicName: input.clinicName.trim(),
+        ownerName: input.ownerName.trim(),
+        planLabel: startProTrial ? "a 2-month Pro trial" : `${plan[0]!.toUpperCase()}${plan.slice(1)} (${input.billingMonths === 12 ? "1 year" : "1 month"})`,
+      });
+      if (!delivery.sent) {
+        await hardDeleteClinic(clinicId);
+        throw new AppError(
+          503,
+          `The invite email to ${email} could not be sent. Check the address and try again. The clinic was not created.`,
+          "email_failed",
+        );
+      }
+      return { clinicId, ownerId, email, inviteSent: true as const, ...(delivery.preview ? { devInviteUrl: delivery.preview.url } : {}) };
+    },
+
+    /** A new invite link for an owner who has not chosen a password yet. */
+    async resendOwnerInvite(staff: StaffRecord, clinicId: string) {
+      requireSuperadmin(staff);
+      const clinic = await findClinicById(clinicId);
+      if (!clinic || clinic.deletedAt) throw new AppError(404, "Clinic not found");
+      const owner = (await listClinicStaff(clinicId)).find((row) => row.role === "owner");
+      const record = owner ? await findStaffById(owner.id) : undefined;
+      if (!record) throw new AppError(404, "This clinic has no owner login");
+      if (record.passwordSet) throw new AppError(409, "The owner already chose a password. They can use Forgot password if needed.");
+      const delivery = await deliverVerification({
+        kind: "invite",
+        staffId: record.id,
+        to: record.email,
+        clinicName: clinic.name,
+        ownerName: record.name,
+        planLabel: clinic.plan === "pro" && clinic.subscriptionStatus === "trialing" ? "a 2-month Pro trial" : `${(clinic.plan || "starter")[0]!.toUpperCase()}${(clinic.plan || "starter").slice(1)}`,
+      });
+      if (!delivery.sent) throw new AppError(503, `The invite email to ${record.email} could not be sent. Try again in a minute.`, "email_failed");
+      return { ok: true as const, email: record.email, ...(delivery.preview ? { devInviteUrl: delivery.preview.url } : {}) };
     },
   };
 }

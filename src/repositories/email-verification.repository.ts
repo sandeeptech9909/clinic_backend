@@ -19,7 +19,10 @@ function hashToken(token: string) {
   return createHash("sha256").update(token).digest("hex");
 }
 
-export async function issueEmailVerification(staffId: string): Promise<{ token: string; code: string }> {
+/** An owner invited by the platform team gets longer than a self-serve signup to open the link. */
+export const INVITE_TTL_MS = 72 * 60 * 60 * 1000;
+
+export async function issueEmailVerification(staffId: string, ttlMs = VERIFY_TTL_MS): Promise<{ token: string; code: string }> {
   const token = randomBytes(32).toString("base64url");
   const code = String(randomInt(0, 1_000_000)).padStart(6, "0");
   const now = new Date();
@@ -34,7 +37,7 @@ export async function issueEmailVerification(staffId: string): Promise<{ token: 
       staffId,
       tokenHash: hashToken(token),
       codeHash: hashToken(`${staffId}:${code}`),
-      expiresAt: new Date(now.getTime() + VERIFY_TTL_MS).toISOString(),
+      expiresAt: new Date(now.getTime() + ttlMs).toISOString(),
       usedAt: null,
       delivered: false,
       attempts: 0,

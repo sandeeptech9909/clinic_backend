@@ -142,6 +142,8 @@ export async function listDirectory(options?: { includeArchived?: boolean }) {
     name: row.name,
     email: row.email,
     deletedAt: row.deletedAt ?? null,
+    /** False until an invited or newly registered owner chooses their password. */
+    passwordSet: row.passwordSet !== false,
   }));
 }
 

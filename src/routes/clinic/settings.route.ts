@@ -14,6 +14,9 @@ export function registerSettingsRoutes(app: AppInstance, controller: SettingsCon
         body: z.object({
           name: z.string().trim().min(2).max(120),
           address: z.string().max(300).nullable(),
+          location: z
+            .object({ addressLine: z.string().max(200), city: z.string().max(80), state: z.string().max(80), pincode: z.string().max(10) })
+            .optional(),
           phone: z.string().max(32).nullable(),
           turnAlertAhead: z.number().int().min(1).max(5),
           googleMapsUrl: optionalHttpUrl.nullable().optional(),

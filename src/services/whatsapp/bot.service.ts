@@ -1,4 +1,5 @@
 import { PLAN_LIMITS } from "../../domain.ts";
+import { recordConsent } from "../clinic/patient-privacy.service.ts";
 import {
   botKeyword,
   botText,
@@ -167,10 +168,12 @@ async function replyFor(booking: BookingService, clinic: ClinicRecord, phone: st
   // An opt-out must work whatever state the clinic is in.
   if (keyword === "stop") {
     await setMessagingOptOut(clinic.id, phone, true);
+    await recordConsent({ clinicId: clinic.id, patientId: null, phone, event: "messages_withdrawn", channel: "whatsapp", actor: "patient" });
     return t.stopped;
   }
   if (keyword === "start" && (await hasMessagingOptOut(clinic.id, phone))) {
     await setMessagingOptOut(clinic.id, phone, false);
+    await recordConsent({ clinicId: clinic.id, patientId: null, phone, event: "messages_restored", channel: "whatsapp", actor: "patient" });
     return t.resumed;
   }
 

@@ -63,6 +63,7 @@ export const adminClinicResponseSchema = z.object({
       email: z.string(),
       role: z.enum(["owner", "receptionist", "doctor"]),
       deletedAt: z.string().nullable().default(null),
+      passwordSet: z.boolean().default(true),
     }),
   ),
   doctors: z.array(

@@ -5,6 +5,8 @@ import {
   createPatientResponseSchema,
   patientDetailResponseSchema,
   patientsByPhoneResponseSchema,
+  patientAccessLogResponseSchema,
+  patientExportResponseSchema,
   patientsResponseSchema,
   revealResponseSchema,
 } from "../../schemas/clinic/patient.schema.ts";
@@ -42,6 +44,24 @@ export function registerPatientRoutes(app: AppInstance, controller: PatientContr
     "/patients/:patientId",
     { schema: { params: z.object({ patientId: z.string().max(64) }), response: { 200: patientDetailResponseSchema } } },
     async (request) => controller.patientDetail(request.headers.authorization, request.params.patientId),
+  );
+
+  // DPDP right to access: the patient's whole record as JSON, owner only, audited.
+  app.get(
+    "/patients/:patientId/export",
+    { schema: { params: z.object({ patientId: z.string().max(64) }), response: { 200: patientExportResponseSchema } } },
+    async (request, reply) => {
+      const data = await controller.exportPatient(request.headers.authorization, request.params.patientId);
+      const safeName = data.patient.name.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40) || "patient";
+      reply.header("Content-Disposition", `attachment; filename="${safeName}-data-${data.generatedAt.slice(0, 10)}.json"`);
+      return data;
+    },
+  );
+
+  app.get(
+    "/patients/:patientId/access-log",
+    { schema: { params: z.object({ patientId: z.string().max(64) }), response: { 200: patientAccessLogResponseSchema } } },
+    async (request) => controller.accessLog(request.headers.authorization, request.params.patientId),
   );
 
   app.patch(

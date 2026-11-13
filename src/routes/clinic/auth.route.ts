@@ -12,8 +12,7 @@ import {
   registerClinicBodySchema,
   registerClinicResponseSchema,
   settingsResponseSchema,
-  verifyOutcomeSchema,
-} from "../../schemas/clinic/auth.schema.ts";
+  verifyOutcomeSchema, registerAvailabilityResponseSchema } from "../../schemas/clinic/auth.schema.ts";
 import type { createAuthController } from "../../controllers/clinic/auth.controller.ts";
 
 type AuthController = ReturnType<typeof createAuthController>;
@@ -135,11 +134,61 @@ export function registerAuthRoutes(app: AppInstance, controller: AuthController)
   );
 
   app.post(
+    "/auth/register/availability",
+    {
+      schema: {
+        body: z.object({ slug: z.string().max(60).optional(), phone: z.string().max(20).optional() }),
+        response: { 200: registerAvailabilityResponseSchema },
+      },
+    },
+    async (request) => {
+      await assertRateLimit(`register-check:ip:${clientIp(request)}`, 120, 10 * 60_000);
+      return controller.registerAvailability(request.body);
+    },
+  );
+
+  app.post(
+    "/auth/register/cancel",
+    {
+      schema: {
+        body: z.object({ token: z.string().min(10).max(400) }),
+        response: { 200: z.object({ ok: z.literal(true) }) },
+      },
+    },
+    async (request) => {
+      await assertRateLimit(`register-cancel:ip:${clientIp(request)}`, 10, 60 * 60_000);
+      return controller.cancelRegistration(request.body.token);
+    },
+  );
+
+  app.post(
+    "/auth/register/abandon",
+    {
+      schema: {
+        body: z.object({ email: emailField }),
+        response: { 200: z.object({ ok: z.literal(true) }) },
+      },
+    },
+    async (request) => {
+      await assertRateLimit(`register-abandon:ip:${clientIp(request)}`, 10, 60 * 60_000);
+      await assertRateLimit(`register-abandon:acct:${request.body.email.trim().toLowerCase()}`, 5, 60 * 60_000);
+      return controller.abandonPendingRegistration(request.body.email);
+    },
+  );
+
+  app.post(
     "/auth/resend-verification",
     {
       schema: {
         body: z.object({ email: emailField }),
-        response: { 200: z.object({ ok: z.literal(true), sent: z.boolean() }) },
+        response: {
+          200: z.object({
+            ok: z.literal(true),
+            sent: z.boolean(),
+            cancelToken: z.string().optional(),
+            devCode: z.string().optional(),
+          }),
+        },
       },
     },
     async (request) => {

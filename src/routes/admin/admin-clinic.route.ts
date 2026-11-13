@@ -35,6 +35,9 @@ export function registerAdminClinicRoutes(app: AppInstance, controller: AdminCli
           clinicName: z.string().trim().min(2).max(120),
           slug: z.string().trim().min(2).max(40),
           address: z.string().max(300).nullable(),
+          location: z
+            .object({ addressLine: z.string().max(200), city: z.string().max(80), state: z.string().max(80), pincode: z.string().max(10) })
+            .optional(),
           phone: z.string().max(32).nullable(),
           plan: z.enum(["starter", "pro", "enterprise"]).optional(),
           billingMonths: z.union([z.literal(1), z.literal(12)]).optional(),
@@ -43,7 +46,6 @@ export function registerAdminClinicRoutes(app: AppInstance, controller: AdminCli
           statusReason: z.string().max(300).nullable().optional(),
           ownerName: z.string().trim().min(2).max(120),
           ownerEmail: emailField,
-          ownerPassword: passwordField,
           googleMapsUrl: optionalHttpUrl.nullable().optional(),
           googleReviewUrl: optionalHttpUrl.nullable().optional(),
           operatingHours: z.string().max(200).nullable().optional(),
@@ -60,10 +62,29 @@ export function registerAdminClinicRoutes(app: AppInstance, controller: AdminCli
           timezone: timeZoneField.optional(),
           phoneCountryCode: z.string().regex(/^\+\d{1,4}$/).optional(),
         }),
-        response: { 200: createdAccountResponseSchema },
+        response: {
+          200: z.object({
+            clinicId: z.string(),
+            ownerId: z.string(),
+            email: z.string(),
+            inviteSent: z.literal(true),
+            devInviteUrl: z.string().optional(),
+          }),
+        },
       },
     },
     async (request) => controller.createClinic(header(request.headers.authorization), request.body),
+  );
+
+  app.post(
+    "/admin/clinics/:clinicId/resend-invite",
+    {
+      schema: {
+        params: z.object({ clinicId: z.string().max(64) }),
+        response: { 200: z.object({ ok: z.literal(true), email: z.string(), devInviteUrl: z.string().optional() }) },
+      },
+    },
+    async (request) => controller.resendOwnerInvite(header(request.headers.authorization), request.params.clinicId),
   );
 
   app.get(

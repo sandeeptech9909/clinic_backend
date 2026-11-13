@@ -1,4 +1,5 @@
 import { transaction } from "../../db/database.ts";
+import { recordConsent, recordPatientView } from "./patient-privacy.service.ts";
 import {
   PLAN_LIMITS,
   isDeskModeAllowed,
@@ -900,6 +901,7 @@ export function createQueueService(
       assertDesk(staff);
       const patient = await findPatient(clinicOf(staff), patientId);
       if (!patient) throw new AppError(404, "Patient not found");
+      await recordPatientView(staff, patient.id);
       return {
         id: patient.id,
         name: patient.name,
@@ -993,6 +995,17 @@ export function createQueueService(
         consentVersion: "2026-10-19",
         guardianName: input.guardianName?.trim() || null,
       });
+      if (inserted.created) {
+        await recordConsent({
+          clinicId: clinicOf(staff),
+          patientId: inserted.patient.id,
+          phone,
+          event: "given",
+          channel: "desk",
+          version: "2026-10-19",
+          actor: staff.id,
+        });
+      }
 
       return {
         id: inserted.patient.id,
