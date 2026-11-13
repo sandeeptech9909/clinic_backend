@@ -1,4 +1,4 @@
-/** ClinicTurn outbound WhatsApp templates. Names must match Meta template names exactly. */
+/** ClinicTurn outbound WhatsApp templates. Logical names map to live (current Meta) + next (pro) versions. */
 
 import type { ClinicAutomation } from "../domain.ts";
 
@@ -6,50 +6,93 @@ export type TemplateCategory = "UTILITY" | "MARKETING";
 
 export type TemplateGroup = "booking" | "queue" | "reminders" | "visit_ops" | "after_visit" | "outreach";
 
+export type CatalogButton =
+  | { type: "QUICK_REPLY"; text: string }
+  | { type: "URL"; text: string; url: string };
+
+export type TemplateVersionDef = {
+  /** Exact Meta template name. */
+  metaName: string;
+  body: string;
+  examples: string[];
+  buttons?: CatalogButton[];
+  category?: TemplateCategory;
+};
+
 export type CatalogTemplate = {
+  /** Logical name used in code (`queueTemplate({ template: name })`). */
   name: string;
   category: TemplateCategory;
   /**
-   * Meta rejects a body that starts or ends with a {{n}}, or has too little fixed text around them.
-   * Keep the count and order of {{n}} fixed: the senders pass params by position, and a body already
-   * approved on Meta keeps working only while those match.
+   * LIVE version — matches what is already APPROVED on Meta (or the safe send shape).
+   * Sending always works against this until admin activates `next`.
    */
   body: string;
-  /** Sample values for Meta review (one per {{n}}). */
   examples: string[];
-  /** Used for outreach cron; Meta must approve before enabling WHATSAPP_OUTREACH_TEMPLATES_APPROVED. */
+  buttons?: CatalogButton[];
+  /**
+   * NEXT version — professional layout + buttons on a new Meta name (`*_pro`).
+   * Submit to Meta without touching live; admin switches when APPROVED.
+   */
+  next?: TemplateVersionDef;
+  /**
+   * When the sender always passes the richest (next) param list, map down for live Meta.
+   * Omit when live and next share the same param count/order.
+   */
+  toLiveParams?: (fullParams: string[]) => string[];
   outreach: boolean;
-  /** Sent on every booking day, so the patient misses visits without them. Submit these first. */
   mustHave: boolean;
-  /** What triggers the send, for the admin screen. */
   trigger: string;
-  /** Journey group shown on the admin Usage map. */
   group: TemplateGroup;
-  /** Short product surface where this message originates. */
   usedIn: string;
-  /** The clinic's on/off switch for this message. */
   switchKey: keyof ClinicAutomation;
 };
 
-/** The sender tries these in order, so `en` is the one submitted. An `en_US` copy made by hand still counts. */
 export const TEMPLATE_LANGUAGES = ["en", "en_US"] as const;
 export type TemplateLanguage = (typeof TEMPLATE_LANGUAGES)[number];
 export const SUBMIT_LANGUAGE: TemplateLanguage = "en";
 
-/** Avoid the word "token" in examples — Meta often misreads it as an auth/OTP template. */
 const QUEUE_LINK = "https://clinicturn.com/q/city-clinic/7f3c?n=12";
 const BOOK_LINK = "https://wa.me/917096986001?text=BOOK%20city-clinic";
 const RX_LINK = "https://api.clinicturn.com/public/rx?n=example";
 
+const BTN_CANCEL = { type: "QUICK_REPLY" as const, text: "Cancel visit" };
+const BTN_CHANGE = { type: "QUICK_REPLY" as const, text: "Change date" };
+const BTN_REBOOK = { type: "QUICK_REPLY" as const, text: "Book again" };
+const BTN_STOP = { type: "QUICK_REPLY" as const, text: "Stop reminders" };
+
 export const TEMPLATE_CATALOG: CatalogTemplate[] = [
   {
-    // Fresh Meta name — older visit_confirmed / booking_confirmation_* were deleted after stuck PENDING.
     name: "visit_booked",
     switchKey: "bookingConfirmation",
     category: "UTILITY",
-    // Dry appointment-update wording — soft greetings often get INCORRECT_CATEGORY from Meta.
+    // LIVE — keep Meta APPROVED shape (4 params). Date+time go together in {{3}} until next is activated.
     body: "Appointment update for {{1}}: your appointment with {{2}} on {{3}} is confirmed. Queue number: {{4}}. Reply CANCEL to cancel or CHANGE to reschedule.",
-    examples: ["Asha Shah", "Dr Mehta", "12 Nov 2026", "12"],
+    examples: ["Asha Shah", "Dr Mehta", "12 Nov 2026 · 10:00 AM - 10:30 AM", "12"],
+    next: {
+      metaName: "visit_booked_pro",
+      category: "UTILITY",
+      body: [
+        "*Appointment confirmed*",
+        "",
+        "Patient: {{1}}",
+        "Doctor: {{2}}",
+        "Date: {{3}}",
+        "Time: {{4}}",
+        "Queue number: {{5}}",
+        "",
+        "Please arrive a little early. Tap below if you need to change this visit.",
+      ].join("\n"),
+      examples: ["Asha Shah", "Dr Mehta", "12 Nov 2026", "10:00 AM - 10:30 AM", "12"],
+      buttons: [BTN_CANCEL, BTN_CHANGE],
+    },
+    // Sender passes [name, doctor, date, time, queue]. Live Meta still has 4 vars.
+    toLiveParams: (p) => {
+      const date = (p[2] ?? "-").trim() || "-";
+      const time = (p[3] ?? "").trim();
+      const when = time && time !== "As per queue" ? `${date} · ${time}` : date;
+      return [p[0] ?? "-", p[1] ?? "-", when, p[4] ?? "-"];
+    },
     outreach: false,
     mustHave: true,
     trigger: "Booking made on WhatsApp, the queue page, or at the desk",
@@ -62,6 +105,23 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
     category: "UTILITY",
     body: "Hello {{1}}, {{2}} patients are ahead of you for {{3}}. Please start heading to the clinic. Live queue: {{4}}\nThank you.",
     examples: ["Asha", "2", "Dr Mehta", QUEUE_LINK],
+    next: {
+      metaName: "turn_alert_pro",
+      body: [
+        "*Almost your turn*",
+        "",
+        "Hello {{1}},",
+        "{{2}} patients are ahead of you for {{3}}.",
+        "",
+        "Please start heading to the clinic now.",
+        "",
+        "Live queue:",
+        "{{4}}",
+        "",
+        "Thank you.",
+      ].join("\n"),
+      examples: ["Asha", "2", "Dr Mehta", QUEUE_LINK],
+    },
     outreach: false,
     mustHave: true,
     trigger: "Queue moves to within the clinic's alert distance",
@@ -74,6 +134,23 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
     category: "UTILITY",
     body: "Appointment reminder for {{1}}: appointment with {{2}} today. Queue number: {{3}}. Live queue link: {{4}}. Open the link for your place in line.",
     examples: ["Asha", "Dr Mehta", "12", QUEUE_LINK],
+    next: {
+      metaName: "reminder_today_pro",
+      body: [
+        "*Appointment today*",
+        "",
+        "Patient: {{1}}",
+        "Doctor: {{2}}",
+        "Queue number: {{3}}",
+        "",
+        "Open your live queue here:",
+        "{{4}}",
+        "",
+        "Tap below if you need to cancel or change this visit.",
+      ].join("\n"),
+      examples: ["Asha", "Dr Mehta", "12", QUEUE_LINK],
+      buttons: [BTN_CANCEL, BTN_CHANGE],
+    },
     outreach: false,
     mustHave: true,
     trigger: "An hour before the doctor's first shift",
@@ -86,6 +163,20 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
     category: "UTILITY",
     body: "Appointment reminder: your appointment is on {{1}} with {{2}}. Queue number: {{3}}. Reply CANCEL if you cannot attend.",
     examples: ["13 Nov 2026", "Dr Mehta", "12"],
+    next: {
+      metaName: "reminder_tomorrow_pro",
+      body: [
+        "*Appointment tomorrow*",
+        "",
+        "Date: {{1}}",
+        "Doctor: {{2}}",
+        "Queue number: {{3}}",
+        "",
+        "Please keep this time free. Tap below if you cannot attend.",
+      ].join("\n"),
+      examples: ["13 Nov 2026", "Dr Mehta", "12"],
+      buttons: [BTN_CANCEL, BTN_CHANGE],
+    },
     outreach: false,
     mustHave: true,
     trigger: "6 pm the day before the visit",
@@ -98,6 +189,21 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
     category: "UTILITY",
     body: "Hello {{1}}, it is your turn now with {{2}}. Your queue number is {{3}}. Please go to the consultation room.",
     examples: ["Asha", "Dr Mehta", "12"],
+    next: {
+      metaName: "your_turn_pro",
+      body: [
+        "*Your turn now*",
+        "",
+        "Hello {{1}},",
+        "Please go to the consultation room.",
+        "",
+        "Doctor: {{2}}",
+        "Queue number: {{3}}",
+        "",
+        "The doctor is ready for you.",
+      ].join("\n"),
+      examples: ["Asha", "Dr Mehta", "12"],
+    },
     outreach: false,
     mustHave: false,
     trigger: "Desk or doctor calls the patient in",
@@ -110,6 +216,19 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
     category: "UTILITY",
     body: "Hello {{1}}, your visit with {{2}} on {{3}} has been cancelled by the clinic. Reply REBOOK to pick a new day.",
     examples: ["Asha", "Dr Mehta", "12 Nov 2026"],
+    next: {
+      metaName: "booking_cancelled_pro",
+      body: [
+        "*Visit cancelled*",
+        "",
+        "Hello {{1}},",
+        "Your visit with {{2}} on {{3}} has been cancelled by the clinic.",
+        "",
+        "Tap below if you would like to book another day.",
+      ].join("\n"),
+      examples: ["Asha", "Dr Mehta", "12 Nov 2026"],
+      buttons: [BTN_REBOOK],
+    },
     outreach: false,
     mustHave: false,
     trigger: "Clinic cancels a booking at the desk",
@@ -122,6 +241,18 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
     category: "UTILITY",
     body: "Appointment update: {{1}} is delayed by about {{2}} minutes. Queue number {{3}} is unchanged.",
     examples: ["Dr Mehta", "20", "12"],
+    next: {
+      metaName: "delay_update_pro",
+      body: [
+        "*Doctor delay*",
+        "",
+        "Doctor {{1}} is running about {{2}} minutes late.",
+        "",
+        "Your queue number {{3}} is unchanged.",
+        "We will update you when it is your turn.",
+      ].join("\n"),
+      examples: ["Dr Mehta", "20", "12"],
+    },
     outreach: false,
     mustHave: false,
     trigger: "Desk marks the doctor late",
@@ -134,6 +265,18 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
     category: "UTILITY",
     body: "Update from your clinic: {{1}} will not be available on {{2}}. Reply CHANGE to pick another day.",
     examples: ["Dr Mehta", "14 Nov 2026"],
+    next: {
+      metaName: "leave_notice_pro",
+      body: [
+        "*Doctor unavailable*",
+        "",
+        "Doctor {{1}} will not be available on {{2}}.",
+        "",
+        "Please pick another day for your visit using the buttons below.",
+      ].join("\n"),
+      examples: ["Dr Mehta", "14 Nov 2026"],
+      buttons: [BTN_CHANGE, BTN_REBOOK],
+    },
     outreach: false,
     mustHave: false,
     trigger: "Leave added on a day with bookings",
@@ -146,6 +289,19 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
     category: "UTILITY",
     body: "Appointment update for {{1}}: Dr. {{2}} has referred you to {{3}}. Queue number: {{4}}. Please go to the consultation room.",
     examples: ["Asha", "Mehta", "Dr Shah", "3"],
+    next: {
+      metaName: "chamber_refer_pro",
+      body: [
+        "*Room change*",
+        "",
+        "Hello {{1}},",
+        "Dr. {{2}} has referred you to {{3}}.",
+        "",
+        "Queue number: {{4}}",
+        "Please go to the consultation room now.",
+      ].join("\n"),
+      examples: ["Asha", "Mehta", "Dr Shah", "3"],
+    },
     outreach: false,
     mustHave: false,
     trigger: "Doctor refers the patient to another doctor",
@@ -164,6 +320,31 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
       "Paracetamol 500mg twice daily 5 days",
       `Follow-up in 7 days. PDF: ${RX_LINK}`,
     ],
+    next: {
+      metaName: "prescription_summary_pro",
+      body: [
+        "*Your prescription*",
+        "",
+        "Clinic: {{1}}",
+        "Patient: {{2}}",
+        "Doctor: {{3}}",
+        "",
+        "Medicines:",
+        "{{4}}",
+        "",
+        "Notes:",
+        "{{5}}",
+        "",
+        "Please contact the clinic if you have any questions.",
+      ].join("\n"),
+      examples: [
+        "City Clinic",
+        "Asha",
+        "Dr Mehta",
+        "Paracetamol 500mg twice daily 5 days",
+        `Follow-up in 7 days. PDF: ${RX_LINK}`,
+      ],
+    },
     outreach: false,
     mustHave: false,
     trigger: "Doctor saves a prescription",
@@ -173,10 +354,24 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
   {
     name: "nps_feedback",
     switchKey: "npsFeedback",
-    // Prefer UTILITY (1 credit). Meta may still reclassify with allow_category_change.
     category: "UTILITY",
     body: "Namaste {{1}}, how was your consultation with Dr. {{2}} today? Please rate your experience here: {{3}}\nThank you for your feedback.",
     examples: ["Asha", "Mehta", "https://g.page/r/example/review"],
+    next: {
+      metaName: "nps_feedback_pro",
+      body: [
+        "*How was your visit?*",
+        "",
+        "Namaste {{1}},",
+        "How was your consultation with Dr. {{2}} today?",
+        "",
+        "Please rate your experience here:",
+        "{{3}}",
+        "",
+        "Thank you for your feedback.",
+      ].join("\n"),
+      examples: ["Asha", "Mehta", "https://g.page/r/example/review"],
+    },
     outreach: false,
     mustHave: false,
     trigger: "Visit marked done (Pro and above, with a review link)",
@@ -189,6 +384,24 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
     category: "UTILITY",
     body: "Namaste {{1}}, Dr. {{2}} recommended a follow-up consultation. Notes: {{3}}. Tap here to book your slot: {{4}}\nWe look forward to seeing you.",
     examples: ["Asha", "Mehta", "Routine Health Review", BOOK_LINK],
+    next: {
+      metaName: "follow_up_recall_pro",
+      body: [
+        "*Follow-up due*",
+        "",
+        "Namaste {{1}},",
+        "Dr. {{2}} recommended a follow-up consultation.",
+        "",
+        "Notes: {{3}}",
+        "",
+        "Book your slot here:",
+        "{{4}}",
+        "",
+        "We look forward to seeing you.",
+      ].join("\n"),
+      examples: ["Asha", "Mehta", "Routine Health Review", BOOK_LINK],
+      buttons: [BTN_STOP],
+    },
     outreach: false,
     mustHave: false,
     trigger: "Follow-up date set on a prescription arrives",
@@ -198,10 +411,23 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
   {
     name: "no_show_rebook",
     switchKey: "noShowRebook",
-    // Meta already holds this as MARKETING on the shared WABA — keep catalog aligned for credits.
     category: "MARKETING",
     body: "Hello {{1}}, we missed you for your visit with Dr. {{2}} on {{3}}. Reply REBOOK to pick a new day, or STOP to end these reminders.",
     examples: ["Asha", "Mehta", "12 Nov 2026"],
+    next: {
+      metaName: "no_show_rebook_pro",
+      category: "MARKETING",
+      body: [
+        "*We missed you*",
+        "",
+        "Hello {{1}},",
+        "We missed your visit with Dr. {{2}} on {{3}}.",
+        "",
+        "Tap below to pick a new day, or stop these reminders.",
+      ].join("\n"),
+      examples: ["Asha", "Mehta", "12 Nov 2026"],
+      buttons: [BTN_REBOOK, BTN_STOP],
+    },
     outreach: true,
     mustHave: false,
     trigger: "Patient did not come (automation switch)",
@@ -214,6 +440,22 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
     category: "UTILITY",
     body: "Hello {{1}}, your medicines from Dr. {{2}} are about to run out. Please book a review before they finish: {{3}}. Reply STOP to end these reminders.",
     examples: ["Asha", "Mehta", BOOK_LINK],
+    next: {
+      metaName: "refill_reminder_pro",
+      body: [
+        "*Medicine refill*",
+        "",
+        "Hello {{1}},",
+        "Your medicines from Dr. {{2}} are about to run out.",
+        "",
+        "Please book a review before they finish:",
+        "{{3}}",
+        "",
+        "Tap below to stop these reminders.",
+      ].join("\n"),
+      examples: ["Asha", "Mehta", BOOK_LINK],
+      buttons: [BTN_STOP],
+    },
     outreach: true,
     mustHave: false,
     trigger: "3 days before a 14+ day course ends (automation switch)",
@@ -226,6 +468,22 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
     category: "UTILITY",
     body: "Hello {{1}}, it is time for your regular check-up at {{2}}. Book your visit here: {{3}}. Reply STOP to end these reminders.",
     examples: ["Asha", "City Clinic", BOOK_LINK],
+    next: {
+      metaName: "chronic_recall_pro",
+      body: [
+        "*Check-up reminder*",
+        "",
+        "Hello {{1}},",
+        "It is time for your regular check-up at {{2}}.",
+        "",
+        "Book your visit here:",
+        "{{3}}",
+        "",
+        "Tap below to stop these reminders.",
+      ].join("\n"),
+      examples: ["Asha", "City Clinic", BOOK_LINK],
+      buttons: [BTN_STOP],
+    },
     outreach: true,
     mustHave: false,
     trigger: "Patient's recall date arrives (automation switch)",
@@ -235,12 +493,13 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
 ];
 
 export const templateBodies: Record<string, string> = Object.fromEntries(
-  TEMPLATE_CATALOG.map((row) => [row.name, row.body]),
+  TEMPLATE_CATALOG.flatMap((row) => {
+    const entries: Array<[string, string]> = [[row.name, row.body]];
+    if (row.next) entries.push([row.next.metaName, row.next.body]);
+    return entries;
+  }),
 );
 
-/**
- * Older Meta / code names map onto the live catalog. Keep until queued rows and old deploys drain.
- */
 export const TEMPLATE_NAME_ALIASES: Record<string, string> = {
   booking_confirmation: "visit_booked",
   booking_confirmation_v2: "visit_booked",
@@ -258,10 +517,7 @@ export const TEMPLATE_NAME_ALIASES: Record<string, string> = {
   chamber_handoff_v2: "chamber_refer",
 };
 
-/**
- * Extra Meta names to try when the primary catalog name is still PENDING / missing (132001).
- * First successful APPROVED send wins. Keep empty unless a known APPROVED alias exists.
- */
+/** Live Meta aliases still APPROVED on some accounts — try after the primary live name. */
 export const TEMPLATE_SEND_FALLBACKS: Record<string, string[]> = {
   visit_booked: ["visit_confirmed"],
   reminder_today: ["visit_reminder_today"],
@@ -270,28 +526,103 @@ export const TEMPLATE_SEND_FALLBACKS: Record<string, string[]> = {
   chamber_refer: ["chamber_handoff_v2"],
 };
 
+/** Legacy Meta / code names → logical catalog name. Does not rewrite `*_pro` Meta names. */
 export function resolveTemplateName(name: string): string {
-  return TEMPLATE_NAME_ALIASES[name] ?? name;
-}
-
-/** Canonical name plus any legacy aliases that mean the same message. */
-export function templateNameFamily(name: string): string[] {
-  const resolved = resolveTemplateName(name);
-  const aliases = Object.entries(TEMPLATE_NAME_ALIASES)
-    .filter(([, value]) => value === resolved)
-    .map(([key]) => key);
-  return [resolved, ...aliases.filter((key) => key !== resolved)];
+  return TEMPLATE_NAME_ALIASES[name.trim()] ?? name.trim();
 }
 
 export function catalogByName(name: string): CatalogTemplate | undefined {
-  return TEMPLATE_CATALOG.find((row) => row.name === resolveTemplateName(name));
+  const resolved = resolveTemplateName(name);
+  return (
+    TEMPLATE_CATALOG.find((row) => row.name === resolved) ??
+    TEMPLATE_CATALOG.find((row) => row.next?.metaName === resolved)
+  );
+}
+
+/** Logical catalog key for automation switches / active-version store. */
+export function logicalTemplateName(name: string): string {
+  return catalogByName(name)?.name ?? resolveTemplateName(name);
+}
+
+export function templateNameFamily(name: string): string[] {
+  const catalog = catalogByName(name);
+  const logical = catalog?.name ?? resolveTemplateName(name);
+  const aliases = Object.entries(TEMPLATE_NAME_ALIASES)
+    .filter(([, value]) => value === logical)
+    .map(([key]) => key);
+  const names = [logical, ...aliases.filter((key) => key !== logical)];
+  if (catalog?.next) names.push(catalog.next.metaName);
+  return names;
+}
+
+export function liveVersion(template: CatalogTemplate): TemplateVersionDef {
+  return {
+    metaName: template.name,
+    body: template.body,
+    examples: template.examples,
+    buttons: template.buttons,
+    category: template.category,
+  };
+}
+
+export function versionDef(template: CatalogTemplate, version: "live" | "next"): TemplateVersionDef | null {
+  if (version === "live") return liveVersion(template);
+  return template.next ?? null;
+}
+
+/** Params count the sender should pass (richest / next when present). */
+export function templateFullParamCount(template: CatalogTemplate) {
+  const version = template.next ?? liveVersion(template);
+  return version.examples.length;
+}
+
+export function adaptTemplateParams(template: CatalogTemplate, version: "live" | "next", fullParams: string[]) {
+  if (version === "next" || !template.toLiveParams) return fullParams;
+  return template.toLiveParams(fullParams);
 }
 
 export const MUST_HAVE_TEMPLATE_NAMES = TEMPLATE_CATALOG.filter((row) => row.mustHave).map((row) => row.name);
 export const OUTREACH_TEMPLATE_NAMES = TEMPLATE_CATALOG.filter((row) => row.outreach).map((row) => row.name);
 
-/** Problems Meta rejects a body for. The catalog test runs this on every entry. */
-export function templateLintErrors(template: Pick<CatalogTemplate, "body" | "examples">): string[] {
+/** Every Meta name the sender may store on a message row (live + next + known legacy aliases). */
+export const ALL_SENDABLE_TEMPLATE_NAMES: string[] = [
+  ...new Set([
+    ...TEMPLATE_CATALOG.flatMap((row) => [row.name, ...(row.next ? [row.next.metaName] : [])]),
+    ...Object.keys(TEMPLATE_NAME_ALIASES),
+    ...Object.values(TEMPLATE_SEND_FALLBACKS).flat(),
+  ]),
+];
+
+const IDEMPOTENT_LOGICAL_NAMES = new Set([
+  "visit_booked",
+  "reminder_tomorrow",
+  "reminder_today",
+  "turn_alert",
+  "leave_notice",
+  "nps_feedback",
+  "chamber_refer",
+  "prescription_summary",
+  "follow_up_recall",
+  "no_show_rebook",
+  "refill_reminder",
+  "your_turn",
+  "booking_cancelled",
+]);
+
+/** Meta names that must stay once-per-appointment in the messages unique index. */
+export const IDEMPOTENT_META_TEMPLATE_NAMES: string[] = ALL_SENDABLE_TEMPLATE_NAMES.filter((name) => {
+  const logical = TEMPLATE_NAME_ALIASES[name] ?? (name.endsWith("_pro") ? name.slice(0, -4) : name);
+  return IDEMPOTENT_LOGICAL_NAMES.has(logical) || IDEMPOTENT_LOGICAL_NAMES.has(name);
+});
+
+export function visitTimeLabel(timeSlot?: string | null) {
+  const value = timeSlot?.trim();
+  return value || "As per queue";
+}
+
+export function templateLintErrors(
+  template: Pick<TemplateVersionDef, "body" | "examples" | "buttons">,
+): string[] {
   const errors: string[] = [];
   const body = template.body;
   const numbers = [...body.matchAll(/\{\{(\d+)\}\}/g)].map((match) => Number(match[1]));
@@ -303,12 +634,16 @@ export function templateLintErrors(template: Pick<CatalogTemplate, "body" | "exa
   const words = body.replace(/\{\{\d+\}\}/g, " ").split(/\s+/).filter(Boolean).length;
   if (words < numbers.length * 2 + 1) errors.push("too many variables for its length");
   if (body.length > 1024) errors.push("longer than 1024 characters");
-  // Meta reads "token" as a login code and rejects the template as the wrong category.
   if (/\btoken\b/i.test(body)) errors.push('says "token"; write "queue number"');
+  for (const button of template.buttons ?? []) {
+    if (!button.text.trim()) errors.push("a button has an empty label");
+    if (button.text.length > 25) errors.push(`button "${button.text}" is longer than 25 characters`);
+    if (button.type === "URL" && !button.url.trim()) errors.push(`URL button "${button.text}" has no url`);
+  }
+  if ((template.buttons?.length ?? 0) > 3) errors.push("more than 3 buttons");
   return errors;
 }
 
-/** Set on the API once Meta approves the outreach templates. See SPEC.md. */
 export function outreachFlagOn() {
   return process.env.WHATSAPP_OUTREACH_TEMPLATES_APPROVED === "1";
 }

@@ -9,8 +9,16 @@ import {
   markMessageSent,
   updateDeliveryStatus,
 } from "../../repositories/message.repository.ts";
+import {
+  readActiveTemplateVersion,
+} from "../../repositories/whatsapp-template-active.repository.ts";
 import { renderTemplate, type WhatsAppProvider } from "../../whatsapp/provider.ts";
-import { catalogByName, resolveTemplateName } from "../../whatsapp/template-catalog.ts";
+import {
+  adaptTemplateParams,
+  catalogByName,
+  logicalTemplateName,
+  versionDef,
+} from "../../whatsapp/template-catalog.ts";
 import { chargeSentMessage, creditGate } from "../clinic/credit.service.ts";
 
 export type MessageJobs = {
@@ -31,20 +39,27 @@ export function createNotificationService(
       to: string;
     }): Promise<{ id: string | null; created: boolean; skipped?: "off" | "credits" }> {
       // The clinic chose not to send this message, or has no WhatsApp credit left this month.
-      const template = resolveTemplateName(input.template);
+      const logical = logicalTemplateName(input.template);
+      const catalog = catalogByName(logical);
       const clinic = await findClinicById(input.clinicId);
-      const switchKey = catalogByName(template)?.switchKey;
+      const switchKey = catalog?.switchKey;
       if (clinic && switchKey && clinic.automation[switchKey] === false) {
         return { id: null, created: false, skipped: "off" };
       }
-      if (clinic && !(await creditGate(clinic, template))) {
+      if (clinic && !(await creditGate(clinic, logical))) {
         return { id: null, created: false, skipped: "credits" };
       }
+      // Live Meta stays on the APPROVED name until admin activates next (*_pro).
+      const preferred = catalog?.next ? await readActiveTemplateVersion(logical) : "live";
+      const activeVersion = preferred === "next" && catalog?.next ? "next" : "live";
+      const active = catalog ? versionDef(catalog, activeVersion) : null;
+      const metaName = active?.metaName ?? logical;
+      const params = catalog ? adaptTemplateParams(catalog, activeVersion, input.params) : input.params;
       return enqueueOutbound({
         clinicId: input.clinicId,
         appointmentId: input.appointmentId,
-        template,
-        templateParams: input.params,
+        template: metaName,
+        templateParams: params,
         to: input.to,
       });
     },
@@ -95,7 +110,8 @@ export function createNotificationService(
       const clinic = await findClinicById(message.clinicId);
       // Never fall back to the clinic reception line — that mis-delivers patient templates.
       const to = ((message as { to?: string | null }).to || appointment?.patientPhone || "").trim();
-      const template = message.template ? resolveTemplateName(message.template) : null;
+      // Queued rows already store the Meta name chosen at queue time (live or *_pro).
+      const template = message.template?.trim() || null;
       const text = template
         ? renderTemplate(template, message.templateParams ?? [])
         : (message.body ?? "");

@@ -84,7 +84,13 @@ export async function templateCreditCost(template: string) {
   if (!categories || Date.now() - categories.at > TTL_MS) {
     categories = { at: Date.now(), value: await readTemplateCategories() };
   }
-  const category = (categories.value[template] ?? catalogByName(template)?.category ?? "UTILITY").toUpperCase();
+  const catalog = catalogByName(template);
+  const category = (
+    categories.value[template] ??
+    (catalog?.next && template === catalog.next.metaName ? catalog.next.category : undefined) ??
+    catalog?.category ??
+    "UTILITY"
+  ).toUpperCase();
   return category === "MARKETING" ? (await currentPricing()).marketingCredits : 1;
 }
 

@@ -1,4 +1,8 @@
-import { TEMPLATE_SEND_FALLBACKS, resolveTemplateName } from "./template-catalog.ts";
+import {
+  TEMPLATE_SEND_FALLBACKS,
+  logicalTemplateName,
+  resolveTemplateName,
+} from "./template-catalog.ts";
 import type { OutboundMessage, WhatsAppProvider } from "./provider.ts";
 
 const TEMPLATE_LANGUAGES = ["en", "en_US"];
@@ -19,8 +23,12 @@ export class WhatsAppSendError extends Error {
 }
 
 function templateCandidates(name: string): string[] {
-  const primary = resolveTemplateName(name);
-  const extras = TEMPLATE_SEND_FALLBACKS[primary] ?? [];
+  // Queued rows already store the Meta name (live or *_pro). Only live names get legacy fallbacks.
+  const primary = name.trim();
+  const logical = logicalTemplateName(primary);
+  const extras = primary === logical || primary === resolveTemplateName(logical)
+    ? TEMPLATE_SEND_FALLBACKS[logical] ?? []
+    : [];
   return [primary, ...extras.filter((item) => item !== primary)];
 }
 

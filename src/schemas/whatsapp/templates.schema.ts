@@ -10,6 +10,7 @@ export const templateStatusRowSchema = z.object({
   group: z.string(),
   usedIn: z.string(),
   body: z.string(),
+  buttons: z.array(z.string()),
   sample: z.string(),
   metaBody: z.string().nullable(),
   outdated: z.boolean(),
@@ -17,6 +18,15 @@ export const templateStatusRowSchema = z.object({
   metaId: z.string().nullable(),
   rejectedReason: z.string().nullable(),
   quality: z.string().nullable(),
+  activeVersion: z.enum(["live", "next"]),
+  liveMetaName: z.string(),
+  liveStatus: z.string(),
+  nextMetaName: z.string().nullable(),
+  nextStatus: z.string().nullable(),
+  nextButtons: z.array(z.string()),
+  nextSample: z.string().nullable(),
+  canActivateNext: z.boolean(),
+  hasNext: z.boolean(),
 });
 
 export const templatesListResponseSchema = z.object({
@@ -32,6 +42,14 @@ export const templatesListResponseSchema = z.object({
   missingMustHave: z.number(),
   missingTotal: z.number(),
   needsAction: z.number(),
+});
+
+export const activateTemplateResponseSchema = z.object({
+  ok: z.literal(true),
+  name: z.string(),
+  activeVersion: z.enum(["live", "next"]),
+  metaName: z.string(),
+  list: templatesListResponseSchema,
 });
 
 export const submitOneResponseSchema = z.object({

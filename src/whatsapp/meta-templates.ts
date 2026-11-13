@@ -1,5 +1,5 @@
 import { AppError } from "../lib/errors.ts";
-import type { TemplateCategory } from "./template-catalog.ts";
+import type { CatalogButton, TemplateCategory } from "./template-catalog.ts";
 
 /** Same Graph version the sender uses. */
 const GRAPH = "https://graph.facebook.com/v22.0";
@@ -16,7 +16,11 @@ export type MetaTemplateRow = {
   category?: string;
   rejected_reason?: string;
   quality_score?: { score?: string };
-  components?: Array<{ type?: string; text?: string }>;
+  components?: Array<{
+    type?: string;
+    text?: string;
+    buttons?: Array<{ type?: string; text?: string; url?: string }>;
+  }>;
 };
 
 type GraphErrorBody = {
@@ -48,14 +52,37 @@ export function metaBodyText(row: MetaTemplateRow): string | null {
   return row.components?.find((part) => part.type?.toUpperCase() === "BODY")?.text ?? null;
 }
 
-function bodyComponents(body: string, examples: string[]) {
-  return [
+/** Quick-reply / URL button labels Meta holds, for outdated checks. */
+export function metaButtonLabels(row: MetaTemplateRow): string[] {
+  const buttons = row.components?.find((part) => part.type?.toUpperCase() === "BUTTONS")?.buttons ?? [];
+  return buttons
+    .map((button) => `${(button.type ?? "").toUpperCase()}:${(button.text ?? "").trim()}`)
+    .filter((label) => !label.endsWith(":"));
+}
+
+function templateComponents(input: {
+  body: string;
+  examples: string[];
+  buttons?: CatalogButton[];
+}) {
+  const components: Array<Record<string, unknown>> = [
     {
       type: "BODY",
-      text: body,
-      ...(examples.length > 0 ? { example: { body_text: [examples] } } : {}),
+      text: input.body,
+      ...(input.examples.length > 0 ? { example: { body_text: [input.examples] } } : {}),
     },
   ];
+  if (input.buttons && input.buttons.length > 0) {
+    components.push({
+      type: "BUTTONS",
+      buttons: input.buttons.map((button) =>
+        button.type === "QUICK_REPLY"
+          ? { type: "QUICK_REPLY", text: button.text.slice(0, 25) }
+          : { type: "URL", text: button.text.slice(0, 25), url: button.url },
+      ),
+    });
+  }
+  return components;
 }
 
 export async function createMessageTemplate(
@@ -67,6 +94,7 @@ export async function createMessageTemplate(
     category: TemplateCategory;
     body: string;
     examples: string[];
+    buttons?: CatalogButton[];
   },
 ): Promise<{ id: string; status: string }> {
   const data = await graphPost<{ id?: string; status?: string }>(
@@ -77,7 +105,7 @@ export async function createMessageTemplate(
       language: input.language,
       category: input.category,
       allow_category_change: true,
-      components: bodyComponents(input.body, input.examples),
+      components: templateComponents(input),
     },
   );
 
@@ -94,11 +122,16 @@ export async function createMessageTemplate(
 export async function editMessageTemplate(
   templateId: string,
   token: string,
-  input: { body: string; examples: string[]; category?: TemplateCategory },
+  input: {
+    body: string;
+    examples: string[];
+    category?: TemplateCategory;
+    buttons?: CatalogButton[];
+  },
 ): Promise<{ status: string }> {
   await graphPost<{ success?: boolean }>(`${GRAPH}/${encodeURIComponent(templateId)}`, token, {
     ...(input.category ? { category: input.category } : {}),
-    components: bodyComponents(input.body, input.examples),
+    components: templateComponents(input),
   });
   return { status: "PENDING" };
 }

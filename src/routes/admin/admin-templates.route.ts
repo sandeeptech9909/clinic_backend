@@ -2,6 +2,7 @@ import { z } from "zod/v4";
 import type { AppInstance } from "../types.ts";
 import type { createAdminTemplatesController } from "../../controllers/admin/admin-templates.controller.ts";
 import {
+  activateTemplateResponseSchema,
   submitMissingResponseSchema,
   submitOneResponseSchema,
   templatesListResponseSchema,
@@ -38,11 +39,28 @@ export function registerAdminTemplatesRoutes(app: AppInstance, controller: Admin
           scope: z.enum(["shared", "clinic"]),
           clinicId: z.string().uuid().nullable().optional(),
           name: z.string().trim().min(2).max(64),
+          version: z.enum(["live", "next"]).optional(),
         }),
         response: { 200: submitOneResponseSchema },
       },
     },
     async (request) => controller.submitOne(header(request.headers.authorization), request.body),
+  );
+
+  app.post(
+    "/admin/whatsapp/templates/activate",
+    {
+      schema: {
+        body: z.object({
+          scope: z.enum(["shared", "clinic"]),
+          clinicId: z.string().uuid().nullable().optional(),
+          name: z.string().trim().min(2).max(64),
+          version: z.enum(["live", "next"]),
+        }),
+        response: { 200: activateTemplateResponseSchema },
+      },
+    },
+    async (request) => controller.activate(header(request.headers.authorization), request.body),
   );
 
   app.post(

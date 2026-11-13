@@ -1,22 +1,15 @@
 import { collection, isDuplicateKey, mongoOptions } from "../db/database.ts";
-import { resolveTemplateName, templateNameFamily } from "../whatsapp/template-catalog.ts";
+import { logicalTemplateName, resolveTemplateName, templateNameFamily } from "../whatsapp/template-catalog.ts";
 
-/** Once-per-appointment templates. Failed rows can be re-queued; sent rows stay locked. */
-const IDEMPOTENT_TEMPLATES = new Set([
+/** Once-per-appointment logical templates. Live / *_pro / aliases share one lock via family. */
+const IDEMPOTENT_LOGICAL = new Set([
   "visit_booked",
-  "visit_confirmed",
-  "booking_confirmation_v2",
   "reminder_tomorrow",
-  "visit_reminder_tomorrow",
-  "reminder_evening_v2",
   "reminder_today",
-  "visit_reminder_today",
-  "reminder_morning_v2",
   "turn_alert",
   "leave_notice",
   "nps_feedback",
   "chamber_refer",
-  "chamber_handoff_v2",
   "prescription_summary",
   "follow_up_recall",
   "no_show_rebook",
@@ -26,7 +19,15 @@ const IDEMPOTENT_TEMPLATES = new Set([
 ]);
 
 /** Delay can be updated mid-day — replace queued/failed, allow a fresh notice after a prior send. */
-const REPLACEABLE_TEMPLATES = new Set(["delay_update", "delay_notice_v2"]);
+const REPLACEABLE_LOGICAL = new Set(["delay_update"]);
+
+function isIdempotentTemplate(template: string) {
+  return IDEMPOTENT_LOGICAL.has(logicalTemplateName(template));
+}
+
+function isReplaceableTemplate(template: string) {
+  return REPLACEABLE_LOGICAL.has(logicalTemplateName(template));
+}
 
 /** Each run may re-queue a failed once-only template, so without a cap it retries all day. */
 const MAX_REQUEUES = 2;
@@ -95,7 +96,7 @@ export async function enqueueOutbound(input: {
   const messages = collection<MessageDoc>("messages");
   const template = input.template ? resolveTemplateName(input.template) : null;
   const family = template ? templateNameFamily(template) : [];
-  if (template && input.appointmentId && REPLACEABLE_TEMPLATES.has(template)) {
+  if (template && input.appointmentId && isReplaceableTemplate(template)) {
     await messages.deleteMany(
       {
         appointmentId: input.appointmentId,
@@ -106,8 +107,8 @@ export async function enqueueOutbound(input: {
       mongoOptions(),
     );
   }
-  if (template && input.appointmentId && IDEMPOTENT_TEMPLATES.has(template)) {
-    // Treat legacy aliases (pre-_v2) as the same once-only message.
+  if (template && input.appointmentId && isIdempotentTemplate(template)) {
+    // Treat live / *_pro / legacy aliases as the same once-only message.
     const existing = await messages.findOne(
       { appointmentId: input.appointmentId, template: { $in: family }, direction: "out" },
       mongoOptions(),
@@ -142,7 +143,7 @@ export async function enqueueOutbound(input: {
     );
   } catch (error) {
     // Two concurrent requests queued the same once-only template. The unique index kept one row.
-    if (isDuplicateKey(error) && template && input.appointmentId && IDEMPOTENT_TEMPLATES.has(template)) {
+    if (isDuplicateKey(error) && template && input.appointmentId && isIdempotentTemplate(template)) {
       const winner = await messages.findOne(
         { appointmentId: input.appointmentId, template: { $in: family }, direction: "out" },
         mongoOptions(),

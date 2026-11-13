@@ -13,8 +13,23 @@ export function createAdminTemplatesController(templates: TemplateAdminService, 
 
     submitOne: async (
       header: string | undefined,
-      body: { scope: "shared" | "clinic"; clinicId?: string | null; name: string },
+      body: {
+        scope: "shared" | "clinic";
+        clinicId?: string | null;
+        name: string;
+        version?: "live" | "next";
+      },
     ) => templates.submitOneForAdmin(await actor(header), body),
+
+    activate: async (
+      header: string | undefined,
+      body: {
+        scope: "shared" | "clinic";
+        clinicId?: string | null;
+        name: string;
+        version: "live" | "next";
+      },
+    ) => templates.activateForAdmin(await actor(header), body),
 
     createCustom: async (
       header: string | undefined,

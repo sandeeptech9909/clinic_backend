@@ -43,6 +43,7 @@ import {
   updatePatientDetails,
 } from "../../repositories/patient.repository.ts";
 import type { NotificationService } from "../whatsapp/notification.service.ts";
+import { visitTimeLabel } from "../../whatsapp/template-catalog.ts";
 
 const ACTIVE = new Set(["booked", "arrived", "in_consultation"]);
 /** Missed visits can still be moved to a new day; completed/cancelled cannot. */
@@ -409,6 +410,7 @@ async function queueConfirmation(notifications: NotificationService, clinicId: s
       appointment.patientName,
       appointment.doctorName,
       formatClinicDate(appointment.visitDate, clinic.dateFormat, { monthStyle: "short" }),
+      visitTimeLabel(appointment.timeSlot),
       String(appointment.tokenNo),
     ],
   });

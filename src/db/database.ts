@@ -176,6 +176,8 @@ async function ensureIndexes() {
   } catch {
     // ignore if already gone
   }
+  // Live + *_pro + legacy aliases — keep the once-only unique lock when admin activates pro.
+  const { IDEMPOTENT_META_TEMPLATE_NAMES } = await import("../whatsapp/template-catalog.ts");
   await collection<Document & { _id: string }>("messages").createIndex(
     { appointmentId: 1, template: 1 },
     {
@@ -183,28 +185,7 @@ async function ensureIndexes() {
       partialFilterExpression: {
         direction: "out",
         template: {
-          $in: [
-            "visit_booked",
-            "visit_confirmed",
-            "booking_confirmation_v2",
-            "reminder_tomorrow",
-            "visit_reminder_tomorrow",
-            "reminder_evening_v2",
-            "reminder_today",
-            "visit_reminder_today",
-            "reminder_morning_v2",
-            "turn_alert",
-            "leave_notice",
-            "nps_feedback",
-            "chamber_refer",
-            "chamber_handoff_v2",
-            "prescription_summary",
-            "follow_up_recall",
-            "no_show_rebook",
-            "refill_reminder",
-            "your_turn",
-            "booking_cancelled",
-          ],
+          $in: IDEMPOTENT_META_TEMPLATE_NAMES,
         },
       },
     },

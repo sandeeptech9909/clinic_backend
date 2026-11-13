@@ -1,5 +1,10 @@
 import type { Env } from "../../config/env.ts";
 import { saveTemplateCategories } from "../../repositories/pricing.repository.ts";
+import {
+  readActiveTemplateVersions,
+  setActiveTemplateVersion,
+  type TemplateActiveVersion,
+} from "../../repositories/whatsapp-template-active.repository.ts";
 import { clearPricingCache } from "../pricing/pricing.service.ts";
 import type { StaffRecord } from "../../domain.ts";
 import { AppError } from "../../lib/errors.ts";
@@ -11,11 +16,13 @@ import {
   editMessageTemplate,
   listMessageTemplates,
   metaBodyText,
+  metaButtonLabels,
   type MetaTemplateRow,
 } from "../../whatsapp/meta-templates.ts";
 import { renderTemplate } from "../../whatsapp/provider.ts";
 import {
   catalogByName,
+  liveVersion,
   MUST_HAVE_TEMPLATE_NAMES,
   OUTREACH_TEMPLATE_NAMES,
   outreachFlagOn,
@@ -23,9 +30,11 @@ import {
   TEMPLATE_CATALOG,
   TEMPLATE_LANGUAGES,
   templateLintErrors,
+  versionDef,
   type CatalogTemplate,
   type TemplateCategory,
   type TemplateGroup,
+  type TemplateVersionDef,
 } from "../../whatsapp/template-catalog.ts";
 
 export type TemplateScope = "shared" | "clinic";
@@ -40,15 +49,26 @@ export type TemplateStatusRow = {
   group: TemplateGroup;
   usedIn: string;
   body: string;
-  /** The body with sample values, as a patient would read it. */
+  /** Quick-reply / URL button labels for the active version. */
+  buttons: string[];
   sample: string;
-  /** The body Meta holds, when it differs from the catalog. */
   metaBody: string | null;
   outdated: boolean;
   status: "APPROVED" | "PENDING" | "REJECTED" | "PAUSED" | "DISABLED" | "IN_APPEAL" | "NOT_SUBMITTED" | string;
   metaId: string | null;
   rejectedReason: string | null;
   quality: string | null;
+  /** Which version ClinicTurn sends today. */
+  activeVersion: TemplateActiveVersion;
+  liveMetaName: string;
+  liveStatus: string;
+  nextMetaName: string | null;
+  nextStatus: string | null;
+  nextButtons: string[];
+  nextSample: string | null;
+  /** True when next exists on Meta as APPROVED and can become live. */
+  canActivateNext: boolean;
+  hasNext: boolean;
 };
 
 export type TemplatesListResult = {
@@ -76,9 +96,31 @@ export function createTemplateAdminService(env: Env) {
       return listMerged(env, scope, clinicId);
     },
 
-    async submitOneForAdmin(staff: StaffRecord, input: { scope: TemplateScope; clinicId?: string | null; name: string }) {
+    async submitOneForAdmin(
+      staff: StaffRecord,
+      input: {
+        scope: TemplateScope;
+        clinicId?: string | null;
+        name: string;
+        /** Default: next when the catalog has one, else live. */
+        version?: TemplateActiveVersion;
+      },
+    ) {
       requireSuperadmin(staff);
-      return submitOne(env, input.scope, input.clinicId, input.name);
+      return submitOne(env, input.scope, input.clinicId, input.name, input.version);
+    },
+
+    async activateForAdmin(
+      staff: StaffRecord,
+      input: {
+        scope: TemplateScope;
+        clinicId?: string | null;
+        name: string;
+        version: TemplateActiveVersion;
+      },
+    ) {
+      requireSuperadmin(staff);
+      return activateVersion(env, staff, input);
     },
 
     async createCustomForAdmin(
@@ -199,33 +241,78 @@ function sameBody(a: string, b: string) {
   return clean(a) === clean(b);
 }
 
-function toRow(item: CatalogTemplate, hit: MetaTemplateRow | undefined): TemplateStatusRow {
-  const metaBody = hit ? metaBodyText(hit) : null;
-  const outdated = Boolean(metaBody && !sameBody(metaBody, item.body));
+function versionButtonKeys(version: TemplateVersionDef) {
+  return (version.buttons ?? []).map((button) => `${button.type}:${button.text.trim()}`);
+}
+
+function sameButtons(catalog: string[], meta: string[]) {
+  if (catalog.length !== meta.length) return false;
+  return catalog.every((label, index) => label === meta[index]);
+}
+
+function versionOutdated(version: TemplateVersionDef, hit: MetaTemplateRow | undefined) {
+  if (!hit) return false;
+  const metaBody = metaBodyText(hit);
+  const bodyOutdated = Boolean(metaBody && !sameBody(metaBody, version.body));
+  const buttonsOutdated = !sameButtons(versionButtonKeys(version), metaButtonLabels(hit));
+  return bodyOutdated || buttonsOutdated;
+}
+
+function toRow(
+  item: CatalogTemplate,
+  meta: MetaTemplateRow[],
+  activeMap: Record<string, TemplateActiveVersion>,
+): TemplateStatusRow {
+  const live = liveVersion(item);
+  const next = item.next ?? null;
+  const liveHit = findOnMeta(meta, live.metaName);
+  const nextHit = next ? findOnMeta(meta, next.metaName) : undefined;
+  const preferred = activeMap[item.name] === "next" && next ? "next" : "live";
+  const active = preferred === "next" && next ? next : live;
+  const activeHit = preferred === "next" ? nextHit : liveHit;
+  const activeOutdated = versionOutdated(active, activeHit);
+  const metaBody = activeHit ? metaBodyText(activeHit) : null;
+  const bodyOutdated = Boolean(metaBody && !sameBody(metaBody, active.body));
+
   return {
     name: item.name,
-    language: hit?.language ?? SUBMIT_LANGUAGE,
-    category: hit?.category ?? item.category,
+    language: activeHit?.language ?? SUBMIT_LANGUAGE,
+    category: activeHit?.category ?? active.category ?? item.category,
     mustHave: item.mustHave,
     outreach: item.outreach,
     trigger: item.trigger,
     group: item.group,
     usedIn: item.usedIn,
-    body: item.body,
-    sample: renderTemplate(item.name, item.examples),
-    metaBody: outdated ? metaBody : null,
-    outdated,
-    status: hit?.status ?? "NOT_SUBMITTED",
-    metaId: hit?.id ?? null,
-    // Show any Meta reason (not only REJECTED). PENDING can still carry INCORRECT_CATEGORY
-    // after allow_category_change while Meta finishes review.
+    body: active.body,
+    buttons: (active.buttons ?? []).map((button) => button.text),
+    sample: renderTemplate(active.metaName, active.examples),
+    metaBody: bodyOutdated ? metaBody : null,
+    outdated: activeOutdated,
+    status: activeHit?.status ?? "NOT_SUBMITTED",
+    metaId: activeHit?.id ?? null,
     rejectedReason:
-      hit?.rejected_reason && hit.rejected_reason !== "NONE" ? hit.rejected_reason : null,
-    quality: hit?.quality_score?.score && hit.quality_score.score !== "UNKNOWN" ? hit.quality_score.score : null,
+      activeHit?.rejected_reason && activeHit.rejected_reason !== "NONE" ? activeHit.rejected_reason : null,
+    quality:
+      activeHit?.quality_score?.score && activeHit.quality_score.score !== "UNKNOWN"
+        ? activeHit.quality_score.score
+        : null,
+    activeVersion: preferred,
+    liveMetaName: live.metaName,
+    liveStatus: liveHit?.status ?? "NOT_SUBMITTED",
+    nextMetaName: next?.metaName ?? null,
+    nextStatus: next ? nextHit?.status ?? "NOT_SUBMITTED" : null,
+    nextButtons: (next?.buttons ?? []).map((button) => button.text),
+    nextSample: next ? renderTemplate(next.metaName, next.examples) : null,
+    canActivateNext: Boolean(next && nextHit?.status === "APPROVED"),
+    hasNext: Boolean(next),
   };
 }
 
 function needsResubmit(row: TemplateStatusRow) {
+  // Only the next (pro) version is meant to be pushed while live stays APPROVED.
+  if (row.hasNext) {
+    return row.nextStatus === "REJECTED" || row.nextStatus === "PAUSED" || row.nextStatus === "NOT_SUBMITTED";
+  }
   return row.status === "REJECTED" || row.status === "PAUSED" || row.outdated;
 }
 
@@ -241,8 +328,13 @@ async function listMerged(env: Env, scope: TemplateScope, clinicId?: string | nu
       if (scope === "shared") {
         await saveTemplateCategories(
           Object.fromEntries(
-            TEMPLATE_CATALOG.map((item) => [item.name, findOnMeta(meta, item.name)?.category])
-              .filter((pair): pair is [string, string] => typeof pair[1] === "string"),
+            TEMPLATE_CATALOG.flatMap((item) => {
+              const pairs: Array<[string, string | undefined]> = [
+                [item.name, findOnMeta(meta, item.name)?.category],
+              ];
+              if (item.next) pairs.push([item.next.metaName, findOnMeta(meta, item.next.metaName)?.category]);
+              return pairs;
+            }).filter((pair): pair is [string, string] => typeof pair[1] === "string"),
           ),
         );
         clearPricingCache();
@@ -252,11 +344,20 @@ async function listMerged(env: Env, scope: TemplateScope, clinicId?: string | nu
     }
   }
   const connected = !connectionError;
+  const activeMap = await readActiveTemplateVersions();
   const templates = TEMPLATE_CATALOG.map((item) => {
-    const row = toRow(item, findOnMeta(meta, item.name));
-    return connected ? row : { ...row, status: "NOT_CONNECTED" };
+    const row = toRow(item, meta, activeMap);
+    if (connected) return row;
+    return {
+      ...row,
+      status: "NOT_CONNECTED",
+      liveStatus: "NOT_CONNECTED",
+      nextStatus: row.hasNext ? "NOT_CONNECTED" : null,
+      canActivateNext: false,
+    };
   });
-  const missing = templates.filter((row) => row.status === "NOT_SUBMITTED");
+  // Clinic / ops care whether the LIVE (sending) must-haves exist — not the next redesign.
+  const missing = templates.filter((row) => row.liveStatus === "NOT_SUBMITTED");
   return {
     scope,
     clinicId: target.clinicId,
@@ -266,7 +367,7 @@ async function listMerged(env: Env, scope: TemplateScope, clinicId?: string | nu
     connectionError,
     templates,
     outreachReady: OUTREACH_TEMPLATE_NAMES.every((name) =>
-      templates.some((row) => row.name === name && row.status === "APPROVED"),
+      templates.some((row) => row.name === name && (row.liveStatus === "APPROVED" || row.status === "APPROVED")),
     ),
     outreachFlagOn: outreachFlagOn(),
     missingMustHave: missing.filter((row) => row.mustHave).length,
@@ -275,49 +376,104 @@ async function listMerged(env: Env, scope: TemplateScope, clinicId?: string | nu
   };
 }
 
-/** Creates the template, or sends the catalog body again when Meta rejected it or holds an old body. */
-async function submitOne(env: Env, scope: TemplateScope, clinicId: string | null | undefined, name: string) {
+/** Prefer submitting the next (pro) Meta name so live APPROVED templates stay untouched. */
+async function submitOne(
+  env: Env,
+  scope: TemplateScope,
+  clinicId: string | null | undefined,
+  name: string,
+  version?: TemplateActiveVersion,
+) {
   const catalog = catalogByName(name);
   if (!catalog) throw new AppError(400, `Unknown ClinicTurn template: ${name}`);
 
+  const targetVersion: TemplateActiveVersion =
+    version ?? (catalog.next ? "next" : "live");
+  const def = versionDef(catalog, targetVersion);
+  if (!def) throw new AppError(400, `${catalog.name} has no ${targetVersion} version`);
+
   const target = await requireConnection(env, scope, clinicId);
-  const hit = findOnMeta(await listMessageTemplates(target.wabaId, target.token), name);
+  const hit = findOnMeta(await listMessageTemplates(target.wabaId, target.token), def.metaName);
   let action: SubmitAction = "unchanged";
   let status = hit?.status ?? "PENDING";
   let metaId = hit?.id ?? null;
 
   if (!hit) {
     const created = await createMessageTemplate(target.wabaId, target.token, {
-      name: catalog.name,
+      name: def.metaName,
       language: SUBMIT_LANGUAGE,
-      category: catalog.category,
-      body: catalog.body,
-      examples: catalog.examples,
+      category: def.category ?? catalog.category,
+      body: def.body,
+      examples: def.examples,
+      buttons: def.buttons,
     });
     action = "created";
     status = created.status;
     metaId = created.id;
-  } else if (needsResubmit(toRow(catalog, hit))) {
-    if (hit.status === "PENDING" || hit.status === "IN_APPEAL") {
-      throw new AppError(409, "Meta is still reviewing this template. Wait for its decision first.");
+  } else {
+    const outdated = versionOutdated(def, hit);
+    const shouldEdit = hit.status === "REJECTED" || hit.status === "PAUSED" || outdated;
+    if (shouldEdit) {
+      if (hit.status === "PENDING" || hit.status === "IN_APPEAL") {
+        throw new AppError(409, "Meta is still reviewing this template. Wait for its decision first.");
+      }
+      // Never edit live APPROVED unless it is rejected/paused — keep sending stable.
+      if (targetVersion === "live" && hit.status === "APPROVED" && !outdated) {
+        // unchanged
+      } else {
+        const edited = await editMessageTemplate(hit.id, target.token, {
+          body: def.body,
+          examples: def.examples,
+          buttons: def.buttons,
+          ...(hit.status === "REJECTED" ? { category: def.category ?? catalog.category } : {}),
+        });
+        action = "updated";
+        status = edited.status;
+      }
     }
-    const edited = await editMessageTemplate(hit.id, target.token, {
-      body: catalog.body,
-      examples: catalog.examples,
-      ...(hit.status === "REJECTED" ? { category: catalog.category } : {}),
-    });
-    action = "updated";
-    status = edited.status;
   }
 
   return {
     ok: true as const,
-    name,
+    name: def.metaName,
     language: hit?.language ?? SUBMIT_LANGUAGE,
     status,
     metaId,
     action,
     list: await listMerged(env, scope, target.clinicId),
+  };
+}
+
+async function activateVersion(
+  env: Env,
+  staff: StaffRecord,
+  input: {
+    scope: TemplateScope;
+    clinicId?: string | null;
+    name: string;
+    version: TemplateActiveVersion;
+  },
+) {
+  const catalog = catalogByName(input.name);
+  if (!catalog) throw new AppError(400, `Unknown ClinicTurn template: ${input.name}`);
+  const def = versionDef(catalog, input.version);
+  if (!def) throw new AppError(400, `${catalog.name} has no ${input.version} version`);
+
+  if (input.version === "next") {
+    const target = await requireConnection(env, input.scope, input.clinicId);
+    const hit = findOnMeta(await listMessageTemplates(target.wabaId, target.token), def.metaName);
+    if (!hit || hit.status !== "APPROVED") {
+      throw new AppError(409, `${def.metaName} must be APPROVED on Meta before you can activate it`);
+    }
+  }
+
+  await setActiveTemplateVersion(catalog.name, input.version, staff.id);
+  return {
+    ok: true as const,
+    name: catalog.name,
+    activeVersion: input.version,
+    metaName: def.metaName,
+    list: await listMerged(env, input.scope, input.clinicId),
   };
 }
 
@@ -346,31 +502,49 @@ async function submitMissing(
 
   for (const item of TEMPLATE_CATALOG) {
     if (!allowed.has(item.name)) continue;
-    const hit = findOnMeta(existing, item.name);
-    if (hit) {
-      results.push({ name: item.name, language: hit.language, status: hit.status, metaId: hit.id, created: false, error: null });
-      continue;
-    }
-    try {
-      const created = await createMessageTemplate(target.wabaId, target.token, {
-        name: item.name,
-        language: SUBMIT_LANGUAGE,
-        category: item.category,
-        body: item.body,
-        examples: item.examples,
-      });
-      results.push({ name: item.name, language: SUBMIT_LANGUAGE, status: created.status, metaId: created.id, created: true, error: null });
-    } catch (error) {
-      // Made in Meta's own screen between our read and this create: nothing left to do.
-      const duplicate = error instanceof AppError && error.statusCode === 409;
-      results.push({
-        name: item.name,
-        language: SUBMIT_LANGUAGE,
-        status: duplicate ? "PENDING" : "ERROR",
-        metaId: null,
-        created: false,
-        error: duplicate ? null : error instanceof Error ? error.message : "Submit failed",
-      });
+    // Ensure live exists first (keeps today's sends working). Then create next (*_pro) if missing.
+    const versions = [liveVersion(item), ...(item.next ? [item.next] : [])];
+    for (const def of versions) {
+      const hit = findOnMeta(existing, def.metaName);
+      if (hit) {
+        results.push({
+          name: def.metaName,
+          language: hit.language,
+          status: hit.status,
+          metaId: hit.id,
+          created: false,
+          error: null,
+        });
+        continue;
+      }
+      try {
+        const created = await createMessageTemplate(target.wabaId, target.token, {
+          name: def.metaName,
+          language: SUBMIT_LANGUAGE,
+          category: def.category ?? item.category,
+          body: def.body,
+          examples: def.examples,
+          buttons: def.buttons,
+        });
+        results.push({
+          name: def.metaName,
+          language: SUBMIT_LANGUAGE,
+          status: created.status,
+          metaId: created.id,
+          created: true,
+          error: null,
+        });
+      } catch (error) {
+        const duplicate = error instanceof AppError && error.statusCode === 409;
+        results.push({
+          name: def.metaName,
+          language: SUBMIT_LANGUAGE,
+          status: duplicate ? "PENDING" : "ERROR",
+          metaId: null,
+          created: false,
+          error: duplicate ? null : error instanceof Error ? error.message : "Submit failed",
+        });
+      }
     }
   }
 
