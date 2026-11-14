@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { type BillingPeriodMonths, type ClinicPlan, type CreditPackId, type StaffRecord } from "../../domain.ts";
-import { creditPack, planPrice } from "../pricing/pricing.service.ts";
+import { creditPack, planPrice, quoteManualCredits } from "../pricing/pricing.service.ts";
 import { clinicOf } from "../../lib/access.ts";
 import { AppError } from "../../lib/errors.ts";
 import { findClinicById, type ClinicRecord } from "../../repositories/clinic.repository.ts";
@@ -47,6 +47,22 @@ export async function createCreditPaymentLink(
     description: `ClinicTurn ${pack.credits.toLocaleString("en-IN")} WhatsApp credits`,
     callbackPath: "/app/settings#whatsapp-credits",
     record: { kind: "credits", plan: clinic.plan, months: 1, credits: pack.credits },
+  });
+}
+
+/** Custom credit count the clinic types in Settings — billed at the manual (higher) rate. */
+export async function createManualCreditPaymentLink(
+  clinic: ClinicRecord,
+  credits: number,
+  customer: { name: string; email: string },
+): Promise<string> {
+  if (!onlinePaymentAvailable(clinic)) throw new AppError(400, "Online payment is not set up yet. Ask ClinicTurn to add credits.");
+  const quote = await quoteManualCredits(credits);
+  return openRazorpayLink(clinic, customer, {
+    amountPaise: quote.priceInr * 100,
+    description: `ClinicTurn ${quote.credits.toLocaleString("en-IN")} WhatsApp credits (manual top-up)`,
+    callbackPath: "/app/settings#whatsapp-credits",
+    record: { kind: "credits", plan: clinic.plan, months: 1, credits: quote.credits },
   });
 }
 

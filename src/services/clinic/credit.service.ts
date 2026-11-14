@@ -1,5 +1,11 @@
 import { type CreditPackId, type StaffRecord } from "../../domain.ts";
-import { creditPack, currentPricing, monthlyMessages, templateCreditCost } from "../pricing/pricing.service.ts";
+import {
+  creditPack,
+  currentPricing,
+  manualCreditRateInr,
+  monthlyMessages,
+  templateCreditCost,
+} from "../pricing/pricing.service.ts";
 import { clinicOf } from "../../lib/access.ts";
 import { getClinicToday } from "../../lib/dates.ts";
 import { AppError } from "../../lib/errors.ts";
@@ -110,11 +116,17 @@ export async function creditSummary(clinic: CreditClinic) {
     ledger: await listCreditLedger(clinic.id),
     packs: (await currentPricing()).packs,
     marketingCredits: (await currentPricing()).marketingCredits,
+    manualRateInr: await manualCreditRateInr(),
   };
 }
 
 export function createCreditService(payments: {
   creditPaymentLink(clinic: ClinicRecord, packId: CreditPackId, customer: { name: string; email: string }): Promise<string>;
+  manualCreditPaymentLink(
+    clinic: ClinicRecord,
+    credits: number,
+    customer: { name: string; email: string },
+  ): Promise<string>;
   onlinePaymentAvailable(clinic: ClinicRecord): boolean;
 }) {
   async function ownClinic(staff: StaffRecord) {
@@ -130,11 +142,18 @@ export function createCreditService(payments: {
       return { ...(await creditSummary(clinic)), onlinePaymentAvailable: payments.onlinePaymentAvailable(clinic) };
     },
 
-    async buy(staff: StaffRecord, packId: CreditPackId) {
+    async buy(staff: StaffRecord, input: { packId?: CreditPackId; credits?: number }) {
       if (staff.role !== "owner") throw new AppError(403, "Only the clinic owner can buy credits");
       const clinic = await ownClinic(staff);
-      await creditPack(packId);
-      return { url: await payments.creditPaymentLink(clinic, packId, { name: staff.name, email: staff.email }) };
+      const customer = { name: staff.name, email: staff.email };
+      if (input.packId && input.credits == null) {
+        await creditPack(input.packId);
+        return { url: await payments.creditPaymentLink(clinic, input.packId, customer) };
+      }
+      if (input.credits != null && !input.packId) {
+        return { url: await payments.manualCreditPaymentLink(clinic, input.credits, customer) };
+      }
+      throw new AppError(400, "Choose a credit pack or enter a custom credit amount");
     },
 
     async forAdmin(staff: StaffRecord, clinicId: string) {

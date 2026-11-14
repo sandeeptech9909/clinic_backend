@@ -25,5 +25,7 @@ export const creditSummarySchema = z.object({
   ),
   packs: z.array(z.object({ id: creditPackIdSchema, credits: z.number(), priceInr: z.number() })),
   marketingCredits: z.number(),
+  /** ₹ per credit for custom / manual top-ups (higher than bulk pack rates). */
+  manualRateInr: z.number(),
   onlinePaymentAvailable: z.boolean(),
 });

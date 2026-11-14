@@ -16,13 +16,20 @@ export function registerCreditsRoutes(app: AppInstance, controller: CreditsContr
     "/clinic/credits/payment-link",
     {
       schema: {
-        body: z.object({ packId: creditPackIdSchema }),
+        body: z
+          .object({
+            packId: creditPackIdSchema.optional(),
+            credits: z.number().int().min(500).max(100_000).optional(),
+          })
+          .refine((body) => Boolean(body.packId) !== Boolean(body.credits), {
+            message: "Choose a pack or a custom credit amount",
+          }),
         response: { 200: z.object({ url: z.string() }) },
       },
     },
     async (request) => {
       await assertRateLimit(`billing:ip:${clientIp(request)}`, 12, 10 * 60_000);
-      return controller.buy(request.headers.authorization, request.body.packId);
+      return controller.buy(request.headers.authorization, request.body);
     },
   );
 }

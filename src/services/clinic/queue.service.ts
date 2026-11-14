@@ -841,7 +841,7 @@ export function createQueueService(
     },
 
     async patients(staff: StaffRecord, query: string) {
-      assertDesk(staff);
+      assertClinicStaff(staff);
       return (await searchPatients(clinicOf(staff), query)).map((patient) => ({
         id: patient.id,
         name: patient.name,
@@ -854,7 +854,7 @@ export function createQueueService(
     },
 
     async patientsByPhone(staff: StaffRecord, rawPhone: string) {
-      assertDesk(staff);
+      assertClinicStaff(staff);
       const clinic = await findClinicById(clinicOf(staff));
       const phone = toE164(rawPhone, clinic?.country || "IN");
       const patients = [...(await findPatientsByPhone(clinicOf(staff), phone))].sort((a, b) =>
@@ -898,7 +898,7 @@ export function createQueueService(
     },
 
     async patientDetail(staff: StaffRecord, patientId: string) {
-      assertDesk(staff);
+      assertClinicStaff(staff);
       const patient = await findPatient(clinicOf(staff), patientId);
       if (!patient) throw new AppError(404, "Patient not found");
       await recordPatientView(staff, patient.id);
@@ -1238,6 +1238,13 @@ async function doctorForStaff(staff: StaffRecord, doctorId: string) {
 
 function assertDesk(staff: StaffRecord) {
   if (staff.role === "doctor") throw new AppError(403, "Reception or the owner can do that");
+}
+
+/** Owner, reception, and doctors may search/view the patient list (masked phones). */
+function assertClinicStaff(staff: StaffRecord) {
+  if (staff.role !== "owner" && staff.role !== "receptionist" && staff.role !== "doctor") {
+    throw new AppError(403, "Sign in to the clinic desk to do that");
+  }
 }
 
 function assertDeskPaymentMode(

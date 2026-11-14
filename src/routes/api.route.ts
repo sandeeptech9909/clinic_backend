@@ -28,7 +28,12 @@ import { createUploadController } from "../controllers/clinic/upload.controller.
 import { createUploadService } from "../services/clinic/upload.service.ts";
 import { createBillingController } from "../controllers/clinic/billing.controller.ts";
 import { createBillingService } from "../services/clinic/billing.service.ts";
-import { createCreditPaymentLink, createPaymentService, onlinePaymentAvailable } from "../services/clinic/payment.service.ts";
+import {
+  createCreditPaymentLink,
+  createManualCreditPaymentLink,
+  createPaymentService,
+  onlinePaymentAvailable,
+} from "../services/clinic/payment.service.ts";
 import { createCreditService } from "../services/clinic/credit.service.ts";
 import { createCreditsController } from "../controllers/clinic/credits.controller.ts";
 import { createAdminCreditsController } from "../controllers/admin/admin-credits.controller.ts";
@@ -94,7 +99,11 @@ export function registerApiRoutes(app: AppInstance, services: Services) {
   const inboxCtrl = createInboxController(createInboxService(), actor);
   const staffCtrl = createStaffController(createStaffService(), actor);
   const adminInboxCtrl = createAdminInboxController(createAdminInboxService(), actor);
-  const creditService = createCreditService({ creditPaymentLink: createCreditPaymentLink, onlinePaymentAvailable });
+  const creditService = createCreditService({
+    creditPaymentLink: createCreditPaymentLink,
+    manualCreditPaymentLink: createManualCreditPaymentLink,
+    onlinePaymentAvailable,
+  });
   const creditsCtrl = createCreditsController(creditService, actor);
   const adminCreditsCtrl = createAdminCreditsController(creditService, actor);
   const pricingService = createPricingService();

@@ -205,11 +205,21 @@ export const DEFAULT_AUTOMATION: ClinicAutomation = Object.fromEntries(
  * Default extra WhatsApp credit packs. Superadmin can change credits and prices in Admin → Pricing;
  * the ids stay fixed. Each credit must cost more than one Meta utility message (about ₹0.136 with GST).
  */
+/**
+ * Self-serve WhatsApp credit packs (clinic Settings → Buy).
+ * Priced above Meta’s India Utility cost so ClinicTurn keeps margin on top-ups.
+ */
 export const CREDIT_PACKS = [
-  { id: "credits_1k", credits: 1000, priceInr: 249 },
-  { id: "credits_5k", credits: 5000, priceInr: 999 },
-  { id: "credits_20k", credits: 20000, priceInr: 3499 },
+  { id: "credits_1k", credits: 1000, priceInr: 399 },
+  { id: "credits_5k", credits: 5000, priceInr: 1499 },
+  { id: "credits_20k", credits: 20000, priceInr: 4999 },
 ] as const;
+
+/** Manual / custom top-up: clinic picks a count; billed at least this ₹ per credit. */
+export const MANUAL_CREDIT_MIN_INR = 0.35;
+export const MANUAL_CREDIT_MIN = 500;
+export const MANUAL_CREDIT_MAX = 100_000;
+export const MANUAL_CREDIT_STEP = 100;
 
 export type CreditPackId = (typeof CREDIT_PACKS)[number]["id"];
 

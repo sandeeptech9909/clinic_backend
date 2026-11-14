@@ -1,5 +1,9 @@
 import {
   CREDIT_PACKS,
+  MANUAL_CREDIT_MAX,
+  MANUAL_CREDIT_MIN,
+  MANUAL_CREDIT_MIN_INR,
+  MANUAL_CREDIT_STEP,
   MARKETING_CREDIT_COST,
   PLAN_ANNUAL_PRICES,
   PLAN_LIMITS,
@@ -77,6 +81,32 @@ export async function creditPack(id: CreditPackId) {
   const pack = (await currentPricing()).packs.find((row) => row.id === id);
   if (!pack) throw new AppError(400, "Choose a credit pack");
   return pack;
+}
+
+/** ₹ per credit for custom top-ups: at least MANUAL_CREDIT_MIN_INR, else the dearest pack rate. */
+export async function manualCreditRateInr() {
+  const packs = (await currentPricing()).packs;
+  const packRate = Math.max(...packs.map((pack) => pack.priceInr / Math.max(1, pack.credits)), 0);
+  return Math.max(MANUAL_CREDIT_MIN_INR, packRate);
+}
+
+/** Quote a clinic-chosen credit count for Razorpay (rounded up to step). */
+export async function quoteManualCredits(credits: number) {
+  if (!Number.isFinite(credits) || !Number.isInteger(credits)) {
+    throw new AppError(400, "Enter a whole number of credits");
+  }
+  if (credits < MANUAL_CREDIT_MIN || credits > MANUAL_CREDIT_MAX) {
+    throw new AppError(400, `Choose between ${MANUAL_CREDIT_MIN.toLocaleString("en-IN")} and ${MANUAL_CREDIT_MAX.toLocaleString("en-IN")} credits`);
+  }
+  if (credits % MANUAL_CREDIT_STEP !== 0) {
+    throw new AppError(400, `Credits must be in steps of ${MANUAL_CREDIT_STEP}`);
+  }
+  const rate = await manualCreditRateInr();
+  const priceInr = Math.max(1, Math.ceil(credits * rate));
+  if (priceInr / credits < META_COST_INR.utility) {
+    throw new AppError(400, "That credit price is below Meta’s cost — ask ClinicTurn to update pricing");
+  }
+  return { credits, priceInr, rateInr: rate };
 }
 
 /** Credits one message costs: Meta's Marketing category costs far more than Utility. */

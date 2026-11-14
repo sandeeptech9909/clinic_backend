@@ -38,7 +38,12 @@ export function createUploadService(storage: StorageService) {
 
     async doctorPhoto(staff: StaffRecord, doctorId: string, data: string) {
       const clinicId = clinicOf(staff);
-      if (staff.role === "doctor") throw new AppError(403, "Ask the front desk to update doctor photos");
+      if (staff.role === "doctor" && staff.doctorId !== doctorId) {
+        throw new AppError(403, "You can only update your own photo");
+      }
+      if (staff.role !== "owner" && staff.role !== "doctor" && staff.role !== "superadmin") {
+        throw new AppError(403, "Ask the clinic owner to update doctor photos");
+      }
       const doc = await findDoctor(clinicId, doctorId);
       if (!doc) throw new AppError(404, "Doctor not found in your clinic");
 
@@ -60,7 +65,16 @@ export function createUploadService(storage: StorageService) {
 
     async presign(staff: StaffRecord, body: { target: UploadTarget; doctorId?: string; extension?: string }) {
       const clinicId = clinicOf(staff);
-      if (staff.role === "doctor") throw new AppError(403, "Ask the front desk to update images");
+      if (body.target === "doctor_photo") {
+        if (staff.role === "doctor" && body.doctorId && staff.doctorId !== body.doctorId) {
+          throw new AppError(403, "You can only update your own photo");
+        }
+        if (staff.role !== "owner" && staff.role !== "doctor" && staff.role !== "superadmin") {
+          throw new AppError(403, "Ask the clinic owner to update images");
+        }
+      } else if (staff.role === "doctor") {
+        throw new AppError(403, "Ask the front desk to update images");
+      }
       if (!contentTypeForExtension(body.extension ?? "jpg")) {
         throw new AppError(400, "Upload a JPEG, PNG, WebP, or GIF image");
       }

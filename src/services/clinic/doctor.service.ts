@@ -214,7 +214,7 @@ export function createDoctorService(notifications: NotificationService) {
         photoUrl?: string | null;
       },
     ) {
-      assertOwner(staff);
+      assertCanManageDoctor(staff, doctorId);
       const clinicId = clinicOf(staff);
       const existingDoc = await findDoctor(clinicId, doctorId);
       if (!existingDoc) throw new AppError(404, "Doctor not found");
@@ -280,7 +280,7 @@ export function createDoctorService(notifications: NotificationService) {
     },
 
     async addLeave(staff: StaffRecord, doctorId: string, leaveDate: string, reason: string | null) {
-      assertOwner(staff);
+      assertCanManageDoctor(staff, doctorId);
       const doctor = await findDoctor(clinicOf(staff), doctorId);
       if (!doctor) throw new AppError(404, "Doctor not found");
       if (!isValidIsoDate(leaveDate)) throw new AppError(400, "Enter a valid date");
@@ -318,7 +318,7 @@ export function createDoctorService(notifications: NotificationService) {
     },
 
     async deleteLeave(staff: StaffRecord, doctorId: string, leaveDate: string) {
-      assertOwner(staff);
+      assertCanManageDoctor(staff, doctorId);
       const doctor = await findDoctor(clinicOf(staff), doctorId);
       if (!doctor) throw new AppError(404, "Doctor not found");
       await deleteLeave(doctorId, leaveDate);
@@ -381,4 +381,11 @@ const present = presentDoctor;
 
 export function assertOwner(staff: StaffRecord) {
   if (staff.role !== "owner") throw new AppError(403, "Only the owner can change doctors");
+}
+
+/** Owner may manage any doctor; a doctor may manage only their own profile / leave / duty. */
+export function assertCanManageDoctor(staff: StaffRecord, doctorId: string) {
+  if (staff.role === "owner") return;
+  if (staff.role === "doctor" && staff.doctorId === doctorId) return;
+  throw new AppError(403, "Only the clinic owner or this doctor can change that profile");
 }
