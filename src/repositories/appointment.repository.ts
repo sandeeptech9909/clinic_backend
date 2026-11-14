@@ -500,6 +500,7 @@ export async function listPatientVisits(clinicId: string, patientId: string, pho
     timeSlot: row.timeSlot ?? null,
     consultationFee: row.consultationFee ?? null,
     paymentStatus: row.paymentStatus ?? null,
+    paymentMode: row.paymentMode ?? null,
     patientId: row.patientId,
     patientName: patientNames.get(row.patientId) ?? "",
     rescheduledFromDate: row.rescheduledFromDate ?? null,

@@ -21,6 +21,7 @@ export const patientVisitSchema = z.object({
   timeSlot: z.string().nullable().optional(),
   consultationFee: z.number().nullable().optional(),
   paymentStatus: z.string().nullable().optional(),
+  paymentMode: z.string().nullable().optional(),
   patientId: z.string().optional(),
   patientName: z.string().optional(),
   rescheduledFromDate: z.string().nullable().optional(),

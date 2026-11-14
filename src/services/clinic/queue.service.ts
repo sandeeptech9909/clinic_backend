@@ -884,6 +884,7 @@ export function createQueueService(
                 timeSlot: ownVisits[0].timeSlot,
                 consultationFee: ownVisits[0].consultationFee,
                 paymentStatus: ownVisits[0].paymentStatus,
+                paymentMode: ownVisits[0].paymentMode,
                 patientId: ownVisits[0].patientId,
                 patientName: ownVisits[0].patientName,
                 rescheduledFromDate: ownVisits[0].rescheduledFromDate,
