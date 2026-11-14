@@ -3,6 +3,7 @@ import { PLAN_LIMITS, type StaffRecord } from "../../domain.ts";
 import { clinicOf } from "../../lib/access.ts";
 import { AppError } from "../../lib/errors.ts";
 import { hashPassword } from "../../lib/password.ts";
+import { clinicPasswordError } from "../../lib/validation.ts";
 import { findClinicById } from "../../repositories/clinic.repository.ts";
 import { findStaffByEmail, insertStaff, listClinicStaff } from "../../repositories/staff.repository.ts";
 
@@ -40,7 +41,9 @@ export function createStaffService() {
           "Starter includes one doctor and no receptionist login. Move to Pro to add reception staff.",
         );
       }
-      if (input.password.length < 8) throw new AppError(400, "Password needs at least 8 characters");
+      // The same rules as the owner's password: a reception login can see every patient.
+      const weak = clinicPasswordError(input.password);
+      if (weak) throw new AppError(400, weak);
       const email = input.email.trim().toLowerCase();
       if (await findStaffByEmail(email)) throw new AppError(409, "That email is already used");
       const id = randomUUID();

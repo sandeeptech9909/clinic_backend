@@ -691,6 +691,51 @@ export async function sendDailySummaryEmail(input: {
   });
 }
 
+/** Enterprise: last week's numbers for the owner, every Monday morning. */
+export async function sendWeeklyReportEmail(input: {
+  to: string;
+  name: string;
+  clinicName: string;
+  rangeLabel: string;
+  currencySymbol: string;
+  totals: {
+    total: number;
+    done: number;
+    noShow: number;
+    cancelled: number;
+    whatsapp: number;
+    walkIns: number;
+    collected: number;
+    newPatients: number;
+    busiestDay: { label: string; visits: number } | null;
+    doctors: Array<{ name: string; seen: number }>;
+  };
+}): Promise<boolean> {
+  const { totals } = input;
+  const sym = input.currencySymbol;
+  // Only visits that are over count: came (done) or did not (no-show).
+  const showRate = totals.done + totals.noShow > 0 ? Math.round((totals.done / (totals.done + totals.noShow)) * 100) : 100;
+  const lines = [
+    `Visits: ${totals.total} (${totals.whatsapp} booked on WhatsApp, ${totals.walkIns} walk-in)`,
+    `Seen: ${totals.done} · No-shows: ${totals.noShow} · Cancelled: ${totals.cancelled}`,
+    `Turn-up rate: ${showRate}%`,
+    `New patients: ${totals.newPatients}`,
+    `Fees marked paid: ${sym}${totals.collected.toLocaleString("en-IN")}`,
+    ...(totals.busiestDay ? [`Busiest day: ${totals.busiestDay.label} (${totals.busiestDay.visits} visits)`] : []),
+  ];
+  const doctorLines = totals.doctors.map((doctor) => `${doctor.name}: ${doctor.seen} seen`);
+  const html = `<p>Hello ${escapeHtml(input.name)},</p><p>Here is how <strong>${escapeHtml(input.clinicName)}</strong> did last week (${escapeHtml(input.rangeLabel)}).</p><ul>${lines.map((line) => `<li>${escapeHtml(line)}</li>`).join("")}</ul>${doctorLines.length ? `<p><strong>By doctor</strong></p><ul>${doctorLines.map((line) => `<li>${escapeHtml(line)}</li>`).join("")}</ul>` : ""}<p>You can turn this report off in Settings → Automation.</p>`;
+  return dispatchMail({
+    clinicId: null,
+    to: input.to,
+    subject: `${singleLine(input.clinicName)} last week: ${totals.done} seen, ${showRate}% turned up`,
+    template: "daily_summary",
+    html,
+    text: `${input.clinicName}, ${input.rangeLabel}\n${lines.join("\n")}${doctorLines.length ? `\n\nBy doctor\n${doctorLines.join("\n")}` : ""}\nTurn this report off in Settings → Automation.`,
+    storeHtml: false,
+  });
+}
+
 export async function sendSystemAlertEmail(input: { to: string; subject: string; detail: string }): Promise<boolean> {
   const htmlBody = escapeHtml(input.detail).replace(/\n/g, "<br/>");
   return dispatchMail({

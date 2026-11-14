@@ -44,6 +44,9 @@ export type AppointmentRecord = {
   rescheduledFromToken?: number | null;
   rescheduledToDate?: string | null;
   rescheduledToToken?: number | null;
+  /** The patient's last tap on WhatsApp about this visit, for the desk. */
+  patientReply?: PatientReply | null;
+  patientReplyAt?: string | null;
 };
 
 type AppointmentDoc = {
@@ -77,7 +80,12 @@ type AppointmentDoc = {
   rescheduledToToken?: number | null;
   refillDueDate?: string | null;
   refillStatus?: "pending" | "sent" | null;
+  patientReply?: PatientReply | null;
+  patientReplyAt?: string | null;
 };
+
+/** What a patient told the clinic with one tap: coming (confirmed), on the way, or running late. */
+export type PatientReply = "coming" | "on_way" | "late";
 
 type PatientDoc = {
   _id: string;
@@ -144,9 +152,19 @@ async function hydrate(rows: AppointmentDoc[]): Promise<AppointmentRecord[]> {
         rescheduledFromToken: row.rescheduledFromToken ?? null,
         rescheduledToDate: row.rescheduledToDate ?? null,
         rescheduledToToken: row.rescheduledToToken ?? null,
+        patientReply: row.patientReply ?? null,
+        patientReplyAt: row.patientReplyAt ?? null,
       },
     ];
   });
+}
+
+export async function setPatientReply(appointmentId: string, reply: PatientReply) {
+  await collection<AppointmentDoc>("appointments").updateOne(
+    { _id: appointmentId },
+    { $set: { patientReply: reply, patientReplyAt: new Date().toISOString() } },
+    mongoOptions(),
+  );
 }
 
 export async function recordFollowUp(
@@ -600,7 +618,7 @@ export async function latestNoShowForPhone(
   clinicId: string,
   phone: string,
   fromDate: string,
-  status: "no_show" | "cancelled" = "no_show",
+  status: "no_show" | "cancelled" | "done" = "no_show",
 ) {
   const patients = await collection<PatientDoc>("patients")
     .find({ clinicId, phoneE164: phone, deletedAt: null }, mongoOptions())

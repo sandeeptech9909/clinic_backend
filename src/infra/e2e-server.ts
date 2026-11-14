@@ -43,3 +43,22 @@ async function stop() {
 for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => void stop().finally(() => process.exit(0)));
 
 await import("../server.ts");
+
+// The seeded doctors work Monday to Saturday mornings. Tests must not depend on the day or hour
+// they run, so in this throwaway database every doctor works every day, all day.
+const { collection } = await import("../db/database.ts");
+const { replaceSchedules } = await import("../repositories/doctor.repository.ts");
+for (let attempt = 0; attempt < 50; attempt += 1) {
+  const doctors = await collection<{ _id: string }>("doctors").find({}).toArray().catch(() => []);
+  if (doctors.length > 0) {
+    for (const doctor of doctors) {
+      await replaceSchedules(
+        doctor._id,
+        [0, 1, 2, 3, 4, 5, 6].map((weekday) => ({ weekday, startTime: "00:00", endTime: "23:59", maxTokens: 200 })),
+      );
+    }
+    console.log(`[e2e] ${doctors.length} doctors open every day, all day`);
+    break;
+  }
+  await new Promise((done) => setTimeout(done, 200));
+}

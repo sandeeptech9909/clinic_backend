@@ -60,6 +60,41 @@ const BTN_CANCEL = { type: "QUICK_REPLY" as const, text: "Cancel visit" };
 const BTN_CHANGE = { type: "QUICK_REPLY" as const, text: "Change date" };
 const BTN_REBOOK = { type: "QUICK_REPLY" as const, text: "Book again" };
 const BTN_STOP = { type: "QUICK_REPLY" as const, text: "Stop reminders" };
+const BTN_LOCATION = { type: "QUICK_REPLY" as const, text: "Clinic location" };
+const BTN_ON_WAY = { type: "QUICK_REPLY" as const, text: "On my way" };
+const BTN_LATE = { type: "QUICK_REPLY" as const, text: "Running late" };
+const BTN_WILL_COME = { type: "QUICK_REPLY" as const, text: "I will come" };
+const BTN_COMING = { type: "QUICK_REPLY" as const, text: "Coming now" };
+const BTN_FIVE_MIN = { type: "QUICK_REPLY" as const, text: "Need 5 minutes" };
+const BTN_FOLLOW_UP = { type: "QUICK_REPLY" as const, text: "Book follow-up" };
+const BTN_ASK = { type: "QUICK_REPLY" as const, text: "Ask the clinic" };
+const BTN_BOOK = { type: "QUICK_REPLY" as const, text: "Book a visit" };
+const BTN_RATE_GREAT = { type: "QUICK_REPLY" as const, text: "Excellent" };
+const BTN_RATE_GOOD = { type: "QUICK_REPLY" as const, text: "Good" };
+const BTN_RATE_BAD = { type: "QUICK_REPLY" as const, text: "Not happy" };
+
+/**
+ * The English label on every template button, and the bot keyword a tap on it sends.
+ * Meta sends the label back as the reply text, so these must match the buttons exactly.
+ */
+export const TEMPLATE_BUTTON_KEYWORDS: Record<string, string> = {
+  "cancel visit": "cancel",
+  "change date": "change",
+  "book again": "rebook",
+  "stop reminders": "stop",
+  "clinic location": "location",
+  "on my way": "onway",
+  "i will come": "onway",
+  "coming now": "onway",
+  "running late": "late",
+  "need 5 minutes": "late",
+  "book follow-up": "followup",
+  "ask the clinic": "help",
+  "book a visit": "book",
+  excellent: "rate_great",
+  good: "rate_good",
+  "not happy": "rate_bad",
+};
 
 export const TEMPLATE_CATALOG: CatalogTemplate[] = [
   {
@@ -81,10 +116,10 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
         "Time: {{4}}",
         "Queue number: {{5}}",
         "",
-        "Please arrive a little early. Tap below if you need to change this visit.",
+        "Please arrive 10 minutes early. Use the buttons below to cancel, change the date, or get directions.",
       ].join("\n"),
       examples: ["Asha Shah", "Dr Mehta", "12 Nov 2026", "10:00 AM - 10:30 AM", "12"],
-      buttons: [BTN_CANCEL, BTN_CHANGE],
+      buttons: [BTN_CANCEL, BTN_CHANGE, BTN_LOCATION],
     },
     // Sender passes [name, doctor, date, time, queue]. Live Meta still has 4 vars.
     toLiveParams: (p) => {
@@ -118,9 +153,10 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
         "Live queue:",
         "{{4}}",
         "",
-        "Thank you.",
+        "Tap below so the desk knows you are coming.",
       ].join("\n"),
       examples: ["Asha", "2", "Dr Mehta", QUEUE_LINK],
+      buttons: [BTN_ON_WAY, BTN_LATE, BTN_CANCEL],
     },
     outreach: false,
     mustHave: true,
@@ -146,10 +182,10 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
         "Open your live queue here:",
         "{{4}}",
         "",
-        "Tap below if you need to cancel or change this visit.",
+        "Tap a button below to let the clinic know.",
       ].join("\n"),
       examples: ["Asha", "Dr Mehta", "12", QUEUE_LINK],
-      buttons: [BTN_CANCEL, BTN_CHANGE],
+      buttons: [BTN_ON_WAY, BTN_CHANGE, BTN_CANCEL],
     },
     outreach: false,
     mustHave: true,
@@ -172,10 +208,10 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
         "Doctor: {{2}}",
         "Queue number: {{3}}",
         "",
-        "Please keep this time free. Tap below if you cannot attend.",
+        "Please confirm with a tap below, or change the date if you cannot come.",
       ].join("\n"),
       examples: ["13 Nov 2026", "Dr Mehta", "12"],
-      buttons: [BTN_CANCEL, BTN_CHANGE],
+      buttons: [BTN_WILL_COME, BTN_CHANGE, BTN_CANCEL],
     },
     outreach: false,
     mustHave: true,
@@ -200,9 +236,10 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
         "Doctor: {{2}}",
         "Queue number: {{3}}",
         "",
-        "The doctor is ready for you.",
+        "The doctor is ready for you. Tap below if you need a few minutes.",
       ].join("\n"),
       examples: ["Asha", "Dr Mehta", "12"],
+      buttons: [BTN_COMING, BTN_FIVE_MIN],
     },
     outreach: false,
     mustHave: false,
@@ -249,9 +286,12 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
         "Doctor {{1}} is running about {{2}} minutes late.",
         "",
         "Your queue number {{3}} is unchanged.",
-        "We will update you when it is your turn.",
+        "We will message you again when your turn is close.",
+        "",
+        "Tap below if this time no longer suits you.",
       ].join("\n"),
       examples: ["Dr Mehta", "20", "12"],
+      buttons: [BTN_CHANGE, BTN_CANCEL],
     },
     outreach: false,
     mustHave: false,
@@ -272,10 +312,10 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
         "",
         "Doctor {{1}} will not be available on {{2}}.",
         "",
-        "Please pick another day for your visit using the buttons below.",
+        "Please choose another day using the button below, or cancel the visit.",
       ].join("\n"),
       examples: ["Dr Mehta", "14 Nov 2026"],
-      buttons: [BTN_CHANGE, BTN_REBOOK],
+      buttons: [BTN_CHANGE, BTN_CANCEL],
     },
     outreach: false,
     mustHave: false,
@@ -301,6 +341,7 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
         "Please go to the consultation room now.",
       ].join("\n"),
       examples: ["Asha", "Mehta", "Dr Shah", "3"],
+      buttons: [BTN_ON_WAY],
     },
     outreach: false,
     mustHave: false,
@@ -335,7 +376,7 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
         "Notes:",
         "{{5}}",
         "",
-        "Please contact the clinic if you have any questions.",
+        "Questions about your medicines? Tap Ask the clinic.",
       ].join("\n"),
       examples: [
         "City Clinic",
@@ -344,6 +385,7 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
         "Paracetamol 500mg twice daily 5 days",
         `Follow-up in 7 days. PDF: ${RX_LINK}`,
       ],
+      buttons: [BTN_FOLLOW_UP, BTN_ASK],
     },
     outreach: false,
     mustHave: false,
@@ -365,12 +407,14 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
         "Namaste {{1}},",
         "How was your consultation with Dr. {{2}} today?",
         "",
-        "Please rate your experience here:",
+        "Tap a button below to rate your visit.",
+        "You can also leave a review here:",
         "{{3}}",
         "",
         "Thank you for your feedback.",
       ].join("\n"),
       examples: ["Asha", "Mehta", "https://g.page/r/example/review"],
+      buttons: [BTN_RATE_GREAT, BTN_RATE_GOOD, BTN_RATE_BAD],
     },
     outreach: false,
     mustHave: false,
@@ -394,13 +438,13 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
         "",
         "Notes: {{3}}",
         "",
-        "Book your slot here:",
+        "Tap Book follow-up, or book here:",
         "{{4}}",
         "",
         "We look forward to seeing you.",
       ].join("\n"),
       examples: ["Asha", "Mehta", "Routine Health Review", BOOK_LINK],
-      buttons: [BTN_STOP],
+      buttons: [BTN_FOLLOW_UP, BTN_STOP],
     },
     outreach: false,
     mustHave: false,
@@ -454,7 +498,7 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
         "Tap below to stop these reminders.",
       ].join("\n"),
       examples: ["Asha", "Mehta", BOOK_LINK],
-      buttons: [BTN_STOP],
+      buttons: [BTN_BOOK, BTN_STOP],
     },
     outreach: true,
     mustHave: false,
@@ -482,13 +526,36 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
         "Tap below to stop these reminders.",
       ].join("\n"),
       examples: ["Asha", "City Clinic", BOOK_LINK],
-      buttons: [BTN_STOP],
+      buttons: [BTN_BOOK, BTN_STOP],
     },
     outreach: true,
     mustHave: false,
     trigger: "Patient's recall date arrives (automation switch)",
     group: "outreach",
     usedIn: "Chronic recall cron",
+  },
+  {
+    name: "doctor_brief",
+    switchKey: "doctorBrief",
+    category: "UTILITY",
+    body: [
+      "*Good morning, {{1}}*",
+      "",
+      "Clinic: {{2}}",
+      "Visits booked today: {{3}}",
+      "First visit: {{4}}",
+      "",
+      "Your live queue:",
+      "{{5}}",
+      "",
+      "Have a good day.",
+    ].join("\n"),
+    examples: ["Dr Mehta", "City Clinic", "12", "9:00 AM", QUEUE_LINK],
+    outreach: false,
+    mustHave: false,
+    trigger: "An hour before the doctor's first shift (Enterprise)",
+    group: "visit_ops",
+    usedIn: "Morning brief to each doctor's own WhatsApp",
   },
 ];
 

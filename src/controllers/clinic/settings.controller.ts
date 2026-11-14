@@ -6,6 +6,8 @@ type ActorFn = (header: string | undefined) => Promise<StaffRecord>;
 
 export function createSettingsController(auth: AuthService, actor: ActorFn) {
   return {
+    /** The signed-in staff member, for routes that call a service directly. */
+    actor,
     updateSettings: async (
       header: string | undefined,
       body: {

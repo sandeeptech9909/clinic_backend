@@ -2,6 +2,8 @@ export type WhatsAppInbound = {
   id: string;
   from: string;
   text: { body: string };
+  /** What the patient saw on a tapped button, for the desk's message log (the bot reads `text`). */
+  label?: string;
   /** "text" for anything the bot can read (typed text, a tapped button or list row). */
   kind?: InboundKind;
   phoneNumberId?: string;
@@ -68,9 +70,21 @@ function inboundText(message: object): string | undefined {
     const button = "button_reply" in interactive ? interactive.button_reply : undefined;
     const list = "list_reply" in interactive ? interactive.list_reply : undefined;
     const reply = button ?? list;
+    // An action button carries its meaning in the id, so a Hindi or Gujarati title still works.
+    if (reply && typeof reply === "object" && "id" in reply && typeof reply.id === "string" && reply.id.startsWith("kw:")) {
+      return reply.id.slice(3);
+    }
     if (reply && typeof reply === "object" && "title" in reply && typeof reply.title === "string") return reply.title;
   }
   return undefined;
+}
+
+/** The title of a tapped bot button, when the bot reads its id instead. */
+function tappedTitle(message: object): string | undefined {
+  if (!("interactive" in message) || !message.interactive || typeof message.interactive !== "object") return undefined;
+  const interactive = message.interactive;
+  const reply = ("button_reply" in interactive ? interactive.button_reply : undefined) ?? ("list_reply" in interactive ? interactive.list_reply : undefined);
+  return reply && typeof reply === "object" && "title" in reply && typeof reply.title === "string" ? reply.title : undefined;
 }
 
 function collect(value: unknown, messages: WhatsAppInbound[], statuses: WhatsAppStatus[]) {
@@ -93,10 +107,12 @@ function collect(value: unknown, messages: WhatsAppInbound[], statuses: WhatsApp
       const body = inboundText(message);
       const media = body ? undefined : mediaKind(message);
       if (!body && !media) continue;
+      const label = tappedTitle(message);
       messages.push({
         id: message.id,
         from: message.from,
         text: { body: body ?? MEDIA_LABELS[media ?? "other"] },
+        ...(label && label !== body ? { label } : {}),
         kind: media ?? "text",
         phoneNumberId,
         displayPhoneNumber,

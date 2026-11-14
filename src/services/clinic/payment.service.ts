@@ -4,7 +4,7 @@ import { creditPack, planPrice, quoteManualCredits } from "../pricing/pricing.se
 import { clinicOf } from "../../lib/access.ts";
 import { AppError } from "../../lib/errors.ts";
 import { findClinicById, type ClinicRecord } from "../../repositories/clinic.repository.ts";
-import { claimPaymentPaid, findPayment, insertPayment, markPaymentMismatch } from "../../repositories/payment.repository.ts";
+import { claimPaymentPaid, findPayment, insertPayment, markPaymentMismatch, releasePaymentClaim } from "../../repositories/payment.repository.ts";
 import { addCredits } from "../../repositories/credit.repository.ts";
 import { applyPaidPlan } from "./plan-activation.ts";
 
@@ -148,21 +148,28 @@ export function createPaymentService() {
       }
       const paymentId = parsed.payload?.payment?.entity?.id ?? null;
       if (!(await claimPaymentPaid(row.id, paymentId))) return { ok: true as const };
-      if (row.kind === "credits") {
-        await addCredits({
-          clinicId: row.clinicId,
-          credits: row.credits,
-          kind: "purchase",
-          amountInr: row.amountPaise / 100,
-          note: paymentId ? `Razorpay ${paymentId}` : "Razorpay",
-          by: "razorpay",
+      try {
+        if (row.kind === "credits") {
+          await addCredits({
+            clinicId: row.clinicId,
+            credits: row.credits,
+            kind: "purchase",
+            amountInr: row.amountPaise / 100,
+            note: paymentId ? `Razorpay ${paymentId}` : "Razorpay",
+            by: "razorpay",
+          });
+          return { ok: true as const };
+        }
+        await applyPaidPlan(row.clinicId, row.plan, row.months, "Paid online", {
+          amount: row.amountPaise / 100,
+          ref: paymentId ?? row.id,
         });
-        return { ok: true as const };
+      } catch (error) {
+        // The money is taken: never leave the link "paid" with nothing given. Reopen the claim and
+        // fail the request, so Razorpay redelivers the event and the next try applies it.
+        await releasePaymentClaim(row.id);
+        throw error;
       }
-      await applyPaidPlan(row.clinicId, row.plan, row.months, "Paid online", {
-        amount: row.amountPaise / 100,
-        ref: paymentId ?? row.id,
-      });
       return { ok: true as const };
     },
   };

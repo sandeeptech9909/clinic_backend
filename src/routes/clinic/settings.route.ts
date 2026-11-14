@@ -1,5 +1,6 @@
 import { z } from "zod/v4";
 import type { AppInstance } from "../types.ts";
+import { createWhatsAppConnectionService } from "../../services/clinic/whatsapp-connection.service.ts";
 import { optionalHttpUrl, timeZoneField } from "../../lib/validation.ts";
 import { automationPatchSchema, settingsResponseSchema } from "../../schemas/clinic/auth.schema.ts";
 import type { createSettingsController } from "../../controllers/clinic/settings.controller.ts";
@@ -63,5 +64,27 @@ export function registerSettingsRoutes(app: AppInstance, controller: SettingsCon
       },
     },
     async (request) => controller.choosePlan(request.headers.authorization, request.body.plan),
+  );
+
+  // Enterprise: does ClinicTurn reach the clinic's own WhatsApp number? Checked against Meta before saving.
+  const connection = createWhatsAppConnectionService();
+  app.post(
+    "/settings/whatsapp/check",
+    {
+      schema: {
+        body: z.object({ phoneNumberId: z.string().max(40).optional() }),
+        response: {
+          200: z.object({
+            ok: z.boolean(),
+            message: z.string(),
+            displayPhone: z.string().nullable(),
+            verifiedName: z.string().nullable(),
+            nameStatus: z.string().nullable(),
+            qualityRating: z.string().nullable(),
+          }),
+        },
+      },
+    },
+    async (request) => connection.check(await controller.actor(request.headers.authorization), request.body.phoneNumberId),
   );
 }

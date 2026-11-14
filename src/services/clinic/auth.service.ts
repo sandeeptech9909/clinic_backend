@@ -105,10 +105,6 @@ export function createAuthService(secret: string) {
         await verifyDecoyPassword(password);
         throw new AppError(401, "Email or password is wrong");
       }
-      if (staff.deletedAt) {
-        await verifyDecoyPassword(password);
-        throw new AppError(403, "This login has been removed. Ask ClinicTurn to restore it.");
-      }
       // Unfinished signup uses a random hash the owner never chose — do not pretend the password is wrong.
       if (!staff.passwordSet) {
         await verifyDecoyPassword(password);
@@ -122,6 +118,10 @@ export function createAuthService(secret: string) {
       if (!passwordOk) {
         if (!staff.passwordHash) await verifyDecoyPassword(password);
         throw new AppError(401, "Email or password is wrong");
+      }
+      // Only someone who knows the password learns that the login was removed.
+      if (staff.deletedAt) {
+        throw new AppError(403, "This login has been removed. Ask ClinicTurn to restore it.");
       }
       if (staff.role !== "superadmin" && staff.clinicId) {
         const clinic = await findClinicById(staff.clinicId);
@@ -379,6 +379,10 @@ export function createAuthService(secret: string) {
         }
         if (input.whatsappPhoneNumberId !== undefined) {
           const phoneNumberId = text(input.whatsappPhoneNumberId);
+          // A new own number is Enterprise; a Pro clinic that already has one keeps it.
+          if (phoneNumberId && phoneNumberId !== existing.whatsappPhoneNumberId && !limits.allowOwnWhatsAppNumber) {
+            throw new AppError(403, "Connecting the clinic's own WhatsApp number is part of the Enterprise plan.");
+          }
           // Inbound messages route by this id, so claiming someone else's line would take their patients.
           if (phoneNumberId) {
             const holder = await findClinicByWhatsappPhoneNumberId(phoneNumberId);
@@ -476,6 +480,9 @@ export function createAuthService(secret: string) {
           allowDeskUpi: limits.allowDeskUpi,
           allowDeskCard: limits.allowDeskCard,
           allowPrioritySupport: limits.allowPrioritySupport,
+          allowOwnWhatsAppNumber: limits.allowOwnWhatsAppNumber,
+          allowAdvancedAutomation: limits.allowAdvancedAutomation,
+          allowReports: limits.allowReports,
           allowStaffInbox: limits.allowStaffInbox,
           allowReceptionistLogins: limits.allowReceptionistLogins,
           monthlyPrice: pricing.plans[clinic.plan || "starter"].monthly,

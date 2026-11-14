@@ -103,36 +103,40 @@ export function templateBody(message: OutboundMessage, language: string) {
   };
 }
 
-/** Meta allows up to 3 buttons (20 characters) or 10 list rows (24 characters). */
+/** Meta allows up to 3 buttons (20 characters) or 10 list rows (24 characters, 72 for the description). */
 export function interactiveBody(message: OutboundMessage) {
-  const options = message.interactive?.options ?? [];
-  const body = { text: (message.interactive?.prompt ?? message.text).slice(0, 1024) };
-  const action =
-    options.length <= 3
-      ? {
-          type: "button",
-          action: {
-            buttons: options.map((title, index) => ({
-              type: "reply",
-              reply: { id: `opt_${index + 1}`, title: title.slice(0, 20) },
+  const reply = message.interactive;
+  const options = (reply?.options ?? []).slice(0, 10).map((option, index) =>
+    typeof option === "string"
+      ? { id: `opt_${index + 1}`, title: option, description: undefined }
+      : { id: option.id.slice(0, 200), title: option.title, description: option.description },
+  );
+  const body = { text: (reply?.prompt ?? message.text).slice(0, 1024) };
+  const header = reply?.header?.trim() ? { header: { type: "text", text: reply.header.trim().slice(0, 60) } } : {};
+  const footer = reply?.footer?.trim() ? { footer: { text: reply.footer.trim().slice(0, 60) } } : {};
+  const useButtons = options.length <= 3 && options.every((option) => !option.description);
+  const action = useButtons
+    ? {
+        buttons: options.map((option) => ({ type: "reply", reply: { id: option.id, title: option.title.slice(0, 20) } })),
+      }
+    : {
+        button: (reply?.button ?? "Choose").slice(0, 20),
+        sections: [
+          {
+            rows: options.map((option) => ({
+              id: option.id,
+              title: option.title.slice(0, 24),
+              ...(option.description ? { description: option.description.slice(0, 72) } : {}),
             })),
           },
-        }
-      : {
-          type: "list",
-          action: {
-            button: "Choose",
-            sections: [
-              { rows: options.slice(0, 10).map((title, index) => ({ id: `opt_${index + 1}`, title: title.slice(0, 24) })) },
-            ],
-          },
-        };
+        ],
+      };
   return {
     messaging_product: "whatsapp",
     recipient_type: "individual",
     to: digits(message.to),
     type: "interactive",
-    interactive: { type: action.type, body, action: action.action },
+    interactive: { type: useButtons ? "button" : "list", ...header, body, ...footer, action },
   };
 }
 

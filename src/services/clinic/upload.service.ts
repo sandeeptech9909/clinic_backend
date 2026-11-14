@@ -65,8 +65,11 @@ export function createUploadService(storage: StorageService) {
 
     async presign(staff: StaffRecord, body: { target: UploadTarget; doctorId?: string; extension?: string }) {
       const clinicId = clinicOf(staff);
+      // A doctor photo always belongs to one doctor; a doctor login can only mean their own.
+      const doctorId = body.target === "doctor_photo" ? (body.doctorId ?? (staff.role === "doctor" ? staff.doctorId ?? undefined : undefined)) : body.doctorId;
       if (body.target === "doctor_photo") {
-        if (staff.role === "doctor" && body.doctorId && staff.doctorId !== body.doctorId) {
+        if (!doctorId) throw new AppError(400, "Choose the doctor this photo is for");
+        if (staff.role === "doctor" && staff.doctorId !== doctorId) {
           throw new AppError(403, "You can only update your own photo");
         }
         if (staff.role !== "owner" && staff.role !== "doctor" && staff.role !== "superadmin") {
@@ -79,12 +82,12 @@ export function createUploadService(storage: StorageService) {
         throw new AppError(400, "Upload a JPEG, PNG, WebP, or GIF image");
       }
 
-      if (body.target === "doctor_photo" && body.doctorId) {
-        const doc = await findDoctor(clinicId, body.doctorId);
+      if (body.target === "doctor_photo" && doctorId) {
+        const doc = await findDoctor(clinicId, doctorId);
         if (!doc) throw new AppError(404, "Doctor not found in your clinic");
       }
 
-      return storage.getPresignedUploadUrl(clinicId, body.target, body.doctorId, body.extension || "jpg");
+      return storage.getPresignedUploadUrl(clinicId, body.target, doctorId, body.extension || "jpg");
     },
   };
 }

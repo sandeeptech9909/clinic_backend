@@ -34,6 +34,7 @@ import type { NotificationService } from "../whatsapp/notification.service.ts";
 import { outreachFlagOn } from "../../whatsapp/template-catalog.ts";
 import { sendPlanExpiryNotices } from "./plan-expiry.ts";
 import { purgeAbandonedUnverifiedSignups } from "./purge-unverified-signups.ts";
+import { runEnterpriseAutomations } from "./enterprise-automations.ts";
 
 /** Someone who booked a moment ago just got a confirmation. A reminder on top of it is noise. */
 const REMINDER_MIN_LEAD_MS = 2 * 60 * 60 * 1000;
@@ -57,6 +58,7 @@ async function runClinic(notifications: NotificationService, clinicId: string, n
   if (!isTrialExpired(clinic, now)) {
     await sendClinicMessages(notifications, clinic, local, now);
     await sendDailySummary(clinic, local);
+    await runEnterpriseAutomations(notifications, clinic, local, now);
   }
   await purgeClinicRetention(clinic.id, clinic.retentionDays, now);
 }

@@ -106,6 +106,15 @@ export type PlanLimits = {
   allowStaffInbox: boolean;
   /** Extra front-desk logins. Starter stays owner plus one doctor. */
   allowReceptionistLogins: boolean;
+  /**
+   * Enterprise: setting up the clinic's own WhatsApp Business number (its name on every chat).
+   * Pro clinics that already had one keep it; only new setups need Enterprise.
+   */
+  allowOwnWhatsAppNumber: boolean;
+  /** Enterprise: weekly owner report, doctors' morning brief, and long-wait alerts. */
+  allowAdvancedAutomation: boolean;
+  /** Enterprise: visit reports and CSV export. */
+  allowReports: boolean;
 };
 
 /** Default monthly prices. The live prices are in the pricing store (Admin → Pricing). */
@@ -129,6 +138,9 @@ export const PLAN_LIMITS: Record<ClinicPlan, PlanLimits> = {
     allowPrioritySupport: false,
     allowStaffInbox: false,
     allowReceptionistLogins: false,
+    allowOwnWhatsAppNumber: false,
+    allowAdvancedAutomation: false,
+    allowReports: false,
   },
   pro: {
     label: "Pro",
@@ -144,6 +156,9 @@ export const PLAN_LIMITS: Record<ClinicPlan, PlanLimits> = {
     allowPrioritySupport: false,
     allowStaffInbox: true,
     allowReceptionistLogins: true,
+    allowOwnWhatsAppNumber: false,
+    allowAdvancedAutomation: false,
+    allowReports: false,
   },
   enterprise: {
     label: "Enterprise",
@@ -158,6 +173,9 @@ export const PLAN_LIMITS: Record<ClinicPlan, PlanLimits> = {
     allowPrioritySupport: true,
     allowStaffInbox: true,
     allowReceptionistLogins: true,
+    allowOwnWhatsAppNumber: true,
+    allowAdvancedAutomation: true,
+    allowReports: true,
   },
 };
 
@@ -193,6 +211,10 @@ export const AUTOMATION_KEYS = [
   "refillReminders",
   "chronicRecalls",
   "dailySummary",
+  // Enterprise automations.
+  "weeklyReport",
+  "doctorBrief",
+  "longWaitAlert",
 ] as const;
 
 export type ClinicAutomation = Record<(typeof AUTOMATION_KEYS)[number], boolean>;

@@ -1,3 +1,4 @@
+import type { InteractiveReply } from "../../whatsapp/provider.ts";
 import { UnrecoverableError } from "bullmq";
 import { findAppointment } from "../../repositories/appointment.repository.ts";
 import { findClinicById } from "../../repositories/clinic.repository.ts";
@@ -68,7 +69,8 @@ export function createNotificationService(
       to: string;
       text: string;
       appointmentId?: string | null;
-      interactive?: { prompt: string; options: string[] } | null;
+      interactive?: InteractiveReply | null;
+      author?: "desk" | null;
     }) {
       return enqueueOutbound({
         clinicId: input.clinicId,
@@ -77,6 +79,7 @@ export function createNotificationService(
         body: input.text,
         to: input.to,
         interactive: input.interactive ?? null,
+        author: input.author ?? null,
       });
     },
     async deliverQueued(clinicId?: string) {

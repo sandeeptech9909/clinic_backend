@@ -18,6 +18,8 @@ import { createSettingsController } from "../controllers/clinic/settings.control
 import { createDoctorController } from "../controllers/clinic/doctor.controller.ts";
 import { createQueueController } from "../controllers/clinic/queue.controller.ts";
 import { createPatientController } from "../controllers/clinic/patient.controller.ts";
+import { registerReportRoutes } from "./clinic/reports.route.ts";
+import { createReportService } from "../services/clinic/report.service.ts";
 import { createPatientPrivacyService } from "../services/clinic/patient-privacy.service.ts";
 import { createMessageController } from "../controllers/clinic/message.controller.ts";
 import { createPublicQueueController } from "../controllers/public/public-queue.controller.ts";
@@ -146,6 +148,8 @@ export function registerApiRoutes(app: AppInstance, services: Services) {
     templates: clinicTemplatesCtrl,
     credits: creditsCtrl,
   });
+
+  registerReportRoutes(app, createReportService(), actor);
 
   // Public Queue
   registerPublicQueueRoutes(app, publicQueueCtrl);

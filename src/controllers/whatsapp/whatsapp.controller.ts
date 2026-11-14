@@ -19,6 +19,7 @@ export function createWhatsAppController(
         text: { body: string };
         phoneNumberId?: string;
         displayPhoneNumber?: string;
+        label?: string;
         kind?: string;
       }>;
       statuses?: Array<{
@@ -36,6 +37,7 @@ export function createWhatsAppController(
           await bot.handle(message.from, message.text.body, message.id, {
             phoneNumberId: message.phoneNumberId,
             displayPhoneNumber: message.displayPhoneNumber,
+            label: message.label,
           }, message.kind ?? "text"),
         );
       }

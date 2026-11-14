@@ -7,8 +7,29 @@ export type OutboundMessage = {
   text: string;
   fromPhoneNumberId?: string;
   /** Tappable choices. `text` still lists them, for phones or errors that fall back to plain text. */
-  interactive?: { prompt: string; options: string[] };
+  interactive?: InteractiveReply;
 };
+
+/**
+ * A tappable choice. A plain string is a numbered answer ("2. Tue 3 Nov"); an object with an
+ * `id` starting `kw:` is an action the bot reads by id, whatever language the title is in.
+ */
+export type ReplyOption = string | { id: string; title: string; description?: string };
+
+export type InteractiveReply = {
+  prompt: string;
+  options: ReplyOption[];
+  /** Bold line above the message (60 characters). */
+  header?: string;
+  /** Small grey line under the message (60 characters). */
+  footer?: string;
+  /** Label of the button that opens a list of more than 3 choices (20 characters). */
+  button?: string;
+};
+
+export function optionTitle(option: ReplyOption) {
+  return typeof option === "string" ? option : option.title;
+}
 
 export interface WhatsAppProvider {
   send(message: OutboundMessage): Promise<{ id: string }>;

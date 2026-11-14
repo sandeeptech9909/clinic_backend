@@ -78,6 +78,15 @@ export async function markPaymentMismatch(id: string) {
 }
 
 /** Razorpay repeats events. Only the call that gets true may open the plan period. */
+/** Reopens a claim whose plan or credits could not be applied, so Razorpay's retry can finish it. */
+export async function releasePaymentClaim(id: string) {
+  await collection<PaymentDoc>("payments").updateOne(
+    { _id: id, status: "paid" },
+    { $set: { status: "created", paymentId: null, paidAt: null } },
+    mongoOptions(),
+  );
+}
+
 export async function claimPaymentPaid(id: string, paymentId: string | null) {
   const result = await collection<PaymentDoc>("payments").updateOne(
     { _id: id, status: "created" },

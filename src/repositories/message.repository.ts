@@ -1,3 +1,5 @@
+import { optionTitle, renderTemplate, type InteractiveReply } from "../whatsapp/provider.ts";
+import { catalogByName } from "../whatsapp/template-catalog.ts";
 import { collection, isDuplicateKey, mongoOptions } from "../db/database.ts";
 import { logicalTemplateName, resolveTemplateName, templateNameFamily } from "../whatsapp/template-catalog.ts";
 
@@ -56,7 +58,9 @@ type MessageDoc = {
   requeues?: number;
   body: string | null;
   templateParams?: string[] | null;
-  interactive?: { prompt: string; options: string[] } | null;
+  interactive?: InteractiveReply | null;
+  /** "desk" when a person at the clinic typed it; otherwise the bot or an automatic template. */
+  author?: "desk" | null;
   createdAt: string;
 };
 
@@ -91,7 +95,8 @@ export async function enqueueOutbound(input: {
   body?: string | null;
   templateParams?: string[] | null;
   to?: string | null;
-  interactive?: { prompt: string; options: string[] } | null;
+  interactive?: InteractiveReply | null;
+  author?: "desk" | null;
 }) {
   const messages = collection<MessageDoc>("messages");
   const template = input.template ? resolveTemplateName(input.template) : null;
@@ -137,6 +142,7 @@ export async function enqueueOutbound(input: {
         body: template ? null : (input.body ?? null),
         templateParams: input.templateParams ?? null,
         interactive: input.interactive ?? null,
+        ...(input.author ? { author: input.author } : {}),
         createdAt: new Date().toISOString(),
       },
       mongoOptions(),
@@ -215,7 +221,8 @@ export async function findOutbound(id: string) {
 export async function markMessageSent(id: string, waMessageId: string) {
   await collection<MessageDoc>("messages").updateOne(
     { _id: id },
-    { $set: { status: "sent", waMessageId, error: null, body: null, interactive: null } },
+    // The bot's own words stay for the desk's chat view; they hold no clinical detail.
+    { $set: { status: "sent", waMessageId, error: null } },
     mongoOptions(),
   );
 }
@@ -262,7 +269,7 @@ export async function listMessages(clinicId: string) {
   const messages = await collection<MessageDoc>("messages")
     .find({ clinicId }, mongoOptions())
     .sort({ createdAt: -1 })
-    .limit(100)
+    .limit(400)
     .toArray();
   const appointmentIds = messages.flatMap((row) => (row.appointmentId ? [row.appointmentId] : []));
   const appointments = await collection<{ _id: string; tokenNo: number; patientId: string }>("appointments")
@@ -293,6 +300,9 @@ export async function listMessages(clinicId: string) {
       attempts: row.attempts,
       error: row.error,
       body: inbound ? (row.body ?? null) : null,
+      text: inbound ? (row.body ?? "") : outboundText(row),
+      buttons: inbound ? [] : outboundButtons(row),
+      author: inbound ? ("patient" as const) : row.template ? ("automatic" as const) : row.author === "desk" ? ("desk" as const) : ("bot" as const),
       createdAt: row.createdAt,
       tokenNo: appointment?.tokenNo ?? null,
       patientName: appointment
@@ -303,6 +313,45 @@ export async function listMessages(clinicId: string) {
       to: row.to ?? null,
     };
   });
+}
+
+/** Templates whose variables carry clinical detail: the desk log shows the message without it. */
+const CLINICAL_PARAMS: Record<string, number[]> = { prescription_summary: [3, 4] };
+
+/** What the patient saw: the template filled in, or the bot's reply. */
+function outboundText(row: MessageDoc) {
+  // A reply with buttons: the patient saw the prompt, with the choices as buttons under it.
+  if (!row.template) return row.interactive?.prompt ?? row.body ?? "";
+  const logical = logicalTemplateName(row.template);
+  const hidden = new Set(CLINICAL_PARAMS[logical] ?? []);
+  const params = (row.templateParams ?? []).map((value, index) => (hidden.has(index) ? "(see the visit record)" : value));
+  return renderTemplate(row.template, params);
+}
+
+/** The buttons the patient saw under the message. */
+function outboundButtons(row: MessageDoc): string[] {
+  if (!row.template) return (row.interactive?.options ?? []).map((option) => optionTitle(option));
+  const catalog = catalogByName(row.template);
+  if (!catalog) return [];
+  const version = catalog.next?.metaName === row.template.trim() ? catalog.next : catalog;
+  return (version.buttons ?? []).map((button) => button.text);
+}
+
+/** Patients who wrote to this clinic since `sinceIso`, newest first: the only chats the desk may answer. */
+export async function recentInboundPhones(clinicId: string, sinceIso: string) {
+  const rows = await collection<MessageDoc>("messages")
+    .find({ clinicId, direction: "in", createdAt: { $gte: sinceIso }, to: { $ne: null } }, mongoOptions())
+    .sort({ createdAt: -1 })
+    .limit(500)
+    .project<{ to: string; createdAt: string }>({ to: 1, createdAt: 1 })
+    .toArray();
+  return [...new Set(rows.map((row) => row.to))];
+}
+
+/** Every number this clinic has a chat with, to find one chat's number by its thread id. */
+export async function chatPhones(clinicId: string) {
+  const phones = await collection<MessageDoc>("messages").distinct("to", { clinicId, to: { $ne: null } } as never, mongoOptions());
+  return phones.filter((phone): phone is string => typeof phone === "string");
 }
 
 export async function listRetryable(clinicId?: string) {

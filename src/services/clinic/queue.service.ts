@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import { transaction } from "../../db/database.ts";
 import { recordConsent, recordPatientView } from "./patient-privacy.service.ts";
 import {
@@ -58,7 +60,7 @@ import {
   softDeletePatient,
   updatePatientDetails,
 } from "../../repositories/patient.repository.ts";
-import { listMessages } from "../../repositories/message.repository.ts";
+import { chatPhones, listMessages, recentInboundPhones } from "../../repositories/message.repository.ts";
 import { renderPrescriptionPdf } from "./rx-pdf.service.ts";
 import { describeDay, orderedActive, queueTurnAlerts, type createBookingService } from "./booking.service.ts";
 import type { NotificationService } from "../whatsapp/notification.service.ts";
@@ -430,6 +432,8 @@ export function createQueueService(
           priority: r.priority ?? "normal",
           isHold: r.isHold ?? false,
           holdReason: r.holdReason ?? null,
+          patientReply: r.patientReply ?? null,
+          patientReplyAt: r.patientReplyAt ?? null,
           consultationFee: r.consultationFee ?? null,
           paymentStatus: r.paymentStatus ?? "pending",
           paymentMode: r.paymentMode ?? null,
@@ -1061,6 +1065,35 @@ export function createQueueService(
       return { ok: true as const };
     },
 
+    /**
+     * A person at the desk answers a patient in the chat. WhatsApp only allows free text within
+     * 24 hours of the patient's last message, so older chats are refused instead of failing silently.
+     */
+    async replyInChat(staff: StaffRecord, input: { thread: string; text: string }) {
+      assertDesk(staff);
+      const clinic = await findClinicById(clinicOf(staff));
+      if (!clinic || !PLAN_LIMITS[clinic.plan || "starter"].allowDedicatedWhatsApp) {
+        throw new AppError(403, "Replying on WhatsApp is included on Pro and Enterprise plans.");
+      }
+      const since = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+      const phone = (await recentInboundPhones(clinic.id, since)).find((row) => chatThread(clinic.id, row) === input.thread);
+      if (!phone) {
+        throw new AppError(409, "WhatsApp allows a typed reply only within 24 hours of the patient's last message. Please call the patient instead.");
+      }
+      const queued = await notifications.queueText({ clinicId: clinic.id, to: phone, text: input.text.trim(), author: "desk" });
+      await notifications.deliverQueued(clinic.id);
+      return { ok: true as const, id: queued.id };
+    },
+    /** The full number behind a chat, for calling the patient. Rate limited and audited like a patient reveal. */
+    async revealChatPhone(staff: StaffRecord, thread: string) {
+      assertDesk(staff);
+      await assertRateLimit(`reveal:${staff.id}`, 60, 60 * 60_000);
+      const clinicId = clinicOf(staff);
+      const phone = (await chatPhones(clinicId)).find((row) => chatThread(clinicId, row) === thread);
+      if (!phone) throw new AppError(404, "Chat not found");
+      await writeAudit({ clinicId, actor: staff.id, action: "reveal_phone", entity: "chat", entityId: thread });
+      return { phone };
+    },
     async messages(staff: StaffRecord) {
       assertDesk(staff);
       const clinic = await findClinicById(clinicOf(staff));
@@ -1069,7 +1102,11 @@ export function createQueueService(
       }
       const rows = await listMessages(clinic.id);
       // Phone numbers are masked in every staff-facing response; revealing one is audited.
-      return rows.map((row) => ({ ...row, to: row.to ? maskPhone(row.to) : row.to }));
+      return rows.map((row) => ({
+        ...row,
+        thread: row.to ? chatThread(clinic.id, row.to) : null,
+        to: row.to ? maskPhone(row.to) : row.to,
+      }));
     },
 
     async publicTv(slug: string, doctorId: string | undefined) {
@@ -1220,6 +1257,8 @@ function toCard(row: ReturnType<typeof orderedActive>[number], active: ReturnTyp
     priority: row.priority ?? "normal",
     isHold: row.isHold ?? false,
     holdReason: row.holdReason ?? null,
+    patientReply: row.patientReply ?? null,
+    patientReplyAt: row.patientReplyAt ?? null,
     consultationFee: row.consultationFee ?? null,
     paymentStatus: row.paymentStatus ?? "pending",
     paymentMode: row.paymentMode ?? null,
@@ -1271,4 +1310,9 @@ async function findClinicBySlugSafe(slug: string) {
     throw new AppError(403, `This clinic is currently ${clinic.status}${reason}. Live queue tracker is temporarily unavailable.`);
   }
   return clinic;
+}
+
+/** A stable id for one patient's chat, so the desk can group and answer it without the phone number. */
+function chatThread(clinicId: string, phone: string) {
+  return createHash("sha256").update(`${clinicId}:${phone}`).digest("hex").slice(0, 16);
 }

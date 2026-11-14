@@ -10,7 +10,7 @@ import {
 } from "../../domain.ts";
 import { AppError } from "../../lib/errors.ts";
 import { assertActiveSubscription } from "../../lib/subscription.ts";
-import { addDays, formatClinicDate, getClinicToday, isValidIsoDate, weekdayOf } from "../../lib/dates.ts";
+import { addDays, formatClinicDate, getClinicTimeParts, getClinicToday, isValidIsoDate, timeToMinutes, weekdayOf } from "../../lib/dates.ts";
 import { namesLikelySame } from "../../lib/patient-name.ts";
 import { toE164 } from "../../lib/phone.ts";
 import { createTtlCache } from "../../lib/ttl-cache.ts";
@@ -284,10 +284,16 @@ export function createBookingService(notifications: NotificationService) {
         schedulesByWeekday.set(s.weekday, (schedulesByWeekday.get(s.weekday) ?? 0) + s.maxTokens);
       }
       const days: Array<{ date: string; remaining: number }> = [];
+      const now = getClinicTimeParts(clinic?.timezone || "Asia/Kolkata");
       for (let offset = 0; offset < 14; offset += 1) {
         const date = addDays(from, offset);
         const maxTokens = schedulesByWeekday.get(weekdayOf(date));
         if (maxTokens === undefined || (await findLeave(doctor.id, date))) continue;
+        // Today is offered only while one of its shifts has not ended: nobody should book a closed OPD.
+        if (date === now.date) {
+          const shifts = allSchedules.filter((row) => row.weekday === weekdayOf(date));
+          if (shifts.every((row) => timeToMinutes(row.endTime) <= now.minutes)) continue;
+        }
         const remaining = maxTokens - (await countActive(doctor.id, date));
         if (remaining <= 0) continue;
         days.push({ date, remaining });

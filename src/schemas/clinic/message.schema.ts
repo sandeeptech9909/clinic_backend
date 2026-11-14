@@ -1,5 +1,10 @@
 import { z } from "zod/v4";
 
+export const deskReplyBodySchema = z.object({
+  thread: z.string().min(8).max(64),
+  text: z.string().trim().min(1).max(1000),
+});
+
 export const messagesResponseSchema = z.array(
   z.object({
     id: z.string(),
@@ -9,6 +14,12 @@ export const messagesResponseSchema = z.array(
     attempts: z.number(),
     error: z.string().nullable(),
     body: z.string().nullable(),
+    /** What the patient saw or sent, for the chat view. Clinical detail is left out. */
+    text: z.string(),
+    buttons: z.array(z.string()),
+    /** Groups one patient's messages into a chat without exposing the phone number. */
+    thread: z.string().nullable(),
+    author: z.enum(["patient", "bot", "automatic", "desk"]),
     createdAt: z.string(),
     tokenNo: z.number().nullable(),
     patientName: z.string().nullable(),
