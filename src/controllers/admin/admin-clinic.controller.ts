@@ -124,6 +124,7 @@ export function createAdminClinicController(adminClinic: AdminClinicService, act
       clinicId: string,
       body: {
         name: string;
+        email?: string | null;
         specialty: string | null;
         avgConsultMinutes: number;
         whatsappPhone?: string | null;

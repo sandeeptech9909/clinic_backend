@@ -15,7 +15,7 @@ import { daysUntilPlanEnd, getEffectiveSubscriptionStatus, getTrialDaysRemaining
 import { hashPassword, temporaryPassword } from "../../lib/password.ts";
 import { toE164 } from "../../lib/phone.ts";
 import { isValidIsoDate, isValidTimeZone, overlappingShiftDay, timeToMinutes } from "../../lib/dates.ts";
-import { sendPlanDecisionEmail } from "../email/mail.service.ts";
+import { sendDoctorLoginEmail, sendPlanDecisionEmail } from "../email/mail.service.ts";
 import { applyPaidPlan } from "../clinic/plan-activation.ts";
 import {
   findClinicById,
@@ -39,7 +39,16 @@ import {
   replaceSchedules,
   updateDoctor,
 } from "../../repositories/doctor.repository.ts";
-import { findStaffByEmail, findStaffById, insertStaff, listClinicStaff, listDirectory, rotatePassword } from "../../repositories/staff.repository.ts";
+import {
+  findDeletedStaffByEmail,
+  findStaffByEmail,
+  findStaffById,
+  insertStaff,
+  listClinicStaff,
+  listDirectory,
+  restoreStaffLogin,
+  rotatePassword,
+} from "../../repositories/staff.repository.ts";
 import { deliverVerification } from "../clinic/verification-mail.ts";
 import { clinicLocation, type ClinicLocationInput } from "../../lib/location.ts";
 import {
@@ -112,6 +121,7 @@ export function createAdminClinicService() {
       clinicId: string,
       input: {
         name: string;
+        email?: string | null;
         specialty: string | null;
         avgConsultMinutes: number;
         whatsappPhone?: string | null;
@@ -139,6 +149,64 @@ export function createAdminClinicService() {
       }
       const id = randomUUID();
       const phone = input.whatsappPhone?.trim() ? toE164(input.whatsappPhone, clinic.country || "IN") : null;
+      const email = input.email?.trim().toLowerCase() || null;
+
+      if (email) {
+        if (await findStaffByEmail(email)) {
+          throw new AppError(409, "This email already has a ClinicTurn login. Use the doctor's own email.");
+        }
+        const deletedLogin = await findDeletedStaffByEmail(email);
+        if (deletedLogin && (deletedLogin.clinicId !== clinicId || deletedLogin.role !== "doctor")) {
+          throw new AppError(409, "This email already has a ClinicTurn login. Use the doctor's own email.");
+        }
+        const password = temporaryPassword();
+        const staffId = deletedLogin?.id ?? randomUUID();
+        await transaction(async () => {
+          if (deletedLogin) {
+            await restoreStaffLogin(staffId, {
+              name: input.name.trim(),
+              passwordHash: hashPassword(password),
+            });
+          } else {
+            await insertStaff({
+              id: staffId,
+              clinicId,
+              role: "doctor",
+              name: input.name.trim(),
+              email,
+              passwordHash: hashPassword(password),
+              passwordSet: true,
+            });
+          }
+          await insertDoctorForStaff({
+            id,
+            clinicId,
+            staffId,
+            name: input.name.trim(),
+            specialty: input.specialty,
+            avgConsultMinutes: input.avgConsultMinutes || 8,
+            whatsappPhone: phone,
+            qualification: input.qualification?.trim() || null,
+            experienceYears: input.experienceYears ?? null,
+            registrationNumber: input.registrationNumber?.trim() || null,
+            consultationFee: input.consultationFee ?? null,
+            followUpFee: input.followUpFee ?? null,
+            roomNumber: input.roomNumber?.trim() || null,
+            bio: input.bio?.trim() || null,
+            photoUrl: input.photoUrl?.trim() || null,
+          });
+        });
+        const loginUrl = `${(process.env.CLINIC_APP_URL || "http://localhost:3002").replace(/\/$/, "")}/login`;
+        const passwordSent = await sendDoctorLoginEmail({
+          to: email,
+          doctorName: input.name.trim(),
+          clinicName: clinic.name || "your clinic",
+          password,
+          loginUrl,
+        });
+        return { id, loginEmail: email, passwordSent, temporaryPassword: password };
+      }
+
       await insertDoctor({
         id,
         clinicId,

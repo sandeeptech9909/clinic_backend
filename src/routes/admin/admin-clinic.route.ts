@@ -214,6 +214,7 @@ export function registerAdminClinicRoutes(app: AppInstance, controller: AdminCli
         params: z.object({ clinicId: z.string().uuid() }),
         body: z.object({
           name: z.string().trim().min(2).max(120),
+          email: z.string().max(254).pipe(z.email()).nullable().optional(),
           specialty: z.string().max(120).nullable(),
           avgConsultMinutes: z.number().int().min(1).max(60),
           whatsappPhone: z.string().max(32).nullable().optional(),
@@ -225,7 +226,13 @@ export function registerAdminClinicRoutes(app: AppInstance, controller: AdminCli
           roomNumber: z.string().max(32).nullable().optional(),
           bio: z.string().max(1000).nullable().optional(),
         }),
-        response: { 200: createdResponseSchema },
+        response: {
+          200: createdResponseSchema.extend({
+            loginEmail: z.string().optional(),
+            passwordSent: z.boolean().optional(),
+            temporaryPassword: z.string().optional(),
+          }),
+        },
       },
     },
     async (request) =>
@@ -242,8 +249,14 @@ export function registerAdminClinicRoutes(app: AppInstance, controller: AdminCli
             .array(
               z.object({
                 weekday: z.number().int().min(0).max(6),
-                startTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Use HH:MM"),
-                endTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Use HH:MM"),
+                startTime: z
+                  .string()
+                  .regex(/^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/, "Use HH:MM")
+                  .transform((value) => value.slice(0, 5)),
+                endTime: z
+                  .string()
+                  .regex(/^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/, "Use HH:MM")
+                  .transform((value) => value.slice(0, 5)),
                 maxTokens: z.number().int().min(1).max(500),
               }),
             )

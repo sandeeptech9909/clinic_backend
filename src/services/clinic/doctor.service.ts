@@ -117,6 +117,7 @@ export function createDoctorService(notifications: NotificationService) {
             name: input.name.trim(),
             email,
             passwordHash: hashPassword(password),
+            passwordSet: true,
           });
         }
         await insertDoctorForStaff({
@@ -145,11 +146,12 @@ export function createDoctorService(notifications: NotificationService) {
         password,
         loginUrl,
       });
+      // Always return the one-time password so the owner can share login even if email is delayed.
       return {
         id,
         loginEmail: email,
         passwordSent,
-        ...(passwordSent ? {} : { temporaryPassword: password }),
+        temporaryPassword: password,
       };
     },
 

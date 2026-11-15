@@ -95,7 +95,8 @@ export async function insertStaff(input: {
       email,
       emailKey: email,
       passwordHash: input.passwordHash,
-      ...(input.passwordSet === false ? { passwordSet: false } : {}),
+      // Explicit true/false so doctor logins are never stuck in "registration pending".
+      passwordSet: input.passwordSet !== false,
       tokenVersion: 0,
     },
     mongoOptions(),

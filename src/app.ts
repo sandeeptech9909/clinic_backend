@@ -30,6 +30,27 @@ import { startInterval } from "./lib/scheduler.ts";
 import { registerRawJsonBody } from "./lib/raw-body.ts";
 import { isDuplicateKey } from "./db/database.ts";
 
+/** Pick a short, safe validation message from Fastify/Zod issues (or null). */
+function firstSafeValidationMessage(issues: unknown[]): string | null {
+  for (const issue of issues) {
+    if (!issue || typeof issue !== "object") continue;
+    const message = "message" in issue && typeof issue.message === "string" ? issue.message.trim() : "";
+    if (!message) continue;
+    if (PASSWORD_RULE_MESSAGES.has(message)) return message;
+    // Skip noisy/internal Zod paths; keep actionable field messages.
+    if (message.length > 160) continue;
+    if (/^(Required|Invalid input|Invalid type)/i.test(message) && message.length < 12) continue;
+    return message;
+  }
+  // Fall back to a generic Required/Invalid if that is all we got.
+  for (const issue of issues) {
+    if (!issue || typeof issue !== "object") continue;
+    const message = "message" in issue && typeof issue.message === "string" ? issue.message.trim() : "";
+    if (message) return message.length > 160 ? "Invalid request" : message;
+  }
+  return null;
+}
+
 export async function buildApp(env: Env) {
   await openDatabase(env.MONGODB_URI ? { uri: env.MONGODB_URI } : {});
   await seedIfEmpty({
@@ -100,10 +121,13 @@ export async function buildApp(env: Env) {
       typeof error === "object" && error !== null && "statusCode" in error && typeof error.statusCode === "number"
         ? error.statusCode
         : 500;
-    // A password rule is the one validation message worth showing: the person can act on it.
-    const issues = typeof error === "object" && error !== null && "validation" in error && Array.isArray(error.validation) ? error.validation : [];
-    const rule = issues.map((issue: { message?: string }) => issue.message ?? "").find((message: string) => PASSWORD_RULE_MESSAGES.has(message));
-    if (statusCode < 500) return reply.status(statusCode).send({ error: rule ?? "Invalid request" });
+    // Prefer a concrete validation message the person can fix (password rules, email, time format, etc.).
+    const issues =
+      typeof error === "object" && error !== null && "validation" in error && Array.isArray(error.validation)
+        ? error.validation
+        : [];
+    const validationMessage = firstSafeValidationMessage(issues);
+    if (statusCode < 500) return reply.status(statusCode).send({ error: validationMessage ?? "Invalid request" });
     request.log.error({ statusCode, message: error instanceof Error ? error.message : "request failed" });
     return reply.status(500).send({ error: "Something went wrong", requestId: request.id });
   });

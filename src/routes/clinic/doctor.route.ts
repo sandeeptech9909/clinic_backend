@@ -69,7 +69,7 @@ export function registerDoctorRoutes(app: AppInstance, controller: DoctorControl
             id: z.string(),
             loginEmail: z.string(),
             passwordSent: z.boolean(),
-            temporaryPassword: z.string().optional(),
+            temporaryPassword: z.string().min(1),
           }),
         },
       },
@@ -113,8 +113,14 @@ export function registerDoctorRoutes(app: AppInstance, controller: DoctorControl
             .array(
               z.object({
                 weekday: z.number().int().min(0).max(6),
-                startTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Use HH:MM"),
-                endTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Use HH:MM"),
+                startTime: z
+                  .string()
+                  .regex(/^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/, "Use HH:MM")
+                  .transform((value) => value.slice(0, 5)),
+                endTime: z
+                  .string()
+                  .regex(/^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/, "Use HH:MM")
+                  .transform((value) => value.slice(0, 5)),
                 maxTokens: z.number().int().min(1).max(500),
               }),
             )
