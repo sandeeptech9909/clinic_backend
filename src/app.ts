@@ -1,3 +1,7 @@
+import { closeSyncRedis, configureSyncRedis } from "./lib/sync-cache.ts";
+import { startChangeFeed } from "./services/sync/change-feed.ts";
+import { registerWriteSync } from "./services/sync/write-sync.ts";
+import { registerHttpHardening } from "./lib/http-hardening.ts";
 import { randomUUID } from "node:crypto";
 import cors from "@fastify/cors";
 import { PASSWORD_RULE_MESSAGES } from "./lib/validation.ts";
@@ -89,6 +93,7 @@ export async function buildApp(env: Env) {
   app.setSerializerCompiler(serializerCompiler);
 
   registerRawJsonBody(app);
+  registerHttpHardening(app);
 
   app.addHook("onSend", async (request, reply) => {
     reply.header("X-Request-Id", request.id);
@@ -160,6 +165,7 @@ export async function buildApp(env: Env) {
 
   await ensureLocalRedis(env.REDIS_URL);
   configureRateLimitRedis(env.REDIS_URL);
+  configureSyncRedis(env.REDIS_URL);
   app.addHook("onRequest", async (request) => {
     promoteSessionCookie(request);
   });
@@ -170,6 +176,7 @@ export async function buildApp(env: Env) {
     await worker.close();
     await jobs.close();
     await closeRateLimitRedis();
+    await closeSyncRedis();
     await stopLocalRedis();
   });
   const booking = createBookingService(notifications);
@@ -192,10 +199,18 @@ export async function buildApp(env: Env) {
     app.addHook("onClose", async () => stop());
   }
 
+  const auth = createAuthService(env.SESSION_SECRET);
+  // What changed, per clinic: writes from the desk mark it before replying; the feed sees the rest.
+  registerWriteSync(app, (header) => auth.requireStaff(header));
+  if (env.NODE_ENV !== "test") {
+    const feed = startChangeFeed({ onError: () => app.log.warn("change feed reconnecting") });
+    app.addHook("onClose", async () => feed.stop());
+  }
+
   registerApiRoutes(app.withTypeProvider<ZodTypeProvider>(), {
     env,
     health: createHealthService(env.REDIS_URL),
-    auth: createAuthService(env.SESSION_SECRET),
+    auth,
     doctors,
     booking,
     queue,

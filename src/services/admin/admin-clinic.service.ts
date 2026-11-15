@@ -1,3 +1,4 @@
+import { assertOwnWhatsAppLine } from "../../lib/whatsapp-line.ts";
 import { randomUUID } from "node:crypto";
 import {
   PLAN_LIMITS,
@@ -14,7 +15,9 @@ import { applyPlanCompliance } from "../../lib/plan-compliance.ts";
 import { daysUntilPlanEnd, getEffectiveSubscriptionStatus, getTrialDaysRemaining, isTrialExpired } from "../../lib/subscription.ts";
 import { hashPassword, temporaryPassword } from "../../lib/password.ts";
 import { toE164 } from "../../lib/phone.ts";
-import { isValidIsoDate, isValidTimeZone, overlappingShiftDay, timeToMinutes } from "../../lib/dates.ts";
+import { formatClinicDate, getClinicToday, isValidIsoDate, isValidTimeZone, overlappingShiftDay, timeToMinutes } from "../../lib/dates.ts";
+import { listDoctorBookedFrom } from "../../repositories/appointment.repository.ts";
+import type { createDoctorService } from "../clinic/doctor.service.ts";
 import { sendDoctorLoginEmail, sendPlanDecisionEmail } from "../email/mail.service.ts";
 import { applyPaidPlan } from "../clinic/plan-activation.ts";
 import {
@@ -32,12 +35,14 @@ import {
   insertDoctor,
   insertDoctorForStaff,
   insertLeave,
+  findLeave,
   listAllDoctors,
   listDoctors,
   listLeaves,
   listSchedules,
   replaceSchedules,
   updateDoctor,
+  schedulesAndLeavesFor,
 } from "../../repositories/doctor.repository.ts";
 import {
   findDeletedStaffByEmail,
@@ -70,7 +75,12 @@ export function requireSuperadmin(staff: StaffRecord) {
   if (staff.role !== "superadmin") throw new AppError(403, "Only a superadmin can do that");
 }
 
-export function createAdminClinicService() {
+/** Support acts for the clinic with the owner's rules, so patients are told exactly as they would be. */
+function asOwnerOf(staff: StaffRecord, clinicId: string): StaffRecord {
+  return { ...staff, role: "owner", clinicId };
+}
+
+export function createAdminClinicService(doctors?: ReturnType<typeof createDoctorService>) {
   return {
     async clinics(staff: StaffRecord) {
       requireSuperadmin(staff);
@@ -80,13 +90,12 @@ export function createAdminClinicService() {
       requireSuperadmin(staff);
       const [allDoctors, clinics] = await Promise.all([listAllDoctors({ includeArchived: true }), listClinics()]);
       const clinicMap = new Map(clinics.map((c) => [c.id, c]));
+      const hours = await schedulesAndLeavesFor(allDoctors.map((doc) => doc.id));
       const enrichedDoctors = await Promise.all(
         allDoctors.map(async (doc) => {
           const clinic = clinicMap.get(doc.clinicId);
-          const [schedules, leaves] = await Promise.all([
-            listSchedules(doc.id),
-            listLeaves(doc.id),
-          ]);
+          const schedules = hours.schedules.get(doc.id) ?? [];
+          const leaves = hours.leaves.get(doc.id) ?? [];
           return {
             id: doc.id,
             clinicId: doc.clinicId,
@@ -98,6 +107,7 @@ export function createAdminClinicService() {
             name: doc.name,
             specialty: doc.specialty,
             isActive: doc.isActive,
+            onDuty: doc.onDuty,
             avgConsultMinutes: doc.avgConsultMinutes ?? 8,
             whatsappPhone: doc.whatsappPhone ?? null,
             qualification: doc.qualification ?? null,
@@ -243,6 +253,11 @@ export function createAdminClinicService() {
       }
       // Delete-then-insert must be all or nothing, otherwise a failure leaves the doctor with no schedule.
       if (overlappingShiftDay(rows) !== null) throw new AppError(400, "Two shifts on the same day cannot overlap");
+      // The clinic's own rules: inside clinic hours, and booked patients on dropped days are told.
+      if (doctors) {
+        await doctors.saveSchedule(asOwnerOf(staff, clinicId), doctorId, rows);
+        return { ok: true as const };
+      }
       await transaction(() => replaceSchedules(doctorId, rows));
       return { ok: true as const };
     },
@@ -251,6 +266,13 @@ export function createAdminClinicService() {
       const doctor = await findDoctor(clinicId, doctorId);
       if (!doctor) throw new AppError(404, "Doctor not found in clinic");
       if (!isValidIsoDate(leaveDate)) throw new AppError(400, "Enter a valid date");
+      // Same as the owner adding it: no past dates, and booked patients get the leave notice.
+      if (doctors) {
+        await doctors.addLeave(asOwnerOf(staff, clinicId), doctorId, leaveDate, reason);
+        const added = await findLeave(doctorId, leaveDate);
+        if (!added) throw new AppError(500, "Leave was not saved");
+        return { id: added.id };
+      }
       const id = await insertLeave(doctorId, leaveDate, reason);
       return { id };
     },
@@ -258,26 +280,31 @@ export function createAdminClinicService() {
       requireSuperadmin(staff);
       const doctor = await findDoctor(clinicId, doctorId);
       if (!doctor) throw new AppError(404, "Doctor not found in clinic");
+      if (doctors) {
+        await doctors.deleteLeave(asOwnerOf(staff, clinicId), doctorId, leaveDate);
+        return { ok: true as const };
+      }
       await deleteLeave(doctorId, leaveDate);
       return { ok: true as const };
     },
     async clinic(staff: StaffRecord, clinicId: string) {
       requireSuperadmin(staff);
-      const clinic = (await clinicRows()).find((row) => row.id === clinicId);
+      // Only this clinic's row, not the whole platform's.
+      const clinic = (await clinicRows(clinicId))[0];
       if (!clinic) throw new AppError(404, "Clinic not found");
       const directory = await listDirectory({ includeArchived: true });
       const rawDoctors = await listDoctors(clinicId, { includeArchived: true });
+      const hours = await schedulesAndLeavesFor(rawDoctors.map((doctor) => doctor.id));
       const doctors = await Promise.all(
         rawDoctors.map(async (doctor) => {
-          const [schedules, leaves] = await Promise.all([
-            listSchedules(doctor.id),
-            listLeaves(doctor.id),
-          ]);
+          const schedules = hours.schedules.get(doctor.id) ?? [];
+          const leaves = hours.leaves.get(doctor.id) ?? [];
           return {
             id: doctor.id,
             name: doctor.name,
             specialty: doctor.specialty,
             isActive: doctor.isActive,
+            onDuty: doctor.onDuty,
             whatsappPhone: doctor.whatsappPhone ?? null,
             qualification: doctor.qualification ?? null,
             experienceYears: doctor.experienceYears ?? null,
@@ -374,6 +401,14 @@ export function createAdminClinicService() {
       let finalWaChannel = input.whatsappChannelType;
       if (!planLimits.allowDedicatedWhatsApp) {
         finalWaChannel = "shared";
+      } else {
+        assertOwnWhatsAppLine({
+          channel: finalWaChannel ?? existingClinic.whatsappChannelType,
+          phoneNumberId: input.whatsappPhoneNumberId !== undefined ? input.whatsappPhoneNumberId : existingClinic.whatsappPhoneNumberId,
+          businessAccountId:
+            input.whatsappBusinessAccountId !== undefined ? input.whatsappBusinessAccountId : existingClinic.whatsappBusinessAccountId,
+          displayPhone: input.whatsappDisplayPhone !== undefined ? whatsappDisplayPhone : existingClinic.whatsappDisplayPhone,
+        });
       }
 
       const paidPeriod =
@@ -592,6 +627,18 @@ export function createAdminClinicService() {
       requireSuperadmin(staff);
       const doc = await findDoctor(clinicId, doctorId);
       if (!doc) throw new AppError(404, "Doctor not found");
+      // Taking a doctor off the roster would leave their booked patients with no one to see them.
+      if (!input.isActive && doc.isActive) {
+        const clinicNow = await findClinicById(clinicId);
+        const ahead = await listDoctorBookedFrom(doctorId, getClinicToday(clinicNow?.timezone || "Asia/Kolkata"));
+        if (ahead.length > 0) {
+          const first = formatClinicDate(ahead[0]!.visitDate, clinicNow?.dateFormat, { monthStyle: "short" });
+          throw new AppError(
+            409,
+            `${doc.name} has ${ahead.length} booked visit${ahead.length === 1 ? "" : "s"} from ${first}. Move or cancel them first, or add leave days (which tells the patients).`,
+          );
+        }
+      }
       if (input.isActive && !doc.isActive) {
         const clinic = await findClinicById(clinicId);
         const limits = PLAN_LIMITS[clinic?.plan || "starter"];
@@ -755,6 +802,14 @@ export function createAdminClinicService() {
           throw new AppError(409, "That WhatsApp Phone Number ID is already assigned to another clinic");
         }
       }
+      if ((input.whatsappChannelType || "shared") === "dedicated") {
+        assertOwnWhatsAppLine({
+          channel: "dedicated",
+          phoneNumberId: input.whatsappPhoneNumberId,
+          businessAccountId: input.whatsappBusinessAccountId,
+          displayPhone: input.whatsappDisplayPhone?.trim() ? toE164(input.whatsappDisplayPhone, input.country || "IN") : null,
+        });
+      }
       const plan: ClinicPlan = input.plan || "starter";
       const startProTrial = plan === "pro" && (input.startProTrial !== false) && !input.billingMonths;
       if (!startProTrial && (input.billingMonths === undefined || !isBillingPeriodMonths(input.billingMonths))) {
@@ -869,14 +924,29 @@ export function createAdminClinicService() {
   };
 }
 
-export async function clinicRows() {
-  const [clinics, directory] = await Promise.all([listClinics(), listDirectory({ includeArchived: true })]);
+export async function clinicRows(onlyClinicId?: string) {
+  const [allClinics, directory, allDoctors] = await Promise.all([
+    listClinics(),
+    listDirectory({ includeArchived: true }),
+    listAllDoctors(),
+  ]);
+  const clinics = onlyClinicId ? allClinics.filter((clinic) => clinic.id === onlyClinicId) : allClinics;
+  // One read of staff and doctors for every clinic, grouped here, instead of one query per clinic.
+  const peopleByClinic = new Map<string, typeof directory>();
+  for (const row of directory) {
+    if (!row.clinicId) continue;
+    peopleByClinic.set(row.clinicId, [...(peopleByClinic.get(row.clinicId) ?? []), row]);
+  }
+  const doctorsByClinic = new Map<string, typeof allDoctors>();
+  for (const doctor of allDoctors) {
+    doctorsByClinic.set(doctor.clinicId, [...(doctorsByClinic.get(doctor.clinicId) ?? []), doctor]);
+  }
   return Promise.all(
     clinics.map(async (clinic) => {
-      const people = directory.filter((row) => row.clinicId === clinic.id);
+      const people = peopleByClinic.get(clinic.id) ?? [];
       const livePeople = people.filter((row) => !row.deletedAt);
       const owner = livePeople.find((row) => row.role === "owner") ?? people.find((row) => row.role === "owner");
-      const doctors = await listDoctors(clinic.id);
+      const doctors = doctorsByClinic.get(clinic.id) ?? [];
       return {
         id: clinic.id,
         slug: clinic.slug,
@@ -890,6 +960,9 @@ export async function clinicRows() {
         googleMapsUrl: clinic.googleMapsUrl ?? null,
         googleReviewUrl: clinic.googleReviewUrl ?? null,
         operatingHours: clinic.operatingHours ?? null,
+        clinicWeeklyHours: clinic.clinicWeeklyHours ?? [],
+        clinicHolidays: clinic.clinicHolidays ?? [],
+        clinicHoursConfigured: clinic.clinicHoursConfigured ?? false,
         facilities: clinic.facilities ?? null,
         emergencyPhone: clinic.emergencyPhone ?? null,
         whatsappChannelType: clinic.whatsappChannelType ?? "shared",

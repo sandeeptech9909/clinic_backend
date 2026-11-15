@@ -47,6 +47,8 @@ import type { NotificationService } from "../whatsapp/notification.service.ts";
 import { visitTimeLabel } from "../../whatsapp/template-catalog.ts";
 
 const ACTIVE = new Set(["booked", "arrived", "in_consultation"]);
+/** The furthest ahead any visit can be booked or moved to. */
+const MAX_DAYS_AHEAD = 180;
 /** Missed visits can still be moved to a new day; completed/cancelled cannot. */
 const RESCHEDULABLE = new Set(["booked", "arrived", "in_consultation", "no_show"]);
 const SOURCE_LABEL = { walkin: "Walk-in", whatsapp: "WhatsApp", web: "Desk booking" } as const;
@@ -107,6 +109,10 @@ async function bookInside(notifications: NotificationService, input: BookingInpu
 
   if (!isValidIsoDate(input.visitDate)) throw new AppError(400, "Choose a valid visit date");
   if (input.visitDate < getClinicToday(clinic.timezone)) throw new AppError(400, "Visits cannot be booked in the past");
+  // Follow-ups can be months out; anything further is almost always a mistyped year.
+  if (input.visitDate > addDays(getClinicToday(clinic.timezone), MAX_DAYS_AHEAD)) {
+    throw new AppError(400, `Bookings open up to ${MAX_DAYS_AHEAD} days ahead. Check the date.`);
+  }
 
   // Desk walk-ins ignore clinic closed/holiday — only the doctor's leave + OPD hours matter.
   // Appointments / WhatsApp / self-book still respect clinic closed days.
@@ -659,7 +665,7 @@ function minutesToHhmm(total: number): string {
 }
 
 /** Weekly or holiday open windows for a date. `open24` skips clinic-hour slot checks. */
-function clinicOpenWindowsForDate(
+export function clinicOpenWindowsForDate(
   clinic: NonNullable<Awaited<ReturnType<typeof findClinicById>>>,
   visitDate: string,
 ): Array<{ open: number; close: number }> | "closed" | "open24" {

@@ -1,3 +1,4 @@
+import { clinicOpenWindowsForDate } from "../clinic/booking.service.ts";
 import { doctorNameWithoutTitle, type ClinicAutomation } from "../../domain.ts";
 import { clinicBookingLink } from "../../lib/booking-link.ts";
 import { addDays, addMonths, formatClinicDate, getClinicTimeParts, timeToMinutes, weekdayOf } from "../../lib/dates.ts";
@@ -38,6 +39,9 @@ import { runEnterpriseAutomations } from "./enterprise-automations.ts";
 
 /** Someone who booked a moment ago just got a confirmation. A reminder on top of it is noise. */
 const REMINDER_MIN_LEAD_MS = 2 * 60 * 60 * 1000;
+/** Tomorrow's reminder goes out between 6 pm and 9 pm, clinic time. */
+const TOMORROW_REMINDER_FROM = 18 * 60;
+const TOMORROW_REMINDER_UNTIL = 21 * 60;
 
 function dueForReminder(appointment: AppointmentRecord, now: Date) {
   // Arrived or in-consultation patients are already at the clinic.
@@ -71,10 +75,11 @@ async function sendClinicMessages(
 ) {
   const doctors = (await listDoctors(clinic.id)).filter((doctor) => doctor.isActive);
   for (const doctor of doctors) {
-    if (local.minutes >= 18 * 60) {
+    // The evening before, while people still read messages: not late at night.
+    if (local.minutes >= TOMORROW_REMINDER_FROM && local.minutes < TOMORROW_REMINDER_UNTIL) {
       const tomorrow = addDays(local.date, 1);
-      // Patients on a leave day already got a notice asking them to pick another day.
-      if (!(await findLeave(doctor.id, tomorrow))) {
+      // Patients on a leave day, or a day the clinic closed, already got a notice to pick another day.
+      if (clinicOpenWindowsForDate(clinic, tomorrow) !== "closed" && !(await findLeave(doctor.id, tomorrow))) {
         for (const appointment of await listDayAppointments(doctor.id, tomorrow)) {
           if (!dueForReminder(appointment, now)) continue;
           await notifications.queueTemplate({
@@ -97,6 +102,7 @@ async function sendClinicMessages(
     const firstStart = Math.min(...todayShifts.map((row) => timeToMinutes(row.startTime)));
     const lastEnd = Math.max(...todayShifts.map((row) => timeToMinutes(row.endTime)));
     if (local.minutes < firstStart - 60 || local.minutes >= lastEnd) continue;
+    if (clinicOpenWindowsForDate(clinic, local.date) === "closed") continue;
     if (await findLeave(doctor.id, local.date)) continue;
     for (const appointment of await listDayAppointments(doctor.id, local.date)) {
       // Walk-ins are standing at the desk.

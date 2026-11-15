@@ -9,6 +9,8 @@ import {
   patientExportResponseSchema,
   patientsResponseSchema,
   revealResponseSchema,
+  patientsPageQuerySchema,
+  patientsPageResponseSchema,
 } from "../../schemas/clinic/patient.schema.ts";
 import { okResponseSchema } from "../../schemas/common.schema.ts";
 import type { createPatientController } from "../../controllers/clinic/patient.controller.ts";
@@ -20,6 +22,13 @@ export function registerPatientRoutes(app: AppInstance, controller: PatientContr
     "/patients",
     { schema: { querystring: z.object({ q: z.string().max(100).optional() }), response: { 200: patientsResponseSchema } } },
     async (request) => controller.patients(request.headers.authorization, request.query.q ?? ""),
+  );
+
+  // A page of the clinic's patients (search, gender, sort, page) for the Patients screen.
+  app.get(
+    "/patients/page",
+    { schema: { querystring: patientsPageQuerySchema, response: { 200: patientsPageResponseSchema } } },
+    async (request) => controller.patientsPage(request.headers.authorization, request.query),
   );
 
   // Must be registered before /patients/:patientId so "by-phone" is not treated as an id.

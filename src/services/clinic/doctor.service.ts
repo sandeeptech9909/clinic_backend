@@ -1,9 +1,10 @@
+import { cachedRead } from "../../lib/sync-cache.ts";
 import { transaction } from "../../db/database.ts";
 import { PLAN_LIMITS, type StaffRecord } from "../../domain.ts";
 import { clinicOf } from "../../lib/access.ts";
 import { AppError } from "../../lib/errors.ts";
 import { hashPassword, temporaryPassword } from "../../lib/password.ts";
-import { formatClinicDate, getClinicToday, isValidIsoDate, overlappingShiftDay, timeToMinutes } from "../../lib/dates.ts";
+import { formatClinicDate, getClinicToday, isValidIsoDate, overlappingShiftDay, timeToMinutes, weekdayOf } from "../../lib/dates.ts";
 import { applyPlanCompliance } from "../../lib/plan-compliance.ts";
 import { toE164 } from "../../lib/phone.ts";
 import { findClinicById } from "../../repositories/clinic.repository.ts";
@@ -20,8 +21,8 @@ import {
   replaceSchedules,
   softDeleteDoctor,
   updateDoctor,
-  enforceDoctorActiveSeats, setDoctorDuty } from "../../repositories/doctor.repository.ts";
-import { countOpenAppointmentsForDoctor, listBookedOnDate } from "../../repositories/appointment.repository.ts";
+  enforceDoctorActiveSeats, findLeave, schedulesAndLeavesFor, setDoctorDuty } from "../../repositories/doctor.repository.ts";
+import { countOpenAppointmentsForDoctor, listBookedOnDate, listDoctorBookedFrom } from "../../repositories/appointment.repository.ts";
 import { writeAudit } from "../../repositories/audit.repository.ts";
 import {
   findDeletedStaffByEmail,
@@ -36,14 +37,17 @@ import type { NotificationService } from "../whatsapp/notification.service.ts";
 export function createDoctorService(notifications: NotificationService) {
   return {
     async list(staff: StaffRecord) {
-      const doctors = await listDoctors(clinicOf(staff));
-      return Promise.all(
-        doctors.map(async (doctor) => ({
+      const clinicId = clinicOf(staff);
+      // Every page's sidebar asks for this; it is read from the database only after a change.
+      return cachedRead(clinicId, ["doctors"], "doctors", 5 * 60_000, async () => {
+        const doctors = await listDoctors(clinicId);
+        const { schedules, leaves } = await schedulesAndLeavesFor(doctors.map((doctor) => doctor.id));
+        return doctors.map((doctor) => ({
           ...present(doctor),
-          schedules: await listSchedules(doctor.id),
-          leaves: await listLeaves(doctor.id),
-        })),
-      );
+          schedules: schedules.get(doctor.id) ?? [],
+          leaves: leaves.get(doctor.id) ?? [],
+        }));
+      });
     },
 
     async create(
@@ -221,7 +225,10 @@ export function createDoctorService(notifications: NotificationService) {
       if (!existingDoc) throw new AppError(404, "Doctor not found");
       const clinic = await findClinicById(clinicId);
       const limits = PLAN_LIMITS[clinic?.plan || "starter"];
-      if (input.isActive && !existingDoc.isActive) {
+      // Only the owner puts a doctor on or off the roster; a doctor editing their profile keeps
+      // whatever the owner chose (otherwise a removed doctor could switch themselves back on).
+      const isActive = staff.role === "owner" ? input.isActive : existingDoc.isActive;
+      if (isActive && !existingDoc.isActive) {
         const currentDoctors = await listDoctors(clinicId);
         const activeCount = currentDoctors.filter((d) => d.isActive).length;
         if (activeCount >= limits.maxDoctors) {
@@ -233,6 +240,17 @@ export function createDoctorService(notifications: NotificationService) {
       }
       if (input.whatsappPhone?.trim() && !limits.allowDedicatedWhatsApp) {
         throw new AppError(400, `Dedicated doctor WhatsApp lines require Pro or Enterprise. Your ${limits.label} plan uses the shared reception line.`);
+      }
+      // Taking a doctor off the roster would leave their booked patients with no one to see them.
+      if (!isActive && existingDoc.isActive) {
+        const ahead = await listDoctorBookedFrom(doctorId, getClinicToday(clinic?.timezone || "Asia/Kolkata"));
+        if (ahead.length > 0) {
+          const first = formatClinicDate(ahead[0]!.visitDate, clinic?.dateFormat, { monthStyle: "short" });
+          throw new AppError(
+            409,
+            `${existingDoc.name} has ${ahead.length} booked visit${ahead.length === 1 ? "" : "s"} from ${first}. Move or cancel them in Appointments (or add leave days, which tells the patients), then take the doctor off the roster.`,
+          );
+        }
       }
       const registrationNumber = input.registrationNumber?.trim() || null;
       if (registrationNumber && (await findDoctorByRegistration(clinicId, registrationNumber, { excludeDoctorId: doctorId }))) {
@@ -247,7 +265,7 @@ export function createDoctorService(notifications: NotificationService) {
         name: input.name.trim(),
         specialty: input.specialty,
         avgConsultMinutes: input.avgConsultMinutes,
-        isActive: input.isActive,
+        isActive,
         ...(phone !== undefined ? { whatsappPhone: phone } : {}),
         qualification: input.qualification?.trim() || null,
         experienceYears: input.experienceYears ?? null,
@@ -310,8 +328,41 @@ export function createDoctorService(notifications: NotificationService) {
         }
       }
       if (overlappingShiftDay(rows) !== null) throw new AppError(400, "Two shifts on the same day cannot overlap");
-      await transaction(() => replaceSchedules(doctorId, rows));
-      return { ok: true as const };
+      const clinicId = clinicOf(staff);
+      const doctor = await findDoctor(clinicId, doctorId);
+      // Booked visits on a weekday the doctor no longer works: those patients are told, like a leave.
+      const workDays = new Set(rows.map((row) => row.weekday));
+      const ahead = await listDoctorBookedFrom(doctorId, getClinicToday(clinic?.timezone || "Asia/Kolkata"));
+      const stranded: typeof ahead = [];
+      for (const visit of ahead) {
+        if (workDays.has(weekdayOf(visit.visitDate))) continue;
+        if (await findLeave(doctorId, visit.visitDate)) continue; // told when the leave was added
+        stranded.push(visit);
+      }
+      await transaction(async () => {
+        await replaceSchedules(doctorId, rows);
+        for (const visit of stranded) {
+          await notifications.queueTemplate({
+            clinicId,
+            appointmentId: visit.id,
+            template: "leave_notice",
+            to: visit.patientPhone,
+            params: [doctor?.name ?? visit.doctorName, formatClinicDate(visit.visitDate, clinic?.dateFormat, { monthStyle: "short" })],
+          });
+        }
+      });
+      if (stranded.length > 0) {
+        await notifications.deliverQueued(clinicId);
+        const { pushClinicInbox } = await import("../inbox.notify.ts");
+        await pushClinicInbox({
+          clinicId,
+          type: "leave",
+          title: `${doctor?.name ?? "Doctor"}: hours changed on booked days`,
+          body: `${stranded.length} booked patient${stranded.length === 1 ? "" : "s"} on days the doctor no longer works were asked on WhatsApp to pick another day.`,
+          href: "/app/appointments",
+        });
+      }
+      return { ok: true as const, patientsTold: stranded.length };
     },
 
     /** The doctor goes on or off duty. Off duty, patients cannot book them; visits already booked stay. */
@@ -364,6 +415,26 @@ export function createDoctorService(notifications: NotificationService) {
       const doctor = await findDoctor(clinicOf(staff), doctorId);
       if (!doctor) throw new AppError(404, "Doctor not found");
       await deleteLeave(doctorId, leaveDate);
+      // These patients were told on WhatsApp to pick another day. There is no approved message for
+      // "the doctor is back", so the desk gets the list and calls the ones who have not moved yet.
+      const clinicId = clinicOf(staff);
+      const clinic = await findClinicById(clinicId);
+      if (leaveDate >= getClinicToday(clinic?.timezone || "Asia/Kolkata")) {
+        const stillBooked = await listBookedOnDate(doctorId, leaveDate);
+        if (stillBooked.length > 0) {
+          const { pushClinicInbox } = await import("../inbox.notify.ts");
+          const date = formatClinicDate(leaveDate, clinic?.dateFormat, { monthStyle: "short" });
+          await pushClinicInbox({
+            clinicId,
+            type: "leave",
+            title: `${doctor.name} is back on ${date}`,
+            body: `${stillBooked.length} patient${stillBooked.length === 1 ? " was" : "s were"} told to pick another day. Call to say the visit stands: ${stillBooked
+              .map((visit) => `#${visit.tokenNo} ${visit.patientName}`)
+              .join(", ")}.`,
+            href: "/app/appointments",
+          });
+        }
+      }
       return { ok: true as const };
     },
 

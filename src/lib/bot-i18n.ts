@@ -70,6 +70,7 @@ type Messages = {
   help: string;
   followUpNone: string;
   withDoctorNow: string;
+  withDoctorNowCancel: string;
   sameDay: (date: string) => string;
   alreadyThatDay: string;
   slotDropped: string;
@@ -164,6 +165,7 @@ const messages: Record<BotLanguage, Messages> = {
       `*Visit moved* ✅\n\nPatient: ${v.patient}\nDoctor: ${v.doctor}\nNew date: ${v.date}${v.time ? `\nTime: ${v.time}` : ""}\nNew queue no.: ${v.queueNo}\n\nLive queue:\n${v.link}`,
     followUpNone: "We could not find your last visit, so please choose the doctor.",
     withDoctorNow: "You are with the doctor right now, so this visit cannot be moved. Please speak to the desk.",
+    withDoctorNowCancel: "You are with the doctor right now, so this visit cannot be cancelled. Please speak to the desk.",
     sameDay: (date) => `Your visit is already on ${date}. Please choose a different day.`,
     alreadyThatDay: "This patient already has a visit with this doctor on that day. Please choose a different day.",
     slotDropped: "Your earlier time is taken on the new day, so you will be seen in queue order.",
@@ -247,6 +249,7 @@ const messages: Record<BotLanguage, Messages> = {
       `*विज़िट बदल गई* ✅\n\nमरीज़: ${v.patient}\nडॉक्टर: ${v.doctor}\nनई तारीख: ${v.date}${v.time ? `\nसमय: ${v.time}` : ""}\nनया कतार नंबर: ${v.queueNo}\n\nलाइव कतार:\n${v.link}`,
     followUpNone: "आपकी पिछली विज़िट नहीं मिली, कृपया डॉक्टर चुनें।",
     withDoctorNow: "आप अभी डॉक्टर के पास हैं, इसलिए यह विज़िट नहीं बदली जा सकती। कृपया डेस्क से बात करें।",
+    withDoctorNowCancel: "आप अभी डॉक्टर के पास हैं, इसलिए यह विज़िट रद्द नहीं की जा सकती। कृपया डेस्क से बात करें।",
     sameDay: (date) => `आपकी विज़िट पहले से ${date} को है। कृपया दूसरा दिन चुनें।`,
     alreadyThatDay: "इस मरीज़ की उस दिन इसी डॉक्टर के साथ पहले से विज़िट है। कृपया दूसरा दिन चुनें।",
     slotDropped: "नए दिन पर आपका पुराना समय खाली नहीं है, इसलिए आपको कतार के क्रम में देखा जाएगा।",
@@ -330,6 +333,7 @@ const messages: Record<BotLanguage, Messages> = {
       `*મુલાકાત ખસેડાઈ* ✅\n\nદર્દી: ${v.patient}\nડૉક્ટર: ${v.doctor}\nનવી તારીખ: ${v.date}${v.time ? `\nસમય: ${v.time}` : ""}\nનવો કતાર નંબર: ${v.queueNo}\n\nલાઇવ કતાર:\n${v.link}`,
     followUpNone: "તમારી છેલ્લી મુલાકાત મળી નથી, કૃપા કરીને ડૉક્ટર પસંદ કરો.",
     withDoctorNow: "તમે હમણાં ડૉક્ટર પાસે છો, તેથી આ મુલાકાત બદલી શકાતી નથી. કૃપા કરીને ડેસ્ક સાથે વાત કરો.",
+    withDoctorNowCancel: "તમે હમણાં ડૉક્ટર પાસે છો, તેથી આ મુલાકાત રદ કરી શકાતી નથી. કૃપા કરીને ડેસ્ક સાથે વાત કરો.",
     sameDay: (date) => `તમારી મુલાકાત પહેલેથી ${date} ના રોજ છે. કૃપા કરીને બીજો દિવસ પસંદ કરો.`,
     alreadyThatDay: "આ દર્દીની તે દિવસે આ જ ડૉક્ટર સાથે પહેલેથી મુલાકાત છે. કૃપા કરીને બીજો દિવસ પસંદ કરો.",
     slotDropped: "નવા દિવસે તમારો જૂનો સમય ખાલી નથી, તેથી તમને કતારના ક્રમમાં જોવામાં આવશે.",

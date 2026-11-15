@@ -1,3 +1,4 @@
+import { isSharedWhatsAppPhone } from "../../lib/whatsapp-line.ts";
 import { createHmac, randomUUID } from "node:crypto";
 import { safeEqual } from "../../lib/crypto.ts";
 import { currentPricing } from "../pricing/pricing.service.ts";
@@ -90,11 +91,7 @@ function readRegistrationCancel(token: string, secret: string): string | null {
   }
 }
 
-/** The platform's shared WhatsApp line routes every clinic's patients, so no clinic may claim it. */
-function isSharedWhatsAppPhone(phone: string) {
-  const shared = (process.env.WHATSAPP_SHARED_PHONE || "").replace(/\D/g, "");
-  return shared.length > 0 && phone.replace(/\D/g, "") === shared;
-}
+
 
 export function createAuthService(secret: string) {
   return {
@@ -654,6 +651,12 @@ export function createAuthService(secret: string) {
       const pricing = await currentPricing();
       const maxDoctors = limits.maxDoctors;
       const isDowngradedExceeded = activeDoctorCount > maxDoctors;
+      // A clinic cannot take a booking without its address, its hours, and a doctor. Asked once, in
+      // that order, before the desk opens. A clinic that already has a doctor is never sent back.
+      const locationDone = Boolean(clinic.addressLine && clinic.city && clinic.state && clinic.pincode);
+      const hoursDone = clinic.clinicHoursConfigured || (clinic.clinicWeeklyHours ?? []).length > 0;
+      const setupStep: "clinic" | "doctor" | null =
+        activeDoctorCount > 0 ? null : !locationDone || !hoursDone ? "clinic" : "doctor";
 
       const effectiveSubscriptionStatus = getEffectiveSubscriptionStatus(clinic);
       const trialExpired = isTrialExpired(clinic);
@@ -717,6 +720,7 @@ export function createAuthService(secret: string) {
           trialDaysRemaining,
           planDaysRemaining: planDaysRemaining === null ? null : Math.max(0, planDaysRemaining),
           needsPlanChoice: clinic.needsPlanChoice,
+          setupStep,
           allowDedicatedWhatsApp: limits.allowDedicatedWhatsApp,
           allowTvDisplay: limits.allowTvDisplay,
           allowGoogleReview: limits.allowGoogleReview,

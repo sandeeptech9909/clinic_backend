@@ -1,3 +1,4 @@
+import type { Filter } from "mongodb";
 import { collection, mongoOptions } from "../db/database.ts";
 import {
   compactPatientNameKey,
@@ -197,7 +198,8 @@ export async function updatePatientDetails(
   );
 }
 
-export async function searchPatients(clinicId: string, query: string) {
+/** The search box: a name, part of a name, or a phone number (with or without the country code). */
+function patientSearchFilter(clinicId: string, query: string) {
   const text = query.trim();
   let digits = text.replace(/\D/g, "");
   // Drop a leading country code so "919876…" and "9876…" both match the national tail.
@@ -218,15 +220,64 @@ export async function searchPatients(clinicId: string, query: string) {
   } else if (digits.length >= 4) {
     filters.push({ phoneE164: { $regex: escapeRegex(digits) } });
   }
+  return { clinicId, deletedAt: null, ...(filters.length > 0 ? { $or: filters } : {}) };
+}
+
+export async function searchPatients(clinicId: string, query: string) {
   const rows = await collection<PatientDoc>("patients")
-    .find(
-      { clinicId, deletedAt: null, ...(filters.length > 0 ? { $or: filters } : {}) },
-      mongoOptions(),
-    )
+    .find(patientSearchFilter(clinicId, query), mongoOptions())
     .sort({ name: 1 })
     .limit(40)
     .toArray();
   return rows.map(mapPatient);
+}
+
+export type PatientSort = "name-asc" | "name-desc" | "age-asc" | "age-desc" | "recent";
+export type PatientGenderFilter = "all" | "male" | "female" | "other";
+
+const PATIENT_SORTS: Record<PatientSort, Record<string, 1 | -1>> = {
+  "name-asc": { name: 1, _id: 1 },
+  "name-desc": { name: -1, _id: 1 },
+  "age-asc": { age: 1, name: 1, _id: 1 },
+  "age-desc": { age: -1, name: 1, _id: 1 },
+  recent: { createdAt: -1, _id: 1 },
+};
+
+/**
+ * One page of the clinic's patients, filtered and sorted in the database, with the total and the
+ * gender counts for the whole search (not just the page), so the list scales to any clinic size.
+ */
+export async function pagePatients(
+  clinicId: string,
+  input: { query: string; gender: PatientGenderFilter; sort: PatientSort; page: number; pageSize: number },
+) {
+  const searched = patientSearchFilter(clinicId, input.query);
+  const genderFilter =
+    input.gender === "all"
+      ? {}
+      : input.gender === "other"
+        ? { gender: { $nin: ["male", "female"] as Array<"male" | "female"> } }
+        : { gender: input.gender };
+  const filter = { ...searched, ...genderFilter } as Filter<PatientDoc>;
+  const [rows, total, genders] = await Promise.all([
+    collection<PatientDoc>("patients")
+      .find(filter, mongoOptions())
+      .sort(PATIENT_SORTS[input.sort])
+      .skip((input.page - 1) * input.pageSize)
+      .limit(input.pageSize)
+      .toArray(),
+    collection<PatientDoc>("patients").countDocuments(filter, mongoOptions()),
+    collection<PatientDoc>("patients")
+      .aggregate<{ _id: string | null; count: number }>([{ $match: searched }, { $group: { _id: "$gender", count: { $sum: 1 } } }], mongoOptions())
+      .toArray(),
+  ]);
+  const count = (gender: string) => genders.find((row) => row._id === gender)?.count ?? 0;
+  const all = genders.reduce((sum, row) => sum + row.count, 0);
+  return {
+    rows: rows.map(mapPatient),
+    total,
+    counts: { total: all, male: count("male"), female: count("female"), other: all - count("male") - count("female") },
+  };
 }
 
 export async function softDeletePatient(clinicId: string, patientId: string, deletedAt: string) {

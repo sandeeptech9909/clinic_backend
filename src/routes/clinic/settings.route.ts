@@ -1,3 +1,4 @@
+import { clinicHolidaysSchema, clinicWeeklyHoursSchema } from "../../schemas/clinic/hours.schema.ts";
 import { z } from "zod/v4";
 import type { AppInstance } from "../types.ts";
 import { createWhatsAppConnectionService } from "../../services/clinic/whatsapp-connection.service.ts";
@@ -28,47 +29,8 @@ export function registerSettingsRoutes(app: AppInstance, controller: SettingsCon
           operatingHours: z.string().max(200).nullable().optional(),
           clinicOpenTime: z.string().regex(/^\d{2}:\d{2}$/).optional(),
           clinicCloseTime: z.string().regex(/^\d{2}:\d{2}$/).optional(),
-          clinicWeeklyHours: z
-            .array(
-              z.object({
-                weekday: z.number().int().min(0).max(6),
-                closed: z.boolean(),
-                open24Hours: z.boolean().optional().default(false),
-                openTime: z.string().regex(/^\d{2}:\d{2}$/).optional(),
-                closeTime: z.string().regex(/^\d{2}:\d{2}$/).optional(),
-                shifts: z
-                  .array(
-                    z.object({
-                      openTime: z.string().regex(/^\d{2}:\d{2}$/),
-                      closeTime: z.string().regex(/^\d{2}:\d{2}$/),
-                    }),
-                  )
-                  .optional()
-                  .default([]),
-              }),
-            )
-            .optional(),
-          clinicHolidays: z
-            .array(
-              z.object({
-                date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-                closed: z.boolean(),
-                open24Hours: z.boolean().optional().default(false),
-                openTime: z.string().regex(/^\d{2}:\d{2}$/).optional(),
-                closeTime: z.string().regex(/^\d{2}:\d{2}$/).optional(),
-                label: z.string().max(80).optional(),
-                shifts: z
-                  .array(
-                    z.object({
-                      openTime: z.string().regex(/^\d{2}:\d{2}$/),
-                      closeTime: z.string().regex(/^\d{2}:\d{2}$/),
-                    }),
-                  )
-                  .optional()
-                  .default([]),
-              }),
-            )
-            .optional(),
+          clinicWeeklyHours: clinicWeeklyHoursSchema.optional(),
+          clinicHolidays: clinicHolidaysSchema.optional(),
           facilities: z.string().max(500).nullable().optional(),
           emergencyPhone: z.string().max(32).nullable().optional(),
           whatsappDisplayPhone: z.string().max(32).nullable().optional(),

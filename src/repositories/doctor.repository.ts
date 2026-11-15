@@ -1,4 +1,4 @@
-import { collection, isDuplicateKey, mongoOptions } from "../db/database.ts";
+import { collection, isDuplicateKey, mongoOptions, readTogether } from "../db/database.ts";
 import { AppError } from "../lib/errors.ts";
 
 export type DoctorRecord = {
@@ -155,6 +155,8 @@ export async function insertDoctorForStaff(input: {
       specialty: input.specialty,
       avgConsultMinutes: input.avgConsultMinutes ?? 8,
       isActive: input.isActive ?? true,
+      // A new doctor starts off duty: patients book them once they go on duty from their own login.
+      onDuty: false,
       whatsappPhone: input.whatsappPhone ?? null,
       qualification: input.qualification ?? null,
       experienceYears: input.experienceYears ?? null,
@@ -194,6 +196,7 @@ export async function insertDoctor(input: {
       specialty: input.specialty,
       avgConsultMinutes: input.avgConsultMinutes,
       isActive: true,
+      onDuty: false,
       whatsappPhone: input.whatsappPhone ?? null,
       qualification: input.qualification ?? null,
       experienceYears: input.experienceYears ?? null,
@@ -316,6 +319,33 @@ export async function replaceSchedules(
 export async function listLeaves(doctorId: string) {
   const rows = await collection<LeaveDoc>("leaves").find({ doctorId }, mongoOptions()).sort({ leaveDate: 1 }).toArray();
   return rows.map((row) => ({ id: row._id, doctorId: row.doctorId, leaveDate: row.leaveDate, reason: row.reason }));
+}
+
+/** Schedules and leaves for many doctors in two queries, instead of two per doctor. */
+export async function schedulesAndLeavesFor(doctorIds: string[]) {
+  const schedules = new Map<string, ScheduleRecord[]>(doctorIds.map((id) => [id, []]));
+  const leaves = new Map<string, Array<{ id: string; doctorId: string; leaveDate: string; reason: string | null }>>(
+    doctorIds.map((id) => [id, []]),
+  );
+  if (doctorIds.length === 0) return { schedules, leaves };
+  const [scheduleRows, leaveRows] = await readTogether(
+    () => collection<ScheduleDoc>("schedules").find({ doctorId: { $in: doctorIds } }, mongoOptions()).sort({ weekday: 1, startTime: 1 }).toArray(),
+    () => collection<LeaveDoc>("leaves").find({ doctorId: { $in: doctorIds } }, mongoOptions()).sort({ leaveDate: 1 }).toArray(),
+  );
+  for (const row of scheduleRows) {
+    schedules.get(row.doctorId)?.push({
+      id: row._id,
+      doctorId: row.doctorId,
+      weekday: row.weekday,
+      startTime: row.startTime,
+      endTime: row.endTime,
+      maxTokens: row.maxTokens,
+    });
+  }
+  for (const row of leaveRows) {
+    leaves.get(row.doctorId)?.push({ id: row._id, doctorId: row.doctorId, leaveDate: row.leaveDate, reason: row.reason });
+  }
+  return { schedules, leaves };
 }
 
 export async function findLeave(doctorId: string, leaveDate: string) {

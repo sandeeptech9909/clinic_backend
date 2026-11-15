@@ -1,4 +1,4 @@
-import { collection, mongoOptions } from "../db/database.ts";
+import { collection, mongoOptions, readTogether } from "../db/database.ts";
 import type {
   ApptPriority,
   ApptSource,
@@ -103,12 +103,11 @@ type CounterDoc = { _id: string; seq: number };
 async function hydrate(rows: AppointmentDoc[]): Promise<AppointmentRecord[]> {
   const patientIds = [...new Set(rows.map((row) => row.patientId))];
   const doctorIds = [...new Set(rows.map((row) => row.doctorId))];
-  const patients = await collection<PatientDoc>("patients")
-    .find({ _id: { $in: patientIds } }, mongoOptions())
-    .toArray();
-  const doctors = await collection<DoctorDoc>("doctors")
-    .find({ _id: { $in: doctorIds } }, mongoOptions())
-    .toArray();
+  if (rows.length === 0) return [];
+  const [patients, doctors] = await readTogether(
+    () => collection<PatientDoc>("patients").find({ _id: { $in: patientIds } }, mongoOptions()).toArray(),
+    () => collection<DoctorDoc>("doctors").find({ _id: { $in: doctorIds } }, mongoOptions()).toArray(),
+  );
   const patientById = new Map(patients.map((row) => [row._id, row]));
   const doctorById = new Map(doctors.map((row) => [row._id, row]));
   return rows.flatMap((row) => {
@@ -485,6 +484,25 @@ export async function listBookedOnDate(doctorId: string, visitDate: string) {
   const rows = await collection<AppointmentDoc>("appointments")
     .find({ doctorId, visitDate, status: { $in: ACTIVE_STATUSES }, deletedAt: null }, mongoOptions())
     .sort({ tokenNo: 1 })
+    .toArray();
+  return hydrate(rows);
+}
+
+/** A doctor's visits still to come, from a day onward (booked ahead, not yet at the clinic). */
+export async function listDoctorBookedFrom(doctorId: string, fromDate: string) {
+  const rows = await collection<AppointmentDoc>("appointments")
+    .find({ doctorId, visitDate: { $gte: fromDate }, status: "booked", deletedAt: null }, mongoOptions())
+    .sort({ visitDate: 1, tokenNo: 1 })
+    .toArray();
+  return hydrate(rows);
+}
+
+/** Visits still to come on these days, across the clinic's doctors (for a closure notice). */
+export async function listClinicBookedOnDates(clinicId: string, dates: string[]) {
+  if (dates.length === 0) return [];
+  const rows = await collection<AppointmentDoc>("appointments")
+    .find({ clinicId, visitDate: { $in: dates }, status: "booked", deletedAt: null }, mongoOptions())
+    .sort({ visitDate: 1, tokenNo: 1 })
     .toArray();
   return hydrate(rows);
 }

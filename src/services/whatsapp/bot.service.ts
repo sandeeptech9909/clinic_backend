@@ -682,9 +682,12 @@ function visitLine(clinic: ClinicRecord, visit: { tokenNo: number; patientName: 
  */
 async function cancelReply(clinic: ClinicRecord, phone: string, lang: BotLanguage): Promise<BotReply> {
   const t = botText(lang);
-  const active = (await activeForClinic(clinic.id, phone)).slice(0, MAX_CANCEL_CHOICES);
+  const open = await activeForClinic(clinic.id, phone);
+  // A visit in progress is the desk's to close; cancelling it from the chat would empty the room.
+  const active = open.filter((visit) => visit.status !== "in_consultation").slice(0, MAX_CANCEL_CHOICES);
   if (active.length === 0) {
     await saveConversation({ clinicId: clinic.id, phoneE164: phone, state: "START", context: {} });
+    if (open.length > 0) return withActions(lang, t.withDoctorNowCancel, ["status", "help"]);
     return withActions(lang, t.noActiveCancel, ["book", "help"]);
   }
   await saveConversation({
@@ -721,6 +724,8 @@ async function cancelPick(
   // Re-read the visit: it must still belong to this clinic and this phone, and still be open.
   const visit = (await activeForClinic(clinic.id, phone)).find((row) => row.id === ids[choice - 1]);
   if (!visit) return t.noActiveCancel;
+  // Called in while the patient was choosing.
+  if (visit.status === "in_consultation") return withActions(lang, t.withDoctorNowCancel, ["status", "help"]);
   try {
     await booking.cancel(clinic.id, visit.id);
   } catch (error) {

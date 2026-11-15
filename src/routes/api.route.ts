@@ -1,3 +1,6 @@
+import { registerSyncRoutes } from "./clinic/sync.route.ts";
+import { registerAdminClinicCareRoutes } from "./admin/admin-clinic-care.route.ts";
+import { noticeNewlyClosedDays } from "../services/clinic/closure-notice.service.ts";
 import type { Env } from "../config/env.ts";
 import type { AppInstance } from "./types.ts";
 import { createAdminClinicService } from "../services/admin/admin-clinic.service.ts";
@@ -84,13 +87,15 @@ type Services = {
 
 export function registerApiRoutes(app: AppInstance, services: Services) {
   const actor = (header: string | undefined) => services.auth.requireStaff(header);
-  const adminClinicService = createAdminClinicService();
+  const adminClinicService = createAdminClinicService(services.doctors);
   const adminAccountService = createAdminAccountService();
 
   const adminClinicCtrl = createAdminClinicController(adminClinicService, actor);
   const adminAccountCtrl = createAdminAccountController(adminAccountService, actor);
   const authCtrl = createAuthController(services.auth, actor);
-  const settingsCtrl = createSettingsController(services.auth, actor);
+  const settingsCtrl = createSettingsController(services.auth, actor, (before, after) =>
+    noticeNewlyClosedDays(services.notifications, before, after),
+  );
   const doctorCtrl = createDoctorController(services.doctors, actor);
   const queueCtrl = createQueueController(services.queue, services.booking, actor);
   const patientCtrl = createPatientController(services.queue, actor, createPatientPrivacyService());
@@ -133,6 +138,12 @@ export function registerApiRoutes(app: AppInstance, services: Services) {
     credits: adminCreditsCtrl,
     pricing: adminPricingCtrl,
   });
+  registerAdminClinicCareRoutes(app, {
+    auth: services.auth,
+    doctors: services.doctors,
+    notifications: services.notifications,
+    actor,
+  });
 
   // Clinic Desk
   registerClinicRoutes(app, {
@@ -152,6 +163,7 @@ export function registerApiRoutes(app: AppInstance, services: Services) {
   });
 
   registerReportRoutes(app, createReportService(), actor);
+  registerSyncRoutes(app, actor);
 
   // Public Queue
   registerPublicQueueRoutes(app, publicQueueCtrl);

@@ -18,6 +18,20 @@ export function mongoOptions(): { session?: ClientSession } {
   return session ? { session } : {};
 }
 
+/**
+ * Runs reads side by side, except inside a transaction: one session must not run operations
+ * concurrently, so there they go one after another.
+ */
+export async function readTogether<A, B>(first: () => Promise<A>, second: () => Promise<B>): Promise<[A, B]> {
+  if (sessionStore.getStore()) return [await first(), await second()];
+  return Promise.all([first(), second()]);
+}
+
+export function getDatabase(): Db {
+  if (!database) throw new Error("Database is not open");
+  return database;
+}
+
 export function collection<T extends Document>(name: string) {
   if (!database) throw new Error("Database is not open");
   return database.collection<T>(name);

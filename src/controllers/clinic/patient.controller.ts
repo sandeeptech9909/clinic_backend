@@ -13,6 +13,8 @@ export function createPatientController(queue: QueueService, actor: ActorFn, pri
     accessLog: async (header: string | undefined, patientId: string) =>
       privacy.accessLog(await actor(header), patientId),
     patients: async (header: string | undefined, query: string) => queue.patients(await actor(header), query),
+    patientsPage: async (header: string | undefined, input: Parameters<typeof queue.patientsPage>[1]) =>
+      queue.patientsPage(await actor(header), input),
     patientsByPhone: async (header: string | undefined, phone: string) =>
       queue.patientsByPhone(await actor(header), phone),
     patientDetail: async (header: string | undefined, patientId: string) =>

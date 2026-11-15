@@ -1,10 +1,14 @@
 import type { StaffRecord } from "../../domain.ts";
+import { findClinicById, type ClinicRecord } from "../../repositories/clinic.repository.ts";
 import type { createAuthService } from "../../services/clinic/auth.service.ts";
 
 type AuthService = ReturnType<typeof createAuthService>;
 type ActorFn = (header: string | undefined) => Promise<StaffRecord>;
 
-export function createSettingsController(auth: AuthService, actor: ActorFn) {
+/** Runs after a save that may have closed days the clinic was open on (holidays, weekly hours). */
+type HoursChanged = (before: ClinicRecord, after: ClinicRecord) => Promise<unknown>;
+
+export function createSettingsController(auth: AuthService, actor: ActorFn, onHoursChanged?: HoursChanged) {
   return {
     /** The signed-in staff member, for routes that call a service directly. */
     actor,
@@ -61,7 +65,23 @@ export function createSettingsController(auth: AuthService, actor: ActorFn) {
           dailySummary?: boolean;
         };
       },
-    ) => auth.updateSettings(await actor(header), body),
+    ) => {
+      const staff = await actor(header);
+      const before = staff.clinicId ? await findClinicById(staff.clinicId) : undefined;
+      const saved = await auth.updateSettings(staff, body);
+      if (onHoursChanged && before && (body.clinicHolidays !== undefined || body.clinicWeeklyHours !== undefined)) {
+        const after = await findClinicById(before.id);
+        if (after) {
+          try {
+            await onHoursChanged(before, after);
+          } catch (error) {
+            // The hours are saved; a failed notice must not turn the save into an error.
+            console.error(`closure notice failed: ${error instanceof Error ? error.message : "unknown"}`);
+          }
+        }
+      }
+      return saved;
+    },
     requestPlanChange: async (header: string | undefined, plan: "starter" | "pro" | "enterprise") =>
       auth.requestPlanChange(await actor(header), plan),
     choosePlan: async (header: string | undefined, plan: "starter" | "pro" | "enterprise") =>

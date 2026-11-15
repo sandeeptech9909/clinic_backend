@@ -12,6 +12,22 @@ export const patientSchema = z.object({
 
 export const patientsResponseSchema = z.array(patientSchema);
 
+export const patientsPageQuerySchema = z.object({
+  q: z.string().max(100).optional().default(""),
+  gender: z.enum(["all", "male", "female", "other"]).optional().default("all"),
+  sort: z.enum(["name-asc", "name-desc", "age-asc", "age-desc", "recent"]).optional().default("name-asc"),
+  page: z.coerce.number().int().min(1).max(10_000).optional().default(1),
+  pageSize: z.coerce.number().int().min(5).max(100).optional().default(20),
+});
+
+export const patientsPageResponseSchema = z.object({
+  items: z.array(patientSchema),
+  total: z.number(),
+  page: z.number(),
+  pageSize: z.number(),
+  counts: z.object({ total: z.number(), male: z.number(), female: z.number(), other: z.number() }),
+});
+
 export const patientVisitSchema = z.object({
   visitDate: z.string(),
   tokenNo: z.number(),

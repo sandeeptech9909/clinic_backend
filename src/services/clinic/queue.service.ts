@@ -1,3 +1,4 @@
+import { cachedRead } from "../../lib/sync-cache.ts";
 import { createHash } from "node:crypto";
 
 import { transaction } from "../../db/database.ts";
@@ -59,6 +60,9 @@ import {
   setPatientRecall,
   softDeletePatient,
   updatePatientDetails,
+  pagePatients,
+  type PatientGenderFilter,
+  type PatientSort,
 } from "../../repositories/patient.repository.ts";
 import { chatPhones, listMessages, recentInboundPhones } from "../../repositories/message.repository.ts";
 import { renderPrescriptionPdf } from "./rx-pdf.service.ts";
@@ -122,6 +126,9 @@ function initialsOf(name: string) {
 const AUTO_CLOSE_INTERVAL_MS = 60_000;
 const lastAutoClose = new Map<string, number>();
 
+/** Cached reads are dropped on every change anyway; this only bounds how long an idle copy lives. */
+const CACHE_TTL_MS = 2 * 60_000;
+
 async function autoCloseThrottled(clinicId: string, today: string) {
   const key = `${clinicId}:${today}`;
   const now = Date.now();
@@ -158,6 +165,8 @@ export function createQueueService(
         await autoCloseThrottled(clinicId, today);
       }
       const scopedDoctor = await doctorForStaff(staff, doctorId);
+      // Same answer for every desk role; served from cache until this clinic's queue changes.
+      return cachedRead(clinicId, ["queue", "doctors"], `queue:${scopedDoctor}:${visitDate}`, CACHE_TTL_MS, async () => {
       const day = await describeDay(clinicId, scopedDoctor, visitDate);
       const active = orderedActive(day.rows);
       return {
@@ -171,6 +180,7 @@ export function createQueueService(
           .filter((row) => row.status === "done" || row.status === "no_show" || row.status === "cancelled")
           .map((row) => toCard(row, active, day.delay)),
       };
+      });
     },
 
     async dashboardOverview(staff: StaffRecord, targetDate?: string) {
@@ -179,6 +189,9 @@ export function createQueueService(
       const today = getClinicToday(clinic?.timezone || "Asia/Kolkata");
       await autoCloseThrottled(clinicId, today);
       const date = targetDate || today;
+      // A doctor sees only their own lane, so their copy is cached apart from the desk's.
+      const scope = staff.role === "doctor" && staff.doctorId ? staff.doctorId : "desk";
+      return cachedRead(clinicId, ["queue", "doctors"], `dashboard:${date}:${scope}`, CACHE_TTL_MS, async () => {
       const allDoctors = await listDoctors(clinicId);
       const scopedDoctors = allDoctors.filter(
         (doc) => doc.isActive && (staff.role !== "doctor" || !staff.doctorId || doc.id === staff.doctorId),
@@ -274,6 +287,7 @@ export function createQueueService(
         nextUp,
         lanes,
       };
+      });
     },
 
     async walkIn(
@@ -849,6 +863,30 @@ export function createQueueService(
       return { sent: active.length };
     },
 
+    /** A page of patients, searched, filtered, and sorted in the database. */
+    async patientsPage(
+      staff: StaffRecord,
+      input: { q: string; gender: PatientGenderFilter; sort: PatientSort; page: number; pageSize: number },
+    ) {
+      assertClinicStaff(staff);
+      const result = await pagePatients(clinicOf(staff), { query: input.q, gender: input.gender, sort: input.sort, page: input.page, pageSize: input.pageSize });
+      return {
+        items: result.rows.map((patient) => ({
+          id: patient.id,
+          name: patient.name,
+          firstName: patient.firstName ?? null,
+          lastName: patient.lastName ?? null,
+          gender: patient.gender ?? null,
+          age: patient.age,
+          phoneMasked: maskPhone(patient.phoneE164),
+        })),
+        total: result.total,
+        page: input.page,
+        pageSize: input.pageSize,
+        counts: result.counts,
+      };
+    },
+
     async patients(staff: StaffRecord, query: string) {
       assertClinicStaff(staff);
       return (await searchPatients(clinicOf(staff), query)).map((patient) => ({
@@ -1106,13 +1144,14 @@ export function createQueueService(
       if (!clinic || !PLAN_LIMITS[clinic.plan || "starter"].allowDedicatedWhatsApp) {
         throw new AppError(403, "WhatsApp message log is included on Pro and Enterprise plans.");
       }
-      const rows = await listMessages(clinic.id);
       // Phone numbers are masked in every staff-facing response; revealing one is audited.
-      return rows.map((row) => ({
-        ...row,
-        thread: row.to ? chatThread(clinic.id, row.to) : null,
-        to: row.to ? maskPhone(row.to) : row.to,
-      }));
+      return cachedRead(clinic.id, ["messages"], "messages", CACHE_TTL_MS, async () =>
+        (await listMessages(clinic.id)).map((row) => ({
+          ...row,
+          thread: row.to ? chatThread(clinic.id, row.to) : null,
+          to: row.to ? maskPhone(row.to) : row.to,
+        })),
+      );
     },
 
     async publicTv(slug: string, doctorId: string | undefined) {
@@ -1312,8 +1351,8 @@ async function findClinicBySlugSafe(slug: string) {
   const clinic = await findClinicBySlug(slug);
   if (!clinic) throw new AppError(404, "Clinic not found");
   if (clinic.status && clinic.status !== "active") {
-    const reason = clinic.statusReason ? ` (${clinic.statusReason})` : "";
-    throw new AppError(403, `This clinic is currently ${clinic.status}${reason}. Live queue tracker is temporarily unavailable.`);
+    // Anyone can open this page: the clinic's internal reason (billing, a dispute) stays private.
+    throw new AppError(403, "The live queue for this clinic is not available right now. Please contact the clinic.");
   }
   return clinic;
 }
