@@ -36,8 +36,10 @@ export async function findConversation(clinicId: string, phone: string) {
 }
 
 export async function findConversationByPhone(phone: string) {
+  const digits = phone.replace(/\D/g, "");
+  const variants = [...new Set([phone, digits ? `+${digits}` : "", digits].filter(Boolean))];
   const row = await collection<ConversationDoc>("conversations")
-    .find({ phoneE164: phone }, mongoOptions())
+    .find({ phoneE164: { $in: variants } }, mongoOptions())
     .sort({ updatedAt: -1 })
     .limit(1)
     .next();

@@ -61,6 +61,8 @@ import type { StorageService } from "../services/storage/r2-storage.service.ts";
 import { registerAdminRoutes } from "./admin/index.ts";
 import { registerClinicRoutes } from "./clinic/index.ts";
 import { registerPublicQueueRoutes } from "./public/public-queue.route.ts";
+import { registerPublicBookingRoutes } from "./public/public-booking.route.ts";
+import { createPublicBookingService } from "../services/public/public-booking.service.ts";
 import { registerWhatsAppRoutes } from "./whatsapp/whatsapp.route.ts";
 import { registerCronRoutes } from "./cron/cron.route.ts";
 import { registerHealthRoutes } from "./health/health.route.ts";
@@ -153,6 +155,7 @@ export function registerApiRoutes(app: AppInstance, services: Services) {
 
   // Public Queue
   registerPublicQueueRoutes(app, publicQueueCtrl);
+  registerPublicBookingRoutes(app, createPublicBookingService(services.booking, services.notifications));
   registerPublicPricingRoutes(app, publicPricingCtrl);
 
   // WhatsApp

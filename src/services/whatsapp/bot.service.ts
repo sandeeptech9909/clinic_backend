@@ -15,6 +15,7 @@ import {
   type BotLanguage,
   type BotKeyword,
 } from "../../lib/bot-i18n.ts";
+import { isSharedWhatsAppDisplay } from "../../lib/booking-link.ts";
 import { AppError } from "../../lib/errors.ts";
 import { optionTitle, type InteractiveReply } from "../../whatsapp/provider.ts";
 import { addDays, formatClinicDate, getClinicToday, isValidIsoDate } from "../../lib/dates.ts";
@@ -119,9 +120,30 @@ export function createBotService(booking: BookingService, notifications: Notific
   };
 }
 
-/** Taps on a template button: they answer a message we sent, even with no open visit left. */
+/**
+ * Patient intents that reply to a message we already sent on the shared line.
+ * Must include cancel/change/status — otherwise Meta button taps cannot resolve a clinic
+ * when the open conversation is idle and phone matching misses the visit.
+ */
 const TEMPLATE_REPLY_KEYWORDS = new Set<BotKeyword>([
-  "stop", "start", "rebook", "onway", "late", "help", "followup", "location", "rate_great", "rate_good", "rate_bad",
+  "stop",
+  "start",
+  "rebook",
+  "onway",
+  "late",
+  "help",
+  "followup",
+  "location",
+  "timings",
+  "fees",
+  "menu",
+  "book",
+  "status",
+  "cancel",
+  "change",
+  "rate_great",
+  "rate_good",
+  "rate_bad",
 ]);
 
 async function resolveClinic(
@@ -133,7 +155,8 @@ async function resolveClinic(
     const byId = await findClinicByWhatsappPhoneNumberId(metadata.phoneNumberId);
     if (byId) return byId;
   }
-  if (metadata?.displayPhoneNumber) {
+  // Shared platform line display must not bind every inbound to one clinic — BOOK slug routes instead.
+  if (metadata?.displayPhoneNumber && !isSharedWhatsAppDisplay(metadata.displayPhoneNumber)) {
     const byDisplay = await findClinicByPhone(metadata.displayPhoneNumber);
     if (byDisplay) return byDisplay;
   }
@@ -623,7 +646,7 @@ async function confirmConsent(booking: BookingService, clinic: ClinicRecord, pho
       consent: true,
     });
     await saveConversation({ clinicId: clinic.id, phoneE164: phone, state: "START", context: {} });
-    return withActions(lang, t.confirmed, ["status", "location"]);
+    return withActions(lang, t.confirmed, ["status", "change", "cancel"]);
   } catch (error) {
     // Asking for consent again cannot help. The day may be full, so let them choose again.
     await saveConversation({ clinicId: clinic.id, phoneE164: phone, state: "START", context: {} });

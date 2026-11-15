@@ -5,6 +5,7 @@ import { AppError } from "../../lib/errors.ts";
 import { safeEqual, verifyMetaSignature } from "../../lib/crypto.ts";
 import { assertRateLimit } from "../../lib/rate-limit.ts";
 import { readWhatsAppEvents } from "../../whatsapp/events.ts";
+import { alertWebhookSignatureMismatch } from "../../services/cron/system-alerts.ts";
 import {
   simulateResponseSchema,
   webhookResponseSchema,
@@ -56,6 +57,8 @@ export function registerWhatsAppRoutes(
         const signature = request.headers["x-hub-signature-256"];
         const header = Array.isArray(signature) ? signature[0] : signature;
         if (!request.rawBody || !verifyMetaSignature(request.rawBody, header, options.appSecret)) {
+          // A signed request that does not verify is Meta with a different secret, not noise: the bot is silent.
+          if (header?.startsWith("sha256=")) void alertWebhookSignatureMismatch();
           throw new AppError(401, "Invalid signature");
         }
       } else if (options.production) {

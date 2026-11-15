@@ -70,6 +70,8 @@ export type BookingInput = {
   age?: number | null;
   guardianName?: string | null;
   source: "whatsapp" | "walkin" | "web";
+  /** The patient booked themselves on the public booking page (from the clinic's QR). */
+  selfBooked?: boolean;
   consent: boolean;
   timeSlot?: string | null;
   priority?: ApptPriority;
@@ -173,7 +175,7 @@ async function bookInside(notifications: NotificationService, input: BookingInpu
   if (!existingPatient) {
     // Desk "Book Appointment" (source web) must not invent patient rows — register first, then book.
     // Walk-in / WhatsApp may still create a patient as part of issuing the visit.
-    if (input.source === "web") {
+    if (input.source === "web" && !input.selfBooked) {
       throw new AppError(
         400,
         "Only registered patients can book an appointment. Register the patient first, then book.",
@@ -200,8 +202,8 @@ async function bookInside(notifications: NotificationService, input: BookingInpu
         event: "given",
         channel: input.source === "whatsapp" ? "whatsapp" : input.source === "walkin" ? "walkin" : "web",
         version: CONSENT_VERSION,
-        // On WhatsApp the patient replied YES themselves; at the desk, staff recorded it.
-        actor: input.source === "whatsapp" ? "patient" : "desk",
+        // On WhatsApp or the booking page the patient agreed themselves; at the desk, staff recorded it.
+        actor: input.source === "whatsapp" || input.selfBooked ? "patient" : "desk",
       });
     }
     // Concurrent desk submit may have won the unique index — reuse that row.

@@ -1,10 +1,31 @@
 import type { ClinicRecord } from "../repositories/clinic.repository.ts";
 
+/** Digits for the WhatsApp line patients actually message (shared platform or dedicated). */
+export function clinicBookingWhatsAppDigits(clinic: ClinicRecord): string {
+  if (clinic.whatsappChannelType === "dedicated" && clinic.whatsappDisplayPhone) {
+    return clinic.whatsappDisplayPhone.replace(/\D/g, "");
+  }
+  return (process.env.WHATSAPP_SHARED_PHONE || clinic.phone || "").replace(/\D/g, "");
+}
+
 /** WhatsApp link that starts a booking with this clinic's bot. */
 export function clinicBookingLink(clinic: ClinicRecord): string {
+  const digits = clinicBookingWhatsAppDigits(clinic);
   if (clinic.whatsappChannelType === "dedicated" && clinic.whatsappDisplayPhone) {
-    return `https://wa.me/${clinic.whatsappDisplayPhone.replace(/\D/g, "")}?text=${encodeURIComponent("Hi")}`;
+    return `https://wa.me/${digits}?text=${encodeURIComponent("Hi")}`;
   }
-  const shared = (process.env.WHATSAPP_SHARED_PHONE || clinic.phone || "").replace(/\D/g, "");
-  return `https://wa.me/${shared}?text=${encodeURIComponent(`BOOK ${clinic.slug}`)}`;
+  return `https://wa.me/${digits}?text=${encodeURIComponent(`BOOK ${clinic.slug}`)}`;
+}
+
+/** True when Meta's display number is the platform shared line (not a clinic's own number). */
+export function isSharedWhatsAppDisplay(displayPhoneNumber: string | undefined): boolean {
+  const shared = (process.env.WHATSAPP_SHARED_PHONE || "").replace(/\D/g, "");
+  if (!shared || !displayPhoneNumber) return false;
+  return displayPhoneNumber.replace(/\D/g, "") === shared;
+}
+
+/** The booking page the QR stand opens: book in the browser, confirmation on WhatsApp. */
+export function clinicBookingPageUrl(clinic: Pick<ClinicRecord, "slug">): string {
+  const base = (process.env.APP_BASE_URL || "https://clinicturn.com").replace(/\/$/, "");
+  return `${base}/book/${clinic.slug}`;
 }

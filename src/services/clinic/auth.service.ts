@@ -17,7 +17,7 @@ import { readToken, signSetupToken, signToken } from "../../lib/token.ts";
 import { detectCountryFromPhone, getCountryDefaults, toE164 } from "../../lib/phone.ts";
 import { isValidTimeZone } from "../../lib/dates.ts";
 import { clinicPasswordError } from "../../lib/validation.ts";
-import { clinicBookingLink } from "../../lib/booking-link.ts";
+import { clinicBookingLink, clinicBookingPageUrl, clinicBookingWhatsAppDigits } from "../../lib/booking-link.ts";
 import { clinicLocation, type ClinicLocationInput } from "../../lib/location.ts";
 import { deliverVerification } from "./verification-mail.ts";
 import { hardDeleteClinic } from "../../repositories/clinic-lifecycle.repository.ts";
@@ -447,6 +447,8 @@ export function createAuthService(secret: string) {
           logoUrl: clinic.logoUrl ?? null,
           bannerUrl: clinic.bannerUrl ?? null,
           bookingLink: clinicBookingLink(clinic),
+          bookingPageUrl: clinicBookingPageUrl(clinic),
+          bookingWhatsAppPhone: clinicBookingWhatsAppDigits(clinic) || null,
           whatsappChannelType: clinic.whatsappChannelType ?? "shared",
           // Meta phone-number credentials stay owner-only — reception/doctor sessions don't need them.
           whatsappPhoneNumberId: staff.role === "owner" ? clinic.whatsappPhoneNumberId ?? null : null,

@@ -80,6 +80,25 @@ export async function checkSystemHealth(options: { redisUrl?: string }, now = ne
   }
 }
 
+/**
+ * Meta signed a webhook and the signature did not match WHATSAPP_APP_SECRET. Every patient message
+ * is being dropped, so the bot goes silent: tell the platform team at once (hourly at most).
+ */
+export async function alertWebhookSignatureMismatch(now = new Date()) {
+  console.error("WhatsApp webhook signature does not match WHATSAPP_APP_SECRET: patient messages are being rejected. Copy the App Secret from Meta → App settings → Basic.");
+  try {
+    await raiseAlert(
+      "whatsapp_webhook_signature",
+      "Patient WhatsApp messages are being rejected",
+      "Meta's webhook signature does not match WHATSAPP_APP_SECRET, so every patient message (and every button tap) is refused and the bot does not reply.\n\nFix: Meta for Developers → the ClinicTurn app → App settings → Basic → App secret. Put that value in WHATSAPP_APP_SECRET on the API server and restart it.",
+      now,
+      "whatsapp_failed",
+    );
+  } catch {
+    // Alerting is best-effort; the 401 to Meta still stands.
+  }
+}
+
 export function recordCronHeartbeat(now = new Date()) {
   return saveCronHeartbeat(now.toISOString());
 }

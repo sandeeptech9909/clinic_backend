@@ -36,6 +36,8 @@ export const settingsResponseSchema = staffSchema.extend({
       phone: z.string().nullable(),
       turnAlertAhead: z.number(),
       bookingLink: z.string(),
+      bookingPageUrl: z.string().optional(),
+      bookingWhatsAppPhone: z.string().nullable().optional(),
       plan: z.enum(["starter", "pro", "enterprise"]).default("starter"),
       status: z.enum(["active", "inactive", "suspended"]).default("active"),
       statusReason: z.string().nullable().optional(),

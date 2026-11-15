@@ -434,10 +434,12 @@ export async function listFailedSince(sinceIso: string, limit = 12) {
   }));
 }
 
-/** The clinic that last wrote to this phone. A STOP or REBOOK is a reply to that message. */
+/** The clinic that last wrote to this phone. A STOP, CANCEL, or REBOOK is a reply to that message. */
 export async function latestSenderClinic(phone: string) {
+  const digits = phone.replace(/\D/g, "");
+  const variants = [...new Set([phone, digits ? `+${digits}` : "", digits].filter(Boolean))];
   const row = await collection<MessageDoc>("messages")
-    .find({ direction: "out", to: phone }, mongoOptions())
+    .find({ direction: "out", to: { $in: variants } }, mongoOptions())
     .sort({ createdAt: -1 })
     .limit(1)
     .next();

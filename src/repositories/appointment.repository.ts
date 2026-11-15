@@ -469,8 +469,10 @@ export async function updateStatus(
 }
 
 export async function activeAppointmentsForPhone(phone: string) {
+  const digits = phone.replace(/\D/g, "");
+  const variants = [...new Set([phone, digits ? `+${digits}` : "", digits].filter(Boolean))];
   const patients = await collection<PatientDoc>("patients")
-    .find({ phoneE164: phone, deletedAt: null }, mongoOptions())
+    .find({ phoneE164: { $in: variants }, deletedAt: null }, mongoOptions())
     .toArray();
   const rows = await collection<AppointmentDoc>("appointments")
     .find({ patientId: { $in: patients.map((row) => row._id) }, status: { $in: ACTIVE_STATUSES }, deletedAt: null }, mongoOptions())
