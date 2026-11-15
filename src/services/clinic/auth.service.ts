@@ -285,6 +285,7 @@ export function createAuthService(secret: string) {
         emergencyPhone?: string | null;
         whatsappDisplayPhone?: string | null;
         whatsappPhoneNumberId?: string | null;
+        whatsappBusinessAccountId?: string | null;
         logoUrl?: string | null;
         bannerUrl?: string | null;
         country?: "IN";
@@ -379,9 +380,9 @@ export function createAuthService(secret: string) {
         }
         if (input.whatsappPhoneNumberId !== undefined) {
           const phoneNumberId = text(input.whatsappPhoneNumberId);
-          // A new own number is Enterprise; a Pro clinic that already has one keeps it.
+          // A new own number needs Pro or Enterprise; a clinic that already has one keeps it.
           if (phoneNumberId && phoneNumberId !== existing.whatsappPhoneNumberId && !limits.allowOwnWhatsAppNumber) {
-            throw new AppError(403, "Connecting the clinic's own WhatsApp number is part of the Enterprise plan.");
+            throw new AppError(403, "Connecting the clinic's own WhatsApp number is part of the Pro and Enterprise plans.");
           }
           // Inbound messages route by this id, so claiming someone else's line would take their patients.
           if (phoneNumberId) {
@@ -391,6 +392,16 @@ export function createAuthService(secret: string) {
             }
           }
           updates.whatsappPhoneNumberId = phoneNumberId;
+        }
+        if (input.whatsappBusinessAccountId !== undefined) {
+          const businessAccountId = text(input.whatsappBusinessAccountId);
+          if (businessAccountId && !/^\d{6,30}$/.test(businessAccountId)) {
+            throw new AppError(400, "The WhatsApp Business Account ID is digits only.");
+          }
+          if (businessAccountId && businessAccountId === process.env.WHATSAPP_BUSINESS_ACCOUNT_ID?.trim()) {
+            throw new AppError(409, "This is ClinicTurn's shared WhatsApp Business Account. Use the clinic's own.");
+          }
+          updates.whatsappBusinessAccountId = businessAccountId;
         }
         const finalPhoneId =
           input.whatsappPhoneNumberId !== undefined ? text(input.whatsappPhoneNumberId) : existing.whatsappPhoneNumberId;

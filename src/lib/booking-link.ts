@@ -24,6 +24,12 @@ export function isSharedWhatsAppDisplay(displayPhoneNumber: string | undefined):
   return displayPhoneNumber.replace(/\D/g, "") === shared;
 }
 
+/** A patient's live place in the queue, the same link the WhatsApp templates carry. */
+export function queuePageUrl(slug: string, doctorId: string, tokenNo: number): string {
+  const base = (process.env.APP_BASE_URL || "https://clinicturn.com").replace(/\/$/, "");
+  return `${base}/q/${slug}/${doctorId}?token=${tokenNo}`;
+}
+
 /** The booking page the QR stand opens: book in the browser, confirmation on WhatsApp. */
 export function clinicBookingPageUrl(clinic: Pick<ClinicRecord, "slug">): string {
   const base = (process.env.APP_BASE_URL || "https://clinicturn.com").replace(/\/$/, "");

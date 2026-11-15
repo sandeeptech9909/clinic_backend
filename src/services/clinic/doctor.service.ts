@@ -20,8 +20,7 @@ import {
   replaceSchedules,
   softDeleteDoctor,
   updateDoctor,
-  enforceDoctorActiveSeats,
-} from "../../repositories/doctor.repository.ts";
+  enforceDoctorActiveSeats, setDoctorDuty } from "../../repositories/doctor.repository.ts";
 import { countOpenAppointmentsForDoctor, listBookedOnDate } from "../../repositories/appointment.repository.ts";
 import { writeAudit } from "../../repositories/audit.repository.ts";
 import {
@@ -267,7 +266,7 @@ export function createDoctorService(notifications: NotificationService) {
       doctorId: string,
       rows: Array<{ weekday: number; startTime: string; endTime: string; maxTokens: number }>,
     ) {
-      assertOwner(staff);
+      assertCanManageDoctor(staff, doctorId);
       if (!(await findDoctor(clinicOf(staff), doctorId))) throw new AppError(404, "Doctor not found");
       for (const row of rows) {
         if (row.weekday < 0 || row.weekday > 6) throw new AppError(400, "Weekday must be 0 (Sunday) through 6");
@@ -279,6 +278,13 @@ export function createDoctorService(notifications: NotificationService) {
       if (overlappingShiftDay(rows) !== null) throw new AppError(400, "Two shifts on the same day cannot overlap");
       await transaction(() => replaceSchedules(doctorId, rows));
       return { ok: true as const };
+    },
+
+    /** The doctor goes on or off duty. Off duty, patients cannot book them; visits already booked stay. */
+    async setDuty(staff: StaffRecord, doctorId: string, onDuty: boolean) {
+      assertCanManageDoctor(staff, doctorId);
+      if (!(await setDoctorDuty(clinicOf(staff), doctorId, onDuty))) throw new AppError(404, "Doctor not found");
+      return { ok: true as const, onDuty };
     },
 
     async addLeave(staff: StaffRecord, doctorId: string, leaveDate: string, reason: string | null) {
@@ -366,6 +372,7 @@ export function presentDoctor(doctor: DoctorRecord) {
     specialty: doctor.specialty,
     avgConsultMinutes: doctor.avgConsultMinutes,
     isActive: doctor.isActive,
+    onDuty: doctor.onDuty,
     staffId: doctor.staffId,
     whatsappPhone: doctor.whatsappPhone ?? null,
     qualification: doctor.qualification ?? null,

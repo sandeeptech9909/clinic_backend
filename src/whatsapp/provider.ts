@@ -8,6 +8,11 @@ export type OutboundMessage = {
   fromPhoneNumberId?: string;
   /** Tappable choices. `text` still lists them, for phones or errors that fall back to plain text. */
   interactive?: InteractiveReply;
+  /**
+   * Try this (the professional *_pro template) first. While Meta has not approved it, the send falls
+   * back to `templateName`, so a message is never lost waiting for review.
+   */
+  upgrade?: { templateName: string; templateParams: string[] };
 };
 
 /**
@@ -32,7 +37,8 @@ export function optionTitle(option: ReplyOption) {
 }
 
 export interface WhatsAppProvider {
-  send(message: OutboundMessage): Promise<{ id: string }>;
+  /** `templateUsed` names the template Meta accepted, when it was the upgrade. */
+  send(message: OutboundMessage): Promise<{ id: string; templateUsed?: string }>;
 }
 
 export function renderTemplate(template: string, params: string[]): string {

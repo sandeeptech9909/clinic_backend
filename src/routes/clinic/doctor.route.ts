@@ -103,6 +103,18 @@ export function registerDoctorRoutes(app: AppInstance, controller: DoctorControl
     async (request) => controller.updateDoctor(request.headers.authorization, request.params.doctorId, request.body),
   );
 
+  app.patch(
+    "/doctors/:doctorId/duty",
+    {
+      schema: {
+        params: z.object({ doctorId: z.string().max(64) }),
+        body: z.object({ onDuty: z.boolean() }),
+        response: { 200: z.object({ ok: z.literal(true), onDuty: z.boolean() }) },
+      },
+    },
+    async (request) => controller.setDuty(request.headers.authorization, request.params.doctorId, request.body.onDuty),
+  );
+
   app.put(
     "/doctors/:doctorId/schedules",
     {

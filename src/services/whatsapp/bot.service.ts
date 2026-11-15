@@ -13,10 +13,10 @@ import {
   parseChoice,
   scriptLanguage,
   type BotLanguage,
-  type BotKeyword,
 } from "../../lib/bot-i18n.ts";
 import { isSharedWhatsAppDisplay } from "../../lib/booking-link.ts";
 import { AppError } from "../../lib/errors.ts";
+import { queuePageUrl } from "../../lib/booking-link.ts";
 import { optionTitle, type InteractiveReply } from "../../whatsapp/provider.ts";
 import { addDays, formatClinicDate, getClinicToday, isValidIsoDate } from "../../lib/dates.ts";
 import { maskPhone, toE164FromWhatsApp } from "../../lib/phone.ts";
@@ -79,7 +79,13 @@ export function createBotService(booking: BookingService, notifications: Notific
         // A sender we cannot normalise cannot be answered. Acknowledge so Meta does not retry.
         return "";
       }
-      const clinic = await resolveClinic(phone, text, metadata);
+      const resolved = await resolveClinic(phone, text, metadata);
+      if (resolved && "unknownCode" in resolved) {
+        const reply = `We could not find a clinic with the code *${resolved.unknownCode}*.\n\nPlease check the code on the clinic's QR poster, or scan the QR again.`;
+        await notifications.replyUnrouted(phone, reply);
+        return reply;
+      }
+      const clinic = resolved;
       if (!clinic) {
         // Nothing reads the webhook response, so this has to be sent for the patient to see it.
         const reply = "Send BOOK and the clinic code to start. Example: BOOK your-clinic-code";
@@ -120,38 +126,17 @@ export function createBotService(booking: BookingService, notifications: Notific
   };
 }
 
-/**
- * Patient intents that reply to a message we already sent on the shared line.
- * Must include cancel/change/status — otherwise Meta button taps cannot resolve a clinic
- * when the open conversation is idle and phone matching misses the visit.
- */
-const TEMPLATE_REPLY_KEYWORDS = new Set<BotKeyword>([
-  "stop",
-  "start",
-  "rebook",
-  "onway",
-  "late",
-  "help",
-  "followup",
-  "location",
-  "timings",
-  "fees",
-  "menu",
-  "book",
-  "status",
-  "cancel",
-  "change",
-  "rate_great",
-  "rate_good",
-  "rate_bad",
-]);
+/** A "BOOK code" for a clinic that does not exist: answer that, never route to some other clinic. */
+type UnknownCode = { unknownCode: string };
 
 async function resolveClinic(
   phone: string,
   text: string,
   metadata?: { phoneNumberId?: string; displayPhoneNumber?: string },
-): Promise<ClinicRecord | undefined> {
-  if (metadata?.phoneNumberId) {
+): Promise<ClinicRecord | UnknownCode | undefined> {
+  // A clinic's own number. The platform's shared line belongs to no one clinic, even if one was saved with its id.
+  const sharedId = process.env.WHATSAPP_PHONE_NUMBER_ID?.trim();
+  if (metadata?.phoneNumberId && metadata.phoneNumberId !== sharedId) {
     const byId = await findClinicByWhatsappPhoneNumberId(metadata.phoneNumberId);
     if (byId) return byId;
   }
@@ -164,21 +149,22 @@ async function resolveClinic(
   const match = botKeyword(text) ? null : text.match(/^BOOK\s+([a-z0-9-]+)/i);
   if (match?.[1]) {
     const bySlug = await findClinicBySlug(match[1].toLowerCase());
-    if (bySlug) return bySlug;
+    return bySlug ?? { unknownCode: match[1] };
   }
 
-  // These answer a message we sent, and the patient may have no open visit anywhere by now.
-  const keyword = botKeyword(text);
-  if (keyword && TEMPLATE_REPLY_KEYWORDS.has(keyword)) {
-    const senderId = await latestSenderClinic(phone);
-    if (senderId) return findClinicById(senderId);
-  }
-
+  // Mid-booking replies (day/doctor/name) stick to the open conversation, while it is fresh.
+  // A chat left half-way days ago must not pull the patient back to that clinic.
   const existing = await findConversationByPhone(phone);
-  // Mid-booking replies (day/doctor/name) must stick to the open conversation.
-  // Idle START chats fall through so a single open visit can route correctly across clinics.
-  if (existing && existing.state !== "START") {
+  if (existing && existing.state !== "START" && Date.now() - new Date(existing.updatedAt).getTime() < 30 * 60 * 1000) {
     return findClinicById(existing.clinicId);
+  }
+
+  // The patient is answering the clinic that wrote to them last: after a visit at a new clinic,
+  // that is the new one, even if an older chat or visit is with another clinic.
+  const senderId = await latestSenderClinic(phone);
+  if (senderId) {
+    const sender = await findClinicById(senderId);
+    if (sender) return sender;
   }
 
   const active = await activeAppointmentsForPhone(phone);
@@ -419,7 +405,7 @@ async function startMenu(clinic: ClinicRecord, phone: string, booking: BookingSe
 
 async function bookingStart(clinic: ClinicRecord, phone: string, booking: BookingService, lang: BotLanguage): Promise<BotReply> {
   const t = botText(lang);
-  const doctors = (await listDoctors(clinic.id)).filter((doctor) => doctor.isActive);
+  const doctors = (await listDoctors(clinic.id)).filter((doctor) => doctor.isActive && doctor.onDuty);
   if (doctors.length === 0) return withActions(lang, t.noDoctors(contactSuffix(clinic)), ["help"]);
   const doctor = doctors[0];
   if (doctors.length === 1 && doctor) {
@@ -444,7 +430,7 @@ async function askForDay(
   lang: BotLanguage,
   prompt: string,
 ): Promise<BotReply> {
-  const days = (await booking.getAvailableDays(clinic.id, context.doctorId ?? "")).slice(0, 5);
+  const days = (await booking.getAvailableDays(clinic.id, context.doctorId ?? "", undefined, { forPatients: true })).slice(0, 5);
   if (days.length === 0) {
     await saveConversation({ clinicId: clinic.id, phoneE164: phone, state: "START", context: {} });
     return withActions(lang, botText(lang).noDays(doctorName), ["book", "help"]);
@@ -459,7 +445,7 @@ async function askForDay(
 }
 
 async function chooseDoctor(booking: BookingService, clinic: ClinicRecord, phone: string, text: string, context: Context, lang: BotLanguage) {
-  const doctors = (await listDoctors(clinic.id)).filter((doctor) => doctor.isActive);
+  const doctors = (await listDoctors(clinic.id)).filter((doctor) => doctor.isActive && doctor.onDuty);
   const doctor = doctors[(parseChoice(text) ?? 0) - 1];
   if (!doctor) return botText(lang).replyNumber(doctors.length);
   return askForDay(booking, clinic, phone, { ...context, doctorId: doctor.id }, doctor.name, lang, botText(lang).dayPrompt(doctor.name));
@@ -477,7 +463,7 @@ async function chooseDay(booking: BookingService, clinic: ClinicRecord, phone: s
   // Moving an existing visit: the patient's details are already on file.
   if (context.rescheduleId) return moveVisit(booking, clinic, phone, context, selected, lang);
 
-  const days = await booking.getAvailableDays(clinic.id, doctorId);
+  const days = await booking.getAvailableDays(clinic.id, doctorId, undefined, { forPatients: true });
   if (!days.some((day) => day.date === selected)) {
     const doctor = await findDoctor(clinic.id, doctorId);
     return askForDay(booking, clinic, phone, context, doctor?.name ?? "", lang, `${t.dayNotOpen}\n${t.dayPrompt(doctor?.name ?? "")}`);
@@ -524,17 +510,18 @@ async function moveVisit(
     return withActions(lang, t.withDoctorNow, ["help"]);
   }
   if (target.visitDate === selected && target.status !== "no_show") return reask(t.sameDay(dayLabel(selected, lang)));
-  const open = await booking.getAvailableDays(clinic.id, doctorId);
+  const open = await booking.getAvailableDays(clinic.id, doctorId, undefined, { forPatients: true });
   if (!open.some((day) => day.date === selected)) return reask(t.dayNotOpen);
 
   let slotDropped = false;
+  let newId = "";
   try {
     try {
-      await booking.reschedule(clinic.id, target.id, selected);
+      newId = await booking.reschedule(clinic.id, target.id, selected, undefined, undefined, { confirmInChat: true });
     } catch (error) {
       // Someone else has that time on the new day. Never show their booking; join the queue instead.
       if (!(error instanceof AppError) || error.statusCode !== 409 || !/overlaps/i.test(error.message)) throw error;
-      await booking.reschedule(clinic.id, target.id, selected, undefined, null);
+      newId = await booking.reschedule(clinic.id, target.id, selected, undefined, null, { confirmInChat: true });
       slotDropped = true;
     }
   } catch (error) {
@@ -547,8 +534,9 @@ async function moveVisit(
   const from = formatClinicDate(target.visitDate, clinic.dateFormat, { monthStyle: "short" });
   const to = formatClinicDate(selected, clinic.dateFormat, { monthStyle: "short" });
   await tellDesk(clinic, phone, "Patient moved a visit on WhatsApp", `moved ${target.patientName}'s visit with ${target.doctorName} from ${from} to ${to}.`, false, true);
-  const moved = t.moved(dayLabel(selected, lang));
-  return withActions(lang, slotDropped ? `${moved}\n\n${t.slotDropped}` : moved, ["status", "location"]);
+  const created = await findAppointment(clinic.id, newId);
+  const moved = created ? t.movedCard(chatVisit(clinic, created, lang)) : t.moved(dayLabel(selected, lang));
+  return withActions(lang, slotDropped ? `${moved}\n\n${t.slotDropped}` : moved, ["status", "cancel", "location"]);
 }
 
 async function askName(clinic: ClinicRecord, phone: string, text: string, context: Context, lang: BotLanguage): Promise<BotReply> {
@@ -633,7 +621,7 @@ async function confirmConsent(booking: BookingService, clinic: ClinicRecord, pho
   const age = Number(context.age);
   if (!doctorId || !visitDate || !name || Number.isNaN(age)) return startMenu(clinic, phone, booking, lang);
   try {
-    await booking.book({
+    const id = await booking.book({
       clinicId: clinic.id,
       doctorId,
       visitDate,
@@ -644,9 +632,13 @@ async function confirmConsent(booking: BookingService, clinic: ClinicRecord, pho
       guardianName: context.guardianName ?? null,
       source: "whatsapp",
       consent: true,
+      confirmInChat: true,
     });
     await saveConversation({ clinicId: clinic.id, phoneE164: phone, state: "START", context: {} });
-    return withActions(lang, t.confirmed, ["status", "change", "cancel"]);
+    // The whole visit in this one reply: no separate confirmation template, which would only repeat it.
+    const visit = await findAppointment(clinic.id, id);
+    if (!visit) return withActions(lang, t.confirmed, ["status", "change", "cancel"]);
+    return withActions(lang, t.bookedCard(chatVisit(clinic, visit, lang)), ["status", "change", "cancel"]);
   } catch (error) {
     // Asking for consent again cannot help. The day may be full, so let them choose again.
     await saveConversation({ clinicId: clinic.id, phoneE164: phone, state: "START", context: {} });
@@ -828,6 +820,22 @@ async function rebookReply(booking: BookingService, clinic: ClinicRecord, phone:
     lang,
     t.changePrompt,
   );
+}
+
+/** A visit as the chat card shows it, with the same live-queue link the templates carry. */
+function chatVisit(
+  clinic: ClinicRecord,
+  visit: { patientName: string; doctorName: string; doctorId: string; visitDate: string; timeSlot?: string | null; tokenNo: number },
+  lang: BotLanguage,
+) {
+  return {
+    patient: visit.patientName,
+    doctor: visit.doctorName,
+    date: `${dayLabel(visit.visitDate, lang)} ${visit.visitDate.slice(0, 4)}`,
+    time: visit.timeSlot?.trim() || null,
+    queueNo: visit.tokenNo,
+    link: queuePageUrl(clinic.slug, visit.doctorId, visit.tokenNo),
+  };
 }
 
 /** "Book follow-up": the same doctor as the last finished visit, or the doctor list. */

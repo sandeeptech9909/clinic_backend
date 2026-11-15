@@ -22,6 +22,7 @@ export const doctorSchema = z.object({
   specialty: z.string().nullable(),
   avgConsultMinutes: z.number(),
   isActive: z.boolean(),
+  onDuty: z.boolean().default(true),
   staffId: z.string().nullable(),
   whatsappPhone: z.string().nullable().optional(),
   qualification: z.string().nullable().optional(),

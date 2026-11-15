@@ -297,7 +297,8 @@ export function createQueueService(
         vitals?: PatientVitals | null;
       },
     ) {
-      assertDesk(staff);
+      // A doctor without reception does this for their own queue; doctorForStaff keeps them to it.
+      assertClinicStaff(staff);
       const clinicId = clinicOf(staff);
       const clinic = await findClinicById(clinicId);
       assertDeskPaymentMode(clinic?.plan, clinic?.country, input.paymentStatus, input.paymentMode);
@@ -359,7 +360,8 @@ export function createQueueService(
         vitals?: PatientVitals | null;
       },
     ) {
-      assertDesk(staff);
+      // A doctor without reception does this for their own queue; doctorForStaff keeps them to it.
+      assertClinicStaff(staff);
       const clinic = await findClinicById(clinicOf(staff));
       assertDeskPaymentMode(clinic?.plan, clinic?.country, input.paymentStatus, input.paymentMode);
       const computedName =
@@ -404,7 +406,9 @@ export function createQueueService(
       staff: StaffRecord,
       filter: { doctorId?: string; visitDate?: string; fromDate?: string; toDate?: string },
     ) {
-      assertDesk(staff);
+      assertClinicStaff(staff);
+      // A doctor sees only their own visits.
+      if (staff.role === "doctor") filter = { ...filter, doctorId: staff.doctorId ?? "none" };
       const clinicId = clinicOf(staff);
       const rows = await listClinicAppointments(clinicId, filter);
       // Extra guard: never surface a visit that was replaced by a newer booking.
@@ -444,7 +448,8 @@ export function createQueueService(
     },
 
     async availableDoctorDays(staff: StaffRecord, doctorId: string) {
-      assertDesk(staff);
+      // A doctor without reception does this for their own queue; doctorForStaff keeps them to it.
+      assertClinicStaff(staff);
       const scopedDoctor = await doctorForStaff(staff, doctorId);
       return booking.getAvailableDays(clinicOf(staff), scopedDoctor);
     },
@@ -936,7 +941,8 @@ export function createQueueService(
         guardianName?: string | null;
       },
     ) {
-      assertDesk(staff);
+      // A doctor without reception does this for their own queue; doctorForStaff keeps them to it.
+      assertClinicStaff(staff);
       const clinic = await findClinicById(clinicOf(staff));
       const phone = toE164(input.phone, clinic?.country || "IN");
       const nameParts = (input.name ?? "").trim().split(/\s+/).filter(Boolean);

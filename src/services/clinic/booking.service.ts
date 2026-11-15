@@ -72,6 +72,11 @@ export type BookingInput = {
   source: "whatsapp" | "walkin" | "web";
   /** The patient booked themselves on the public booking page (from the clinic's QR). */
   selfBooked?: boolean;
+  /**
+   * The patient booked inside an open WhatsApp chat, and the bot answers with the full visit card.
+   * The confirmation template would only repeat it, and cost a credit.
+   */
+  confirmInChat?: boolean;
   consent: boolean;
   timeSlot?: string | null;
   priority?: ApptPriority;
@@ -144,6 +149,10 @@ async function bookInside(notifications: NotificationService, input: BookingInpu
 
   const doctor = await requireDoctor(input.clinicId, input.doctorId);
   if (!doctor.isActive) throw new AppError(400, "That doctor is not available");
+  // Patients book themselves only while the doctor is on duty; the desk can still book.
+  if (!doctor.onDuty && (input.source === "whatsapp" || input.selfBooked)) {
+    throw new AppError(409, `${doctor.name} is not taking bookings right now. Please contact the clinic.`);
+  }
   const allSchedules = await listSchedules(doctor.id);
   const daySchedules = allSchedules.filter((row) => row.weekday === weekdayOf(input.visitDate));
   if (daySchedules.length === 0) throw new AppError(400, "The doctor does not work that day");
@@ -252,7 +261,7 @@ async function bookInside(notifications: NotificationService, input: BookingInpu
     throw new AppError(409, "That day is full");
   }
   await queueTurnAlerts(notifications, input.clinicId, doctor.id, input.visitDate);
-  await queueConfirmation(notifications, input.clinicId, appointmentId);
+  if (!input.confirmInChat) await queueConfirmation(notifications, input.clinicId, appointmentId);
   const { pushClinicInbox } = await import("../inbox.notify.ts");
   await pushClinicInbox({
     clinicId: input.clinicId,
@@ -276,8 +285,10 @@ async function bookInside(notifications: NotificationService, input: BookingInpu
 
 export function createBookingService(notifications: NotificationService) {
   return {
-    async getAvailableDays(clinicId: string, doctorId: string, from?: string) {
+    /** `forPatients`: the WhatsApp bot and the QR page, which offer nothing while the doctor is off duty. */
+    async getAvailableDays(clinicId: string, doctorId: string, from?: string, options?: { forPatients?: boolean }) {
       const doctor = await requireDoctor(clinicId, doctorId);
+      if (options?.forPatients && !doctor.onDuty) return [];
       const clinic = await findClinicById(clinicId);
       from = from ?? getClinicToday(clinic?.timezone || "Asia/Kolkata");
       const allSchedules = await listSchedules(doctor.id);
@@ -360,6 +371,7 @@ export function createBookingService(notifications: NotificationService) {
       visitDate: string,
       onlyDoctorId?: string,
       timeSlot?: string | null,
+      options?: { confirmInChat?: boolean },
     ) {
       return transaction(async () => {
         const appointment = await requireReschedulable(clinicId, appointmentId, onlyDoctorId);
@@ -392,6 +404,7 @@ export function createBookingService(notifications: NotificationService) {
           priority: appointment.priority,
           guardianName: null,
           source: appointment.source,
+          confirmInChat: options?.confirmInChat,
           consent: true,
           consultationFee: appointment.consultationFee ?? null,
           paymentStatus: appointment.paymentStatus,

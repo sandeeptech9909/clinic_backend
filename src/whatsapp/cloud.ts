@@ -36,6 +36,21 @@ export function createCloudProvider(input: { token: string; phoneNumberId: strin
   return {
     async send(message: OutboundMessage) {
       const senderPhoneId = message.fromPhoneNumberId || input.phoneNumberId;
+      if (message.templateName && message.upgrade) {
+        for (const language of TEMPLATE_LANGUAGES) {
+          try {
+            const sent = await post(
+              input.token,
+              senderPhoneId,
+              templateBody({ ...message, templateName: message.upgrade.templateName, templateParams: message.upgrade.templateParams }, language),
+            );
+            return { ...sent, templateUsed: message.upgrade.templateName };
+          } catch (error) {
+            // Not approved yet (or refused for this language): the live template below still goes out.
+            if (!(error instanceof WhatsAppSendError) || error.status >= 500 || error.status === 0) throw error;
+          }
+        }
+      }
       if (message.templateName) {
         let lastMissing: WhatsAppSendError | undefined;
         for (const templateName of templateCandidates(message.templateName)) {

@@ -1,5 +1,6 @@
 import type { StaffRecord } from "../../domain.ts";
-import type { createAdminClinicService } from "../../services/admin/admin-clinic.service.ts";
+import { requireSuperadmin, type createAdminClinicService } from "../../services/admin/admin-clinic.service.ts";
+import { checkWhatsAppNumber } from "../../services/clinic/whatsapp-connection.service.ts";
 
 type AdminClinicService = ReturnType<typeof createAdminClinicService>;
 type ActorFn = (header: string | undefined) => Promise<StaffRecord>;
@@ -175,5 +176,10 @@ export function createAdminClinicController(adminClinic: AdminClinicService, act
       adminClinic.restoreArchivedStaff(await actor(header), clinicId, staffId),
     resetStaffPassword: async (header: string | undefined, clinicId: string, staffId: string) =>
       adminClinic.resetStaffPassword(await actor(header), clinicId, staffId),
+    /** Support sets up a clinic's own number: the same Meta check the owner's wizard runs. */
+    checkWhatsApp: async (header: string | undefined, body: { phoneNumberId: string; businessAccountId?: string }) => {
+      requireSuperadmin(await actor(header));
+      return checkWhatsAppNumber(body.phoneNumberId, body.businessAccountId);
+    },
   };
 }

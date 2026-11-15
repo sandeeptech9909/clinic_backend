@@ -58,6 +58,11 @@ type MessageDoc = {
   requeues?: number;
   body: string | null;
   templateParams?: string[] | null;
+  /** Every value the sender had, so the professional version can be sent even while the live one is queued. */
+  templateFullParams?: string[] | null;
+  /** How it actually went out: as a chat card inside the 24-hour window, or as this template name. */
+  sentAs?: "chat" | null;
+  sentTemplate?: string | null;
   interactive?: InteractiveReply | null;
   /** "desk" when a person at the clinic typed it; otherwise the bot or an automatic template. */
   author?: "desk" | null;
@@ -94,6 +99,7 @@ export async function enqueueOutbound(input: {
   template: string | null;
   body?: string | null;
   templateParams?: string[] | null;
+  templateFullParams?: string[] | null;
   to?: string | null;
   interactive?: InteractiveReply | null;
   author?: "desk" | null;
@@ -141,6 +147,7 @@ export async function enqueueOutbound(input: {
         // Templates are reconstructed at send time. Free-form bot replies keep the body only until sent.
         body: template ? null : (input.body ?? null),
         templateParams: input.templateParams ?? null,
+        ...(input.templateFullParams ? { templateFullParams: input.templateFullParams } : {}),
         interactive: input.interactive ?? null,
         ...(input.author ? { author: input.author } : {}),
         createdAt: new Date().toISOString(),
@@ -211,6 +218,7 @@ export async function findOutbound(id: string) {
     to: row.to ?? null,
     template: row.template,
     templateParams: row.templateParams ?? null,
+    templateFullParams: row.templateFullParams ?? null,
     interactive: row.interactive ?? null,
     body: row.body,
     status: row.status,
@@ -218,11 +226,19 @@ export async function findOutbound(id: string) {
   };
 }
 
-export async function markMessageSent(id: string, waMessageId: string) {
+export async function markMessageSent(id: string, waMessageId: string, how?: { sentAs?: "chat"; sentTemplate?: string }) {
   await collection<MessageDoc>("messages").updateOne(
     { _id: id },
     // The bot's own words stay for the desk's chat view; they hold no clinical detail.
-    { $set: { status: "sent", waMessageId, error: null } },
+    {
+      $set: {
+        status: "sent",
+        waMessageId,
+        error: null,
+        ...(how?.sentAs ? { sentAs: how.sentAs } : {}),
+        ...(how?.sentTemplate ? { sentTemplate: how.sentTemplate } : {}),
+      },
+    },
     mongoOptions(),
   );
 }
@@ -322,6 +338,11 @@ const CLINICAL_PARAMS: Record<string, number[]> = { prescription_summary: [3, 4]
 function outboundText(row: MessageDoc) {
   // A reply with buttons: the patient saw the prompt, with the choices as buttons under it.
   if (!row.template) return row.interactive?.prompt ?? row.body ?? "";
+  const shown = shownVersion(row);
+  if (shown) {
+    const hidden = new Set(CLINICAL_PARAMS[logicalTemplateName(row.template)] ?? []);
+    return renderTemplate(shown.metaName, shown.params.map((value, index) => (hidden.has(index) ? "(see the visit record)" : value)));
+  }
   const logical = logicalTemplateName(row.template);
   const hidden = new Set(CLINICAL_PARAMS[logical] ?? []);
   const params = (row.templateParams ?? []).map((value, index) => (hidden.has(index) ? "(see the visit record)" : value));
@@ -329,8 +350,20 @@ function outboundText(row: MessageDoc) {
 }
 
 /** The buttons the patient saw under the message. */
+/** The professional version, when that is what the patient got (a chat card, or the *_pro template). */
+function shownVersion(row: MessageDoc) {
+  if (!row.template) return null;
+  const next = catalogByName(row.template)?.next;
+  const params = row.templateFullParams ?? (row.template === next?.metaName ? row.templateParams : null);
+  if (!next || !params) return null;
+  if (row.sentAs === "chat" || row.sentTemplate === next.metaName) return { metaName: next.metaName, params, buttons: next.buttons ?? [] };
+  return null;
+}
+
 function outboundButtons(row: MessageDoc): string[] {
   if (!row.template) return (row.interactive?.options ?? []).map((option) => optionTitle(option));
+  const shown = shownVersion(row);
+  if (shown) return shown.buttons.map((button) => button.text);
   const catalog = catalogByName(row.template);
   if (!catalog) return [];
   const version = catalog.next?.metaName === row.template.trim() ? catalog.next : catalog;
@@ -352,6 +385,15 @@ export async function recentInboundPhones(clinicId: string, sinceIso: string) {
 export async function chatPhones(clinicId: string) {
   const phones = await collection<MessageDoc>("messages").distinct("to", { clinicId, to: { $ne: null } } as never, mongoOptions());
   return phones.filter((phone): phone is string => typeof phone === "string");
+}
+
+/** The patient wrote to this clinic recently, so WhatsApp allows any message without a template. */
+export async function hasRecentInbound(clinicId: string, phone: string, sinceIso: string) {
+  const row = await collection<MessageDoc>("messages").findOne(
+    { clinicId, to: phone, direction: "in", createdAt: { $gte: sinceIso } },
+    { ...mongoOptions(), projection: { _id: 1 } },
+  );
+  return Boolean(row);
 }
 
 export async function listRetryable(clinicId?: string) {

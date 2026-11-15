@@ -357,7 +357,10 @@ async function listMerged(env: Env, scope: TemplateScope, clinicId?: string | nu
     };
   });
   // Clinic / ops care whether the LIVE (sending) must-haves exist — not the next redesign.
-  const missing = templates.filter((row) => row.liveStatus === "NOT_SUBMITTED");
+  // A clinic's own account starts empty: the professional (*_pro) copies count as missing too.
+  const missing = templates.filter(
+    (row) => row.liveStatus === "NOT_SUBMITTED" || (scope === "clinic" && row.nextStatus === "NOT_SUBMITTED"),
+  );
   return {
     scope,
     clinicId: target.clinicId,

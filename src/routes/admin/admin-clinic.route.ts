@@ -87,6 +87,26 @@ export function registerAdminClinicRoutes(app: AppInstance, controller: AdminCli
     async (request) => controller.resendOwnerInvite(header(request.headers.authorization), request.params.clinicId),
   );
 
+  app.post(
+    "/admin/whatsapp/check-number",
+    {
+      schema: {
+        body: z.object({ phoneNumberId: z.string().max(40), businessAccountId: z.string().max(40).optional() }),
+        response: {
+          200: z.object({
+            ok: z.boolean(),
+            message: z.string(),
+            displayPhone: z.string().nullable(),
+            verifiedName: z.string().nullable(),
+            nameStatus: z.string().nullable(),
+            qualityRating: z.string().nullable(),
+          }),
+        },
+      },
+    },
+    async (request) => controller.checkWhatsApp(header(request.headers.authorization), request.body),
+  );
+
   app.get(
     "/admin/clinics/:clinicId",
     {

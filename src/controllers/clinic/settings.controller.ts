@@ -24,6 +24,7 @@ export function createSettingsController(auth: AuthService, actor: ActorFn) {
         emergencyPhone?: string | null;
         whatsappDisplayPhone?: string | null;
         whatsappPhoneNumberId?: string | null;
+        whatsappBusinessAccountId?: string | null;
         logoUrl?: string | null;
         bannerUrl?: string | null;
         country?: "IN";

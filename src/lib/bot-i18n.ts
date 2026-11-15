@@ -74,7 +74,12 @@ type Messages = {
   alreadyThatDay: string;
   slotDropped: string;
   confirmedComing: string;
+  /** The whole visit in one message, sent in the chat instead of a separate template. */
+  bookedCard: (visit: ChatVisit) => string;
+  movedCard: (visit: ChatVisit) => string;
 };
+
+export type ChatVisit = { patient: string; doctor: string; date: string; time: string | null; queueNo: number; link: string };
 
 /** Translated by hand from the English. Ask a native speaker to read the consent line before launch. */
 const messages: Record<BotLanguage, Messages> = {
@@ -153,6 +158,10 @@ const messages: Record<BotLanguage, Messages> = {
     onWay: "*Thank you* 🙏\n\nThe clinic knows you are coming. Please show your queue number at the desk.",
     late: "*Thank you for letting us know*\n\nThe desk has been told you are running late. If your turn comes before you arrive, you will be called next when you reach.",
     help: "*Message sent to the clinic*\n\nA person at the desk will reply to you here soon. Please type your question below.",
+    bookedCard: (v) =>
+      `*Booking confirmed* ✅\n\nPatient: ${v.patient}\nDoctor: ${v.doctor}\nDate: ${v.date}${v.time ? `\nTime: ${v.time}` : ""}\nQueue no.: ${v.queueNo}\n\nLive queue:\n${v.link}\n\nPlease arrive 10 minutes early.`,
+    movedCard: (v) =>
+      `*Visit moved* ✅\n\nPatient: ${v.patient}\nDoctor: ${v.doctor}\nNew date: ${v.date}${v.time ? `\nTime: ${v.time}` : ""}\nNew queue no.: ${v.queueNo}\n\nLive queue:\n${v.link}`,
     followUpNone: "We could not find your last visit, so please choose the doctor.",
     withDoctorNow: "You are with the doctor right now, so this visit cannot be moved. Please speak to the desk.",
     sameDay: (date) => `Your visit is already on ${date}. Please choose a different day.`,
@@ -232,6 +241,10 @@ const messages: Record<BotLanguage, Messages> = {
     onWay: "*धन्यवाद* 🙏\n\nक्लिनिक को पता है कि आप आ रहे हैं। डेस्क पर अपना कतार नंबर बताएँ।",
     late: "*बताने के लिए धन्यवाद*\n\nडेस्क को बता दिया गया है कि आपको देर हो रही है। आपकी बारी निकल जाए तो पहुँचने पर आपको अगला बुलाया जाएगा।",
     help: "*संदेश क्लिनिक को भेज दिया गया*\n\nडेस्क से कोई जल्दी ही यहीं जवाब देगा। अपना सवाल नीचे लिखें।",
+    bookedCard: (v) =>
+      `*बुकिंग पक्की हो गई* ✅\n\nमरीज़: ${v.patient}\nडॉक्टर: ${v.doctor}\nतारीख: ${v.date}${v.time ? `\nसमय: ${v.time}` : ""}\nकतार नंबर: ${v.queueNo}\n\nलाइव कतार:\n${v.link}\n\nकृपया 10 मिनट पहले पहुँचें।`,
+    movedCard: (v) =>
+      `*विज़िट बदल गई* ✅\n\nमरीज़: ${v.patient}\nडॉक्टर: ${v.doctor}\nनई तारीख: ${v.date}${v.time ? `\nसमय: ${v.time}` : ""}\nनया कतार नंबर: ${v.queueNo}\n\nलाइव कतार:\n${v.link}`,
     followUpNone: "आपकी पिछली विज़िट नहीं मिली, कृपया डॉक्टर चुनें।",
     withDoctorNow: "आप अभी डॉक्टर के पास हैं, इसलिए यह विज़िट नहीं बदली जा सकती। कृपया डेस्क से बात करें।",
     sameDay: (date) => `आपकी विज़िट पहले से ${date} को है। कृपया दूसरा दिन चुनें।`,
@@ -311,6 +324,10 @@ const messages: Record<BotLanguage, Messages> = {
     onWay: "*આભાર* 🙏\n\nક્લિનિકને ખબર છે કે તમે આવી રહ્યા છો. ડેસ્ક પર તમારો કતાર નંબર બતાવો.",
     late: "*જણાવવા બદલ આભાર*\n\nડેસ્કને જણાવ્યું છે કે તમને મોડું થાય છે. તમારો વારો નીકળી જાય તો પહોંચતા જ તમને આગળ બોલાવાશે.",
     help: "*સંદેશ ક્લિનિકને મોકલ્યો*\n\nડેસ્ક પરથી કોઈ જલ્દી અહીં જવાબ આપશે. તમારો પ્રશ્ન નીચે લખો.",
+    bookedCard: (v) =>
+      `*બુકિંગ પાકું થયું* ✅\n\nદર્દી: ${v.patient}\nડૉક્ટર: ${v.doctor}\nતારીખ: ${v.date}${v.time ? `\nસમય: ${v.time}` : ""}\nકતાર નંબર: ${v.queueNo}\n\nલાઇવ કતાર:\n${v.link}\n\nકૃપા કરીને 10 મિનિટ વહેલા આવો.`,
+    movedCard: (v) =>
+      `*મુલાકાત ખસેડાઈ* ✅\n\nદર્દી: ${v.patient}\nડૉક્ટર: ${v.doctor}\nનવી તારીખ: ${v.date}${v.time ? `\nસમય: ${v.time}` : ""}\nનવો કતાર નંબર: ${v.queueNo}\n\nલાઇવ કતાર:\n${v.link}`,
     followUpNone: "તમારી છેલ્લી મુલાકાત મળી નથી, કૃપા કરીને ડૉક્ટર પસંદ કરો.",
     withDoctorNow: "તમે હમણાં ડૉક્ટર પાસે છો, તેથી આ મુલાકાત બદલી શકાતી નથી. કૃપા કરીને ડેસ્ક સાથે વાત કરો.",
     sameDay: (date) => `તમારી મુલાકાત પહેલેથી ${date} ના રોજ છે. કૃપા કરીને બીજો દિવસ પસંદ કરો.`,

@@ -9,6 +9,8 @@ export type DoctorRecord = {
   specialty: string | null;
   avgConsultMinutes: number;
   isActive: boolean;
+  /** The doctor (or owner) turned duty on. Off duty: patients cannot book them on WhatsApp or the QR page. */
+  onDuty: boolean;
   whatsappPhone: string | null;
   qualification: string | null;
   experienceYears: number | null;
@@ -38,6 +40,7 @@ type DoctorDoc = {
   specialty: string | null;
   avgConsultMinutes: number;
   isActive: boolean;
+  onDuty?: boolean;
   whatsappPhone?: string | null;
   qualification?: string | null;
   experienceYears?: number | null;
@@ -71,6 +74,7 @@ function mapDoctor(row: DoctorDoc): DoctorRecord {
     specialty: row.specialty,
     avgConsultMinutes: row.avgConsultMinutes,
     isActive: row.isActive,
+    onDuty: row.onDuty !== false,
     whatsappPhone: row.whatsappPhone ?? null,
     qualification: row.qualification ?? null,
     experienceYears: row.experienceYears ?? null,
@@ -345,4 +349,14 @@ export async function setDelay(doctorId: string, visitDate: string, minutes: num
     { $set: { doctorId, visitDate, delayMinutes: minutes }, $setOnInsert: { _id: `${doctorId}:${visitDate}` } },
     { upsert: true, ...mongoOptions() },
   );
+}
+
+/** On or off duty, from the doctor's own desk or the owner's roster. */
+export async function setDoctorDuty(clinicId: string, doctorId: string, onDuty: boolean) {
+  const result = await collection<DoctorDoc>("doctors").updateOne(
+    { _id: doctorId, clinicId } as never,
+    { $set: { onDuty, onDutyChangedAt: new Date().toISOString() } } as never,
+    mongoOptions(),
+  );
+  return result.matchedCount > 0;
 }

@@ -13,5 +13,6 @@ export function createStaffController(staff: StaffService, actor: ActorFn) {
       header: string | undefined,
       body: { name: string; email: string; password: string },
     ) => staff.createReceptionist(await actor(header), body),
+    resetLogin: async (header: string | undefined, staffId: string) => staff.resetLogin(await actor(header), staffId),
   };
 }

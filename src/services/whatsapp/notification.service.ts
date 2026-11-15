@@ -5,6 +5,7 @@ import { findClinicById } from "../../repositories/clinic.repository.ts";
 import {
   enqueueOutbound,
   findOutbound,
+  hasRecentInbound,
   listRetryable,
   markMessageFailed,
   markMessageSent,
@@ -18,8 +19,21 @@ import {
   adaptTemplateParams,
   catalogByName,
   logicalTemplateName,
+  TEMPLATE_BUTTON_KEYWORDS,
   versionDef,
+  type CatalogButton,
 } from "../../whatsapp/template-catalog.ts";
+
+/** Meta allows any message for 24 hours after the patient's last one; keep an hour in hand. */
+const CHAT_WINDOW_MS = 23 * 60 * 60 * 1000;
+
+/** Template buttons as chat buttons: the id carries the bot keyword, as on the bot's own replies. */
+function chatButtons(buttons: CatalogButton[]) {
+  return buttons
+    .filter((button) => button.type === "QUICK_REPLY")
+    .slice(0, 3)
+    .map((button) => ({ id: `kw:${TEMPLATE_BUTTON_KEYWORDS[button.text.toLowerCase()] ?? "menu"}`, title: button.text }));
+}
 import { chargeSentMessage, creditGate } from "../clinic/credit.service.ts";
 
 export type MessageJobs = {
@@ -61,6 +75,8 @@ export function createNotificationService(
         appointmentId: input.appointmentId,
         template: metaName,
         templateParams: params,
+        // Kept whole, so the professional version can go out the moment it can (chat window or approval).
+        templateFullParams: input.params,
         to: input.to,
       });
     },
@@ -122,19 +138,49 @@ export function createNotificationService(
         await markMessageFailed(message.id, "Missing patient destination");
         throw new UnrecoverableError("Missing patient destination");
       }
+      const from =
+        clinic?.whatsappChannelType === "dedicated" && clinic.whatsappPhoneNumberId
+          ? { fromPhoneNumberId: clinic.whatsappPhoneNumberId }
+          : {};
+      // The professional layout: the *_pro version with every value the sender had.
+      const next = template ? catalogByName(template)?.next : undefined;
+      const fullParams =
+        message.templateFullParams ?? (template && template === next?.metaName ? (message.templateParams ?? []) : null);
+      const pro = next && fullParams ? { metaName: next.metaName, params: fullParams, buttons: next.buttons ?? [] } : null;
       try {
+        // Inside the 24-hour window any message is allowed, so the patient gets the professional card
+        // with buttons at once, whatever Meta's review says, and it costs no credit.
+        if (pro && (await hasRecentInbound(message.clinicId, to, new Date(Date.now() - CHAT_WINDOW_MS).toISOString()))) {
+          const card = renderTemplate(pro.metaName, pro.params);
+          const buttons = chatButtons(pro.buttons);
+          try {
+            const sent = await provider.send({
+              to,
+              text: card,
+              ...(buttons.length > 0 ? { interactive: { prompt: card, options: buttons } } : {}),
+              ...from,
+            });
+            await markMessageSent(message.id, sent.id, { sentAs: "chat" });
+            return;
+          } catch {
+            // The window may have just closed; the template below still reaches the patient.
+          }
+        }
         const sent = await provider.send({
           to,
           text,
           ...(template
-            ? { templateName: template, templateParams: message.templateParams ?? [] }
+            ? {
+                templateName: template,
+                templateParams: message.templateParams ?? [],
+                // Not yet on the professional version: try it first, the live one stays the fallback.
+                ...(pro && template !== pro.metaName ? { upgrade: { templateName: pro.metaName, templateParams: pro.params } } : {}),
+              }
             : {}),
           ...(message.interactive ? { interactive: message.interactive } : {}),
-          ...(clinic?.whatsappChannelType === "dedicated" && clinic.whatsappPhoneNumberId
-            ? { fromPhoneNumberId: clinic.whatsappPhoneNumberId }
-            : {}),
+          ...from,
         });
-        await markMessageSent(message.id, sent.id);
+        await markMessageSent(message.id, sent.id, sent.templateUsed ? { sentTemplate: sent.templateUsed } : undefined);
         // Only automatic messages cost a credit; replies to a patient's own message are free.
         if (template && clinic) {
           try {

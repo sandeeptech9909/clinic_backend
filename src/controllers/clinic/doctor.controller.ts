@@ -51,6 +51,8 @@ export function createDoctorController(doctors: DoctorService, actor: ActorFn) {
       doctorId: string,
       rows: Array<{ weekday: number; startTime: string; endTime: string; maxTokens: number }>,
     ) => doctors.saveSchedule(await actor(header), doctorId, rows),
+    setDuty: async (header: string | undefined, doctorId: string, onDuty: boolean) =>
+      doctors.setDuty(await actor(header), doctorId, onDuty),
     addLeave: async (header: string | undefined, doctorId: string, leaveDate: string, reason: string | null) =>
       doctors.addLeave(await actor(header), doctorId, leaveDate, reason),
     deleteLeave: async (header: string | undefined, doctorId: string, leaveDate: string) =>

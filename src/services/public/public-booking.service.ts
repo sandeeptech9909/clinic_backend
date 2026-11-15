@@ -44,7 +44,7 @@ export function createPublicBookingService(booking: BookingService, notification
     async info(slug: string) {
       const clinic = await openClinic(slug);
       const reason = closedReason(clinic);
-      const doctors = reason ? [] : (await listDoctors(clinic.id)).filter((doctor) => doctor.isActive);
+      const doctors = reason ? [] : (await listDoctors(clinic.id)).filter((doctor) => doctor.isActive && doctor.onDuty);
       const withDays = await Promise.all(
         doctors.map(async (doctor) => ({
           id: doctor.id,
@@ -53,7 +53,7 @@ export function createPublicBookingService(booking: BookingService, notification
           qualification: doctor.qualification ?? null,
           photoUrl: doctor.photoUrl ?? null,
           consultationFee: doctor.consultationFee ?? null,
-          days: (await booking.getAvailableDays(clinic.id, doctor.id)).slice(0, 7),
+          days: (await booking.getAvailableDays(clinic.id, doctor.id, undefined, { forPatients: true })).slice(0, 7),
         })),
       );
       return {
@@ -82,7 +82,7 @@ export function createPublicBookingService(booking: BookingService, notification
       if (input.consent !== true) throw new AppError(400, "Please agree to the clinic storing your details to book.");
       const name = [input.firstName, input.lastName ?? ""].map((part) => part.trim()).filter(Boolean).join(" ");
       // The day must still be open: the page may have been left open while it filled up or the shift ended.
-      const open = await booking.getAvailableDays(clinic.id, input.doctorId);
+      const open = await booking.getAvailableDays(clinic.id, input.doctorId, undefined, { forPatients: true });
       if (!open.some((day) => day.date === input.visitDate)) {
         throw new AppError(409, "That day just filled up or is no longer open. Please pick another day.");
       }

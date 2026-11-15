@@ -107,8 +107,7 @@ export type PlanLimits = {
   /** Extra front-desk logins. Starter stays owner plus one doctor. */
   allowReceptionistLogins: boolean;
   /**
-   * Enterprise: setting up the clinic's own WhatsApp Business number (its name on every chat).
-   * Pro clinics that already had one keep it; only new setups need Enterprise.
+   * Pro and Enterprise: setting up the clinic's own WhatsApp Business number (its name on every chat).
    */
   allowOwnWhatsAppNumber: boolean;
   /** Enterprise: weekly owner report, doctors' morning brief, and long-wait alerts. */
@@ -156,7 +155,7 @@ export const PLAN_LIMITS: Record<ClinicPlan, PlanLimits> = {
     allowPrioritySupport: false,
     allowStaffInbox: true,
     allowReceptionistLogins: true,
-    allowOwnWhatsAppNumber: false,
+    allowOwnWhatsAppNumber: true,
     allowAdvancedAutomation: false,
     allowReports: false,
   },

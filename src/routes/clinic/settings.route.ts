@@ -28,6 +28,7 @@ export function registerSettingsRoutes(app: AppInstance, controller: SettingsCon
           emergencyPhone: z.string().max(32).nullable().optional(),
           whatsappDisplayPhone: z.string().max(32).nullable().optional(),
           whatsappPhoneNumberId: z.string().max(64).nullable().optional(),
+          whatsappBusinessAccountId: z.string().max(64).nullable().optional(),
           logoUrl: optionalHttpUrl.nullable().optional(),
           bannerUrl: optionalHttpUrl.nullable().optional(),
           country: z.enum(["IN"]).optional(),
@@ -66,13 +67,13 @@ export function registerSettingsRoutes(app: AppInstance, controller: SettingsCon
     async (request) => controller.choosePlan(request.headers.authorization, request.body.plan),
   );
 
-  // Enterprise: does ClinicTurn reach the clinic's own WhatsApp number? Checked against Meta before saving.
+  // Pro / Enterprise: does ClinicTurn reach the clinic's own WhatsApp number? Checked against Meta before saving.
   const connection = createWhatsAppConnectionService();
   app.post(
     "/settings/whatsapp/check",
     {
       schema: {
-        body: z.object({ phoneNumberId: z.string().max(40).optional() }),
+        body: z.object({ phoneNumberId: z.string().max(40).optional(), businessAccountId: z.string().max(40).optional() }),
         response: {
           200: z.object({
             ok: z.boolean(),
@@ -85,6 +86,6 @@ export function registerSettingsRoutes(app: AppInstance, controller: SettingsCon
         },
       },
     },
-    async (request) => connection.check(await controller.actor(request.headers.authorization), request.body.phoneNumberId),
+    async (request) => connection.check(await controller.actor(request.headers.authorization), request.body.phoneNumberId, request.body.businessAccountId),
   );
 }

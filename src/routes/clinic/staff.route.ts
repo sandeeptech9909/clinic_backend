@@ -33,4 +33,15 @@ export function registerStaffRoutes(app: AppInstance, controller: StaffControlle
     },
     async (request) => controller.createReceptionist(request.headers.authorization, request.body),
   );
+
+  app.post(
+    "/staff/:staffId/reset-login",
+    {
+      schema: {
+        params: z.object({ staffId: z.string().max(64) }),
+        response: { 200: z.object({ ok: z.literal(true), email: z.string(), temporaryPassword: z.string(), emailed: z.boolean() }) },
+      },
+    },
+    async (request) => controller.resetLogin(request.headers.authorization, request.params.staffId),
+  );
 }

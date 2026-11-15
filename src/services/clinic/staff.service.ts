@@ -2,10 +2,12 @@ import { randomUUID } from "node:crypto";
 import { PLAN_LIMITS, type StaffRecord } from "../../domain.ts";
 import { clinicOf } from "../../lib/access.ts";
 import { AppError } from "../../lib/errors.ts";
-import { hashPassword } from "../../lib/password.ts";
+import { hashPassword, temporaryPassword } from "../../lib/password.ts";
+import { writeAudit } from "../../repositories/audit.repository.ts";
+import { sendLoginResetEmail } from "../email/mail.service.ts";
 import { clinicPasswordError } from "../../lib/validation.ts";
 import { findClinicById } from "../../repositories/clinic.repository.ts";
-import { findStaffByEmail, insertStaff, listClinicStaff } from "../../repositories/staff.repository.ts";
+import { findStaffByEmail, findStaffById, insertStaff, listClinicStaff, rotatePassword } from "../../repositories/staff.repository.ts";
 
 function assertOwner(staff: StaffRecord) {
   if (staff.role !== "owner") throw new AppError(403, "Only the clinic owner can manage reception logins");
@@ -13,6 +15,25 @@ function assertOwner(staff: StaffRecord) {
 
 export function createStaffService() {
   return {
+    /**
+     * A doctor or receptionist forgot their password and cannot use the email link: the owner gives
+     * them a new one. Every device they were signed in on is signed out.
+     */
+    async resetLogin(staff: StaffRecord, staffId: string) {
+      assertOwner(staff);
+      const clinicId = clinicOf(staff);
+      const person = await findStaffById(staffId);
+      if (!person || person.clinicId !== clinicId || person.deletedAt || (person.role !== "doctor" && person.role !== "receptionist")) {
+        throw new AppError(404, "Login not found");
+      }
+      const password = temporaryPassword();
+      await rotatePassword(person.id, hashPassword(password));
+      await writeAudit({ clinicId, actor: staff.id, action: "reset_staff_password", entity: "staff", entityId: person.id });
+      const clinic = await findClinicById(clinicId);
+      const loginUrl = `${(process.env.CLINIC_APP_URL || "http://localhost:3002").replace(/\/$/, "")}/login`;
+      const emailed = await sendLoginResetEmail({ to: person.email, name: person.name, clinicName: clinic?.name || "your clinic", password, loginUrl });
+      return { ok: true as const, email: person.email, temporaryPassword: password, emailed };
+    },
     async list(staff: StaffRecord) {
       assertOwner(staff);
       const people = await listClinicStaff(clinicOf(staff));
