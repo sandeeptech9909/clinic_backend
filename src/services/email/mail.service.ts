@@ -485,10 +485,22 @@ export async function sendDoctorLoginEmail(input: {
 }
 
 /** The owner reset a doctor's or receptionist's login: the new temporary password. */
-export async function sendLoginResetEmail(input: { to: string; name: string; clinicName: string; password: string; loginUrl: string }): Promise<boolean> {
+export async function sendLoginResetEmail(input: {
+  to: string;
+  name: string;
+  clinicName: string;
+  password: string;
+  loginUrl: string;
+  role?: "doctor" | "receptionist";
+}): Promise<boolean> {
   const name = singleLine(input.name);
   const clinicName = singleLine(input.clinicName);
   const subject = `Your ${clinicName} login was reset`;
+  // Reception cannot self-serve a new password — they keep using what the owner issued.
+  const afterSignIn =
+    input.role === "receptionist"
+      ? "Use this password to sign in. If you need a new one later, ask the clinic owner."
+      : "Sign in, then set your own password from My profile.";
   const html = `
 <!DOCTYPE html>
 <html lang="en"><body style="font-family: sans-serif; color: #0f172a;">
@@ -496,9 +508,9 @@ export async function sendLoginResetEmail(input: { to: string; name: string; cli
   <p>The owner of ${escapeHtml(clinicName)} reset your ClinicTurn login. Your old password no longer works.</p>
   <p>Email: ${escapeHtml(input.to)}<br/>New password: ${escapeHtml(input.password)}</p>
   <p><a href="${escapeHtml(input.loginUrl)}">Sign in to the clinic desk</a></p>
-  <p>Sign in, then set your own password from your account.</p>
+  <p>${escapeHtml(afterSignIn)}</p>
 </body></html>`.trim();
-  const text = `Hello ${name},\nThe owner of ${clinicName} reset your ClinicTurn login.\nEmail: ${input.to}\nNew password: ${input.password}\nSign in: ${input.loginUrl}\nSet your own password after you sign in.`;
+  const text = `Hello ${name},\nThe owner of ${clinicName} reset your ClinicTurn login.\nEmail: ${input.to}\nNew password: ${input.password}\nSign in: ${input.loginUrl}\n${afterSignIn}`;
   return dispatchMail({ liftSuppression: true, clinicId: null, to: input.to, subject, template: "password_reset", html, text, storeHtml: false });
 }
 

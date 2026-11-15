@@ -16,8 +16,9 @@ function assertOwner(staff: StaffRecord) {
 export function createStaffService() {
   return {
     /**
-     * A doctor or receptionist forgot their password and cannot use the email link: the owner gives
-     * them a new one. Every device they were signed in on is signed out.
+     * Owner-issued temporary password for a doctor or receptionist.
+     * Reception cannot email-reset themselves — this is their only recovery path.
+     * Doctors may also use forgot-password by email; this is the backup when they cannot.
      */
     async resetLogin(staff: StaffRecord, staffId: string) {
       assertOwner(staff);
@@ -31,7 +32,14 @@ export function createStaffService() {
       await writeAudit({ clinicId, actor: staff.id, action: "reset_staff_password", entity: "staff", entityId: person.id });
       const clinic = await findClinicById(clinicId);
       const loginUrl = `${(process.env.CLINIC_APP_URL || "http://localhost:3002").replace(/\/$/, "")}/login`;
-      const emailed = await sendLoginResetEmail({ to: person.email, name: person.name, clinicName: clinic?.name || "your clinic", password, loginUrl });
+      const emailed = await sendLoginResetEmail({
+        to: person.email,
+        name: person.name,
+        clinicName: clinic?.name || "your clinic",
+        password,
+        loginUrl,
+        role: person.role,
+      });
       return { ok: true as const, email: person.email, temporaryPassword: password, emailed };
     },
     async list(staff: StaffRecord) {

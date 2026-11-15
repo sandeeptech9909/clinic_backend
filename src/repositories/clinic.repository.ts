@@ -63,7 +63,33 @@ export type ClinicRecord = {
   googleReviewUrl: string | null;
   /** Clinic UPI VPA used to mint desk walk-in / payment QR codes. */
   deskUpiVpa: string | null;
+  /** Walk-in payment tab default: free | pending (pay later) | paid. */
+  defaultWalkInPaymentStatus: "free" | "pending" | "paid";
   operatingHours: string | null;
+  /** Default clinic open/close used as doctor weekly-hours template. */
+  clinicOpenTime: string;
+  clinicCloseTime: string;
+  /** Google-style weekly hours (weekday 0=Sun … 6=Sat). */
+  clinicWeeklyHours: Array<{
+    weekday: number;
+    closed: boolean;
+    open24Hours: boolean;
+    openTime?: string;
+    closeTime?: string;
+    shifts: Array<{ openTime: string; closeTime: string }>;
+  }>;
+  /** One-off holidays / custom or half days (ISO date YYYY-MM-DD). */
+  clinicHolidays: Array<{
+    date: string;
+    closed: boolean;
+    open24Hours: boolean;
+    openTime?: string;
+    closeTime?: string;
+    label?: string;
+    shifts: Array<{ openTime: string; closeTime: string }>;
+  }>;
+  /** True after the owner saves clinic hours at least once. */
+  clinicHoursConfigured: boolean;
   facilities: string | null;
   emergencyPhone: string | null;
   whatsappChannelType: WhatsAppChannelType;
@@ -120,7 +146,28 @@ type ClinicDoc = {
   googleMapsUrl?: string | null;
   googleReviewUrl?: string | null;
   deskUpiVpa?: string | null;
+  defaultWalkInPaymentStatus?: "free" | "pending" | "paid";
   operatingHours?: string | null;
+  clinicOpenTime?: string;
+  clinicCloseTime?: string;
+  clinicWeeklyHours?: Array<{
+    weekday: number;
+    closed: boolean;
+    open24Hours?: boolean;
+    openTime?: string;
+    closeTime?: string;
+    shifts?: Array<{ openTime: string; closeTime: string }>;
+  }>;
+  clinicHolidays?: Array<{
+    date: string;
+    closed: boolean;
+    open24Hours?: boolean;
+    openTime?: string;
+    closeTime?: string;
+    label?: string;
+    shifts?: Array<{ openTime: string; closeTime: string }>;
+  }>;
+  clinicHoursConfigured?: boolean;
   facilities?: string | null;
   emergencyPhone?: string | null;
   whatsappChannelType?: WhatsAppChannelType;
@@ -185,7 +232,79 @@ function mapClinic(row: ClinicDoc): ClinicRecord {
     googleMapsUrl: row.googleMapsUrl ?? null,
     googleReviewUrl: row.googleReviewUrl ?? null,
     deskUpiVpa: row.deskUpiVpa ?? null,
+    defaultWalkInPaymentStatus:
+      row.defaultWalkInPaymentStatus === "pending" ||
+      row.defaultWalkInPaymentStatus === "free" ||
+      row.defaultWalkInPaymentStatus === "paid"
+        ? row.defaultWalkInPaymentStatus
+        : "paid",
     operatingHours: row.operatingHours ?? null,
+    clinicOpenTime: /^\d{2}:\d{2}$/.test(row.clinicOpenTime ?? "") ? row.clinicOpenTime! : "09:00",
+    clinicCloseTime: /^\d{2}:\d{2}$/.test(row.clinicCloseTime ?? "") ? row.clinicCloseTime! : "21:00",
+    clinicWeeklyHours: Array.isArray(row.clinicWeeklyHours)
+      ? row.clinicWeeklyHours
+          .filter((item) => item && typeof item.weekday === "number")
+          .map((item) => {
+            const shifts = Array.isArray(item.shifts)
+              ? item.shifts
+                  .filter((shift) => shift && typeof shift.openTime === "string" && typeof shift.closeTime === "string")
+                  .map((shift) => ({
+                    openTime: /^\d{2}:\d{2}$/.test(shift.openTime) ? shift.openTime : "09:00",
+                    closeTime: /^\d{2}:\d{2}$/.test(shift.closeTime) ? shift.closeTime : "21:00",
+                  }))
+              : [];
+            const openTime = /^\d{2}:\d{2}$/.test(item.openTime ?? "") ? item.openTime! : shifts[0]?.openTime ?? "09:00";
+            const closeTime = /^\d{2}:\d{2}$/.test(item.closeTime ?? "")
+              ? item.closeTime!
+              : shifts[shifts.length - 1]?.closeTime ?? "21:00";
+            return {
+              weekday: item.weekday,
+              closed: Boolean(item.closed),
+              open24Hours: Boolean(item.open24Hours),
+              openTime,
+              closeTime,
+              shifts:
+                shifts.length > 0
+                  ? shifts
+                  : item.open24Hours
+                    ? [{ openTime: "00:00", closeTime: "23:59" }]
+                    : [{ openTime, closeTime }],
+            };
+          })
+      : [],
+    clinicHolidays: Array.isArray(row.clinicHolidays)
+      ? row.clinicHolidays
+          .filter((item) => item && typeof item.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(item.date))
+          .map((item) => {
+            const shifts = Array.isArray(item.shifts)
+              ? item.shifts
+                  .filter((shift) => shift && typeof shift.openTime === "string" && typeof shift.closeTime === "string")
+                  .map((shift) => ({
+                    openTime: /^\d{2}:\d{2}$/.test(shift.openTime) ? shift.openTime : "09:00",
+                    closeTime: /^\d{2}:\d{2}$/.test(shift.closeTime) ? shift.closeTime : "13:00",
+                  }))
+              : [];
+            const openTime = /^\d{2}:\d{2}$/.test(item.openTime ?? "") ? item.openTime! : shifts[0]?.openTime ?? "09:00";
+            const closeTime = /^\d{2}:\d{2}$/.test(item.closeTime ?? "")
+              ? item.closeTime!
+              : shifts[shifts.length - 1]?.closeTime ?? "13:00";
+            return {
+              date: item.date,
+              closed: Boolean(item.closed),
+              open24Hours: Boolean(item.open24Hours),
+              openTime,
+              closeTime,
+              label: typeof item.label === "string" ? item.label.slice(0, 80) : undefined,
+              shifts:
+                shifts.length > 0
+                  ? shifts
+                  : item.open24Hours
+                    ? [{ openTime: "00:00", closeTime: "23:59" }]
+                    : [{ openTime, closeTime }],
+            };
+          })
+      : [],
+    clinicHoursConfigured: Boolean(row.clinicHoursConfigured),
     facilities: row.facilities ?? null,
     emergencyPhone: row.emergencyPhone ?? null,
     whatsappChannelType: row.whatsappChannelType || "shared",
@@ -290,6 +409,8 @@ export async function insertClinic(input: {
   googleMapsUrl?: string | null;
   googleReviewUrl?: string | null;
   operatingHours?: string | null;
+  clinicOpenTime?: string;
+  clinicCloseTime?: string;
   facilities?: string | null;
   emergencyPhone?: string | null;
   whatsappChannelType?: WhatsAppChannelType;
@@ -355,6 +476,8 @@ export async function insertClinic(input: {
       googleMapsUrl: input.googleMapsUrl ?? null,
       googleReviewUrl: input.googleReviewUrl ?? null,
       operatingHours: input.operatingHours ?? null,
+      clinicOpenTime: input.clinicOpenTime ?? "09:00",
+      clinicCloseTime: input.clinicCloseTime ?? "21:00",
       facilities: input.facilities ?? null,
       emergencyPhone: input.emergencyPhone ?? null,
       whatsappChannelType: input.whatsappChannelType || "shared",
@@ -406,7 +529,28 @@ export async function updateClinic(
     googleMapsUrl?: string | null;
     googleReviewUrl?: string | null;
     deskUpiVpa?: string | null;
+    defaultWalkInPaymentStatus?: "free" | "pending" | "paid";
     operatingHours?: string | null;
+    clinicOpenTime?: string;
+    clinicCloseTime?: string;
+    clinicWeeklyHours?: Array<{
+      weekday: number;
+      closed: boolean;
+      open24Hours?: boolean;
+      openTime?: string;
+      closeTime?: string;
+      shifts?: Array<{ openTime: string; closeTime: string }>;
+    }>;
+    clinicHolidays?: Array<{
+      date: string;
+      closed: boolean;
+      open24Hours?: boolean;
+      openTime?: string;
+      closeTime?: string;
+      label?: string;
+      shifts?: Array<{ openTime: string; closeTime: string }>;
+    }>;
+    clinicHoursConfigured?: boolean;
     facilities?: string | null;
     emergencyPhone?: string | null;
     whatsappChannelType?: WhatsAppChannelType;
@@ -453,7 +597,15 @@ export async function updateClinic(
   if (input.googleMapsUrl !== undefined) updateFields.googleMapsUrl = input.googleMapsUrl;
   if (input.googleReviewUrl !== undefined) updateFields.googleReviewUrl = input.googleReviewUrl;
   if (input.deskUpiVpa !== undefined) updateFields.deskUpiVpa = input.deskUpiVpa;
+  if (input.defaultWalkInPaymentStatus !== undefined) {
+    updateFields.defaultWalkInPaymentStatus = input.defaultWalkInPaymentStatus;
+  }
   if (input.operatingHours !== undefined) updateFields.operatingHours = input.operatingHours;
+  if (input.clinicOpenTime !== undefined) updateFields.clinicOpenTime = input.clinicOpenTime;
+  if (input.clinicCloseTime !== undefined) updateFields.clinicCloseTime = input.clinicCloseTime;
+  if (input.clinicWeeklyHours !== undefined) updateFields.clinicWeeklyHours = input.clinicWeeklyHours;
+  if (input.clinicHolidays !== undefined) updateFields.clinicHolidays = input.clinicHolidays;
+  if (input.clinicHoursConfigured !== undefined) updateFields.clinicHoursConfigured = input.clinicHoursConfigured;
   if (input.facilities !== undefined) updateFields.facilities = input.facilities;
   if (input.emergencyPhone !== undefined) updateFields.emergencyPhone = input.emergencyPhone;
   if (input.whatsappChannelType !== undefined) updateFields.whatsappChannelType = input.whatsappChannelType;

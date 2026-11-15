@@ -15,6 +15,7 @@ import {
   readActiveTemplateVersion,
 } from "../../repositories/whatsapp-template-active.repository.ts";
 import { renderTemplate, type WhatsAppProvider } from "../../whatsapp/provider.ts";
+import { isMissingTemplateError } from "../../whatsapp/cloud.ts";
 import {
   adaptTemplateParams,
   catalogByName,
@@ -166,7 +167,7 @@ export function createNotificationService(
             // The window may have just closed; the template below still reaches the patient.
           }
         }
-        const sent = await provider.send({
+        const outbound = {
           to,
           text,
           ...(template
@@ -178,8 +179,17 @@ export function createNotificationService(
               }
             : {}),
           ...(message.interactive ? { interactive: message.interactive } : {}),
-          ...from,
-        });
+        };
+        let sent: Awaited<ReturnType<WhatsAppProvider["send"]>>;
+        try {
+          sent = await provider.send({ ...outbound, ...from });
+        } catch (error) {
+          // A clinic's own number whose templates Meta has not approved yet: the ClinicTurn number
+          // carries the message meanwhile, so the patient still gets it. Their reply routes back by
+          // the last clinic that wrote to them.
+          if (!template || !from.fromPhoneNumberId || !isMissingTemplateError(error)) throw error;
+          sent = await provider.send(outbound);
+        }
         await markMessageSent(message.id, sent.id, sent.templateUsed ? { sentTemplate: sent.templateUsed } : undefined);
         // Only automatic messages cost a credit; replies to a patient's own message are free.
         if (template && clinic) {

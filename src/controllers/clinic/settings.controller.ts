@@ -15,11 +15,32 @@ export function createSettingsController(auth: AuthService, actor: ActorFn) {
         address: string | null;
         location?: { addressLine: string; city: string; state: string; pincode: string };
         phone: string | null;
+        specialty?: string | null;
         turnAlertAhead: number;
         googleMapsUrl?: string | null;
         googleReviewUrl?: string | null;
         deskUpiVpa?: string | null;
+        defaultWalkInPaymentStatus?: "free" | "pending" | "paid";
         operatingHours?: string | null;
+        clinicOpenTime?: string;
+        clinicCloseTime?: string;
+        clinicWeeklyHours?: Array<{
+          weekday: number;
+          closed: boolean;
+          open24Hours?: boolean;
+          openTime?: string;
+          closeTime?: string;
+          shifts?: Array<{ openTime: string; closeTime: string }>;
+        }>;
+        clinicHolidays?: Array<{
+          date: string;
+          closed: boolean;
+          open24Hours?: boolean;
+          openTime?: string;
+          closeTime?: string;
+          label?: string;
+          shifts?: Array<{ openTime: string; closeTime: string }>;
+        }>;
         facilities?: string | null;
         emergencyPhone?: string | null;
         whatsappDisplayPhone?: string | null;

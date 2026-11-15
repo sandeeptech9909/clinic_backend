@@ -108,6 +108,26 @@ async function bookInside(notifications: NotificationService, input: BookingInpu
   if (!isValidIsoDate(input.visitDate)) throw new AppError(400, "Choose a valid visit date");
   if (input.visitDate < getClinicToday(clinic.timezone)) throw new AppError(400, "Visits cannot be booked in the past");
 
+  // Desk walk-ins ignore clinic closed/holiday — only the doctor's leave + OPD hours matter.
+  // Appointments / WhatsApp / self-book still respect clinic closed days.
+  if (input.source !== "walkin") {
+    const holiday = (clinic.clinicHolidays ?? []).find((row) => row.date === input.visitDate);
+    if (holiday?.closed) {
+      const label = holiday.label?.trim();
+      throw new AppError(
+        400,
+        label ? `Clinic is closed on ${input.visitDate} (${label}).` : `Clinic is closed on ${input.visitDate}.`,
+      );
+    }
+    // No holiday override → weekly closed day means every doctor is off.
+    if (!holiday) {
+      const weeklyDay = (clinic.clinicWeeklyHours ?? []).find((row) => row.weekday === weekdayOf(input.visitDate));
+      if (weeklyDay?.closed) {
+        throw new AppError(400, `Clinic is closed on ${input.visitDate}. No doctor bookings that day.`);
+      }
+    }
+  }
+
   const phone = toE164(input.phone, clinic.country);
   const nameParts = (input.name ?? "").trim().split(/\s+/).filter(Boolean);
   const computedFirstName = input.firstName?.trim() || nameParts[0] || "";
@@ -157,12 +177,73 @@ async function bookInside(notifications: NotificationService, input: BookingInpu
   const daySchedules = allSchedules.filter((row) => row.weekday === weekdayOf(input.visitDate));
   if (daySchedules.length === 0) throw new AppError(400, "The doctor does not work that day");
   if (await findLeave(doctor.id, input.visitDate)) throw new AppError(400, "The doctor is on leave that day");
+  const activeCount = await countActive(doctor.id, input.visitDate);
   const totalMaxTokens = daySchedules.reduce((sum, s) => sum + s.maxTokens, 0);
-  if ((await countActive(doctor.id, input.visitDate)) >= totalMaxTokens) {
+  if (activeCount >= totalMaxTokens) {
     throw new AppError(409, "That day is full");
   }
 
+  // Walk-in only during this doctor's OPD windows. After hours end, still allow while
+  // waiting/serving tokens remain so the desk can finish the line (doctor stays effectively on).
+  if (input.source === "walkin") {
+    const now = getClinicTimeParts(clinic.timezone || "Asia/Kolkata");
+    if (input.visitDate === now.date) {
+      const insideOpd = daySchedules.some(
+        (row) => now.minutes >= timeToMinutes(row.startTime) && now.minutes < timeToMinutes(row.endTime),
+      );
+      if (!insideOpd && activeCount === 0) {
+        const starts = daySchedules.map((row) => timeToMinutes(row.startTime));
+        const earliest = starts.length > 0 ? Math.min(...starts) : null;
+        const beforeOpd = earliest != null && now.minutes < earliest;
+        throw new AppError(
+          400,
+          beforeOpd
+            ? `${doctor.name}'s OPD has not started yet. Walk-ins open during OPD hours (or while the queue is still active).`
+            : `${doctor.name}'s OPD hours have ended and there is no one left in the queue. Walk-ins resume next OPD.`,
+        );
+      }
+    }
+  }
+
   if (input.timeSlot) {
+    const slotRange = parseSlotRange(input.timeSlot);
+    if (!slotRange) {
+      throw new AppError(400, "Choose a valid appointment time slot.");
+    }
+    const [slotStart, slotEnd] = slotRange;
+    const insideDoctorShift = daySchedules.some((row) => {
+      const open = timeToMinutes(row.startTime);
+      const close = timeToMinutes(row.endTime);
+      return slotStart >= open && slotEnd <= close;
+    });
+    if (!insideDoctorShift) {
+      const windows = daySchedules
+        .map((row) => `${row.startTime}–${row.endTime}`)
+        .sort()
+        .join(", ");
+      throw new AppError(
+        400,
+        windows
+          ? `That time is outside ${doctor.name}'s hours (${windows}).`
+          : `${doctor.name} has no OPD hours that day.`,
+      );
+    }
+    // Appointments also stay inside clinic open windows (weekly or holiday half-day).
+    if (input.source !== "walkin") {
+      const clinicWindows = clinicOpenWindowsForDate(clinic, input.visitDate);
+      if (clinicWindows === "closed") {
+        throw new AppError(400, `Clinic is closed on ${input.visitDate}.`);
+      }
+      if (clinicWindows !== "open24" && clinicWindows.length > 0) {
+        const insideClinic = clinicWindows.some(
+          (window) => slotStart >= window.open && slotEnd <= window.close,
+        );
+        if (!insideClinic) {
+          const label = clinicWindows.map((window) => `${minutesToHhmm(window.open)}–${minutesToHhmm(window.close)}`).join(", ");
+          throw new AppError(400, `That time is outside clinic hours (${label}).`);
+        }
+      }
+    }
     const dayAppts = await listDayAppointments(doctor.id, input.visitDate);
     const existingConflict = dayAppts.find(
       (row) =>
@@ -262,23 +343,26 @@ async function bookInside(notifications: NotificationService, input: BookingInpu
   }
   await queueTurnAlerts(notifications, input.clinicId, doctor.id, input.visitDate);
   if (!input.confirmInChat) await queueConfirmation(notifications, input.clinicId, appointmentId);
-  const { pushClinicInbox } = await import("../inbox.notify.ts");
-  await pushClinicInbox({
-    clinicId: input.clinicId,
-    type: "booking",
-    title: "New token",
-    body: `Token ${tokenNo} · ${name} · ${SOURCE_LABEL[input.source]}`,
-    href: "/app/queue",
-  });
-  if (input.visitDate === getClinicToday(clinic.timezone)) {
-    const { pushDoctorWaiting } = await import("../inbox.notify.ts");
-    await pushDoctorWaiting({
+  // Walk-in already lands on the doctor desktop / queue — no inbox noise for desk tokens.
+  if (input.source !== "walkin") {
+    const { pushClinicInbox } = await import("../inbox.notify.ts");
+    await pushClinicInbox({
       clinicId: input.clinicId,
-      doctorId: doctor.id,
-      appointmentId,
-      tokenNo,
-      patientName: name,
+      type: "booking",
+      title: "New token",
+      body: `Token ${tokenNo} · ${name} · ${SOURCE_LABEL[input.source]}`,
+      href: "/app/queue",
     });
+    if (input.visitDate === getClinicToday(clinic.timezone)) {
+      const { pushDoctorWaiting } = await import("../inbox.notify.ts");
+      await pushDoctorWaiting({
+        clinicId: input.clinicId,
+        doctorId: doctor.id,
+        appointmentId,
+        tokenNo,
+        patientName: name,
+      });
+    }
   }
   return appointmentId;
 }
@@ -298,8 +382,20 @@ export function createBookingService(notifications: NotificationService) {
       }
       const days: Array<{ date: string; remaining: number }> = [];
       const now = getClinicTimeParts(clinic?.timezone || "Asia/Kolkata");
+      const closedHolidays = new Set(
+        (clinic?.clinicHolidays ?? []).filter((row) => row.closed).map((row) => row.date),
+      );
+      const closedWeekdays = new Set(
+        (clinic?.clinicWeeklyHours ?? []).filter((row) => row.closed).map((row) => row.weekday),
+      );
+      const holidayOpenDates = new Set(
+        (clinic?.clinicHolidays ?? []).filter((row) => !row.closed).map((row) => row.date),
+      );
       for (let offset = 0; offset < 14; offset += 1) {
         const date = addDays(from, offset);
+        if (closedHolidays.has(date)) continue;
+        // Weekly closed weekday, unless a custom/half-day holiday overrides that date open.
+        if (closedWeekdays.has(weekdayOf(date)) && !holidayOpenDates.has(date)) continue;
         const maxTokens = schedulesByWeekday.get(weekdayOf(date));
         if (maxTokens === undefined || (await findLeave(doctor.id, date))) continue;
         // Today is offered only while one of its shifts has not ended: nobody should book a closed OPD.
@@ -554,6 +650,47 @@ export async function describeDay(clinicId: string, doctorId: string, visitDate:
   const active = orderedActive(rows);
   const serving = active.find((row) => row.status === "in_consultation") ?? null;
   return { doctor, delay, rows, serving };
+}
+
+function minutesToHhmm(total: number): string {
+  const hours = Math.floor(total / 60) % 24;
+  const mins = total % 60;
+  return `${String(hours).padStart(2, "0")}:${String(mins).padStart(2, "0")}`;
+}
+
+/** Weekly or holiday open windows for a date. `open24` skips clinic-hour slot checks. */
+function clinicOpenWindowsForDate(
+  clinic: NonNullable<Awaited<ReturnType<typeof findClinicById>>>,
+  visitDate: string,
+): Array<{ open: number; close: number }> | "closed" | "open24" {
+  const holiday = (clinic.clinicHolidays ?? []).find((row) => row.date === visitDate);
+  if (holiday) {
+    if (holiday.closed) return "closed";
+    if (holiday.open24Hours) return "open24";
+    const shifts =
+      Array.isArray(holiday.shifts) && holiday.shifts.length > 0
+        ? holiday.shifts
+        : holiday.openTime && holiday.closeTime
+          ? [{ openTime: holiday.openTime, closeTime: holiday.closeTime }]
+          : [];
+    return shifts
+      .map((shift) => ({ open: timeToMinutes(shift.openTime), close: timeToMinutes(shift.closeTime) }))
+      .filter((row) => row.close > row.open);
+  }
+  const weekly = (clinic.clinicWeeklyHours ?? []).find((row) => row.weekday === weekdayOf(visitDate));
+  if (!weekly) return "open24";
+  if (weekly.closed) return "closed";
+  if (weekly.open24Hours) return "open24";
+  const shifts =
+    Array.isArray(weekly.shifts) && weekly.shifts.length > 0
+      ? weekly.shifts
+      : weekly.openTime && weekly.closeTime
+        ? [{ openTime: weekly.openTime, closeTime: weekly.closeTime }]
+        : [];
+  if (shifts.length === 0) return "open24";
+  return shifts
+    .map((shift) => ({ open: timeToMinutes(shift.openTime), close: timeToMinutes(shift.closeTime) }))
+    .filter((row) => row.close > row.open);
 }
 
 function parseTimeMinutes(str: string): number | null {

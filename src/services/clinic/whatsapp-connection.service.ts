@@ -84,6 +84,19 @@ export async function checkWhatsAppNumber(
     if (!numbers.some((row) => row.id === phoneNumberId)) {
       return { ok: false, message: "This number is not in that WhatsApp Business Account. Copy both IDs from the same API setup page.", ...found };
     }
+    // Patients' replies reach ClinicTurn only once the account is subscribed to our app (safe to repeat).
+    try {
+      const subscribed = await fetcher(`${GRAPH}/${businessAccountId}/subscribed_apps`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (!subscribed.ok) {
+        return { ok: false, message: "The number is found, but Meta did not let ClinicTurn receive patients' replies. Give ClinicTurn full control as a partner, then check again.", ...found };
+      }
+    } catch {
+      return { ok: false, message: "Meta did not answer. Try again in a minute.", ...found };
+    }
   }
   const approved = !found.nameStatus || found.nameStatus === "APPROVED" || found.nameStatus === "AVAILABLE_WITHOUT_REVIEW";
   return {

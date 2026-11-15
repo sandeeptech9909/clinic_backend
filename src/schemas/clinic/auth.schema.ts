@@ -12,6 +12,7 @@ import { emailField, passwordField, timeZoneField } from "../../lib/validation.t
 export const staffSchema = z.object({
   id: z.string(),
   name: z.string(),
+  email: z.string().email(),
   role: z.enum(["owner", "receptionist", "doctor", "superadmin"]),
   clinicId: z.string().nullable(),
   doctorId: z.string().nullable(),
@@ -34,6 +35,7 @@ export const settingsResponseSchema = staffSchema.extend({
       state: z.string().nullable().optional(),
       pincode: z.string().nullable().optional(),
       phone: z.string().nullable(),
+      specialty: z.string().nullable().optional(),
       turnAlertAhead: z.number(),
       bookingLink: z.string(),
       bookingPageUrl: z.string().optional(),
@@ -51,7 +53,53 @@ export const settingsResponseSchema = staffSchema.extend({
       googleMapsUrl: z.string().nullable().optional(),
       googleReviewUrl: z.string().nullable().optional(),
       deskUpiVpa: z.string().nullable().optional(),
+      defaultWalkInPaymentStatus: z.enum(["free", "pending", "paid"]).default("paid"),
       operatingHours: z.string().nullable().optional(),
+      clinicOpenTime: z.string().regex(/^\d{2}:\d{2}$/).default("09:00"),
+      clinicCloseTime: z.string().regex(/^\d{2}:\d{2}$/).default("21:00"),
+      clinicWeeklyHours: z
+        .array(
+          z.object({
+            weekday: z.number().int().min(0).max(6),
+            closed: z.boolean(),
+            open24Hours: z.boolean().optional().default(false),
+            openTime: z.string().regex(/^\d{2}:\d{2}$/).optional(),
+            closeTime: z.string().regex(/^\d{2}:\d{2}$/).optional(),
+            shifts: z
+              .array(
+                z.object({
+                  openTime: z.string().regex(/^\d{2}:\d{2}$/),
+                  closeTime: z.string().regex(/^\d{2}:\d{2}$/),
+                }),
+              )
+              .optional()
+              .default([]),
+          }),
+        )
+        .default([]),
+      clinicHolidays: z
+        .array(
+          z.object({
+            date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+            closed: z.boolean(),
+            open24Hours: z.boolean().optional().default(false),
+            openTime: z.string().regex(/^\d{2}:\d{2}$/).optional(),
+            closeTime: z.string().regex(/^\d{2}:\d{2}$/).optional(),
+            label: z.string().max(80).optional(),
+            shifts: z
+              .array(
+                z.object({
+                  openTime: z.string().regex(/^\d{2}:\d{2}$/),
+                  closeTime: z.string().regex(/^\d{2}:\d{2}$/),
+                }),
+              )
+              .optional()
+              .default([]),
+          }),
+        )
+        .optional()
+        .default([]),
+      clinicHoursConfigured: z.boolean().default(false),
       facilities: z.string().nullable().optional(),
       emergencyPhone: z.string().nullable().optional(),
       logoUrl: z.string().nullable().optional(),

@@ -9,6 +9,11 @@ const TEMPLATE_LANGUAGES = ["en", "en_US"];
 /** Meta codes that mean this template name or language is not approved. */
 const MISSING_TEMPLATE = new Set(["132000", "132001", "132005", "132007", "132012"]);
 
+/** Meta refused a template because it is not approved (or does not exist) on the sending account. */
+export function isMissingTemplateError(error: unknown) {
+  return error instanceof WhatsAppSendError && Boolean(error.metaCode && MISSING_TEMPLATE.has(error.metaCode));
+}
+
 export class WhatsAppSendError extends Error {
   readonly status: number;
   readonly metaCode: string | undefined;

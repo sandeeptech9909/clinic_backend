@@ -268,11 +268,45 @@ export function createDoctorService(notifications: NotificationService) {
     ) {
       assertCanManageDoctor(staff, doctorId);
       if (!(await findDoctor(clinicOf(staff), doctorId))) throw new AppError(404, "Doctor not found");
+      const clinic = await findClinicById(clinicOf(staff));
+      const weekly = Array.isArray(clinic?.clinicWeeklyHours) ? clinic.clinicWeeklyHours : [];
+      const dayLabel = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
       for (const row of rows) {
         if (row.weekday < 0 || row.weekday > 6) throw new AppError(400, "Weekday must be 0 (Sunday) through 6");
         if (row.maxTokens < 1) throw new AppError(400, "Max tokens must be at least 1");
         if (timeToMinutes(row.endTime) <= timeToMinutes(row.startTime)) {
           throw new AppError(400, "A shift must end after it starts");
+        }
+        const clinicDay = weekly.find((item) => item.weekday === row.weekday);
+        if (clinicDay?.closed) {
+          throw new AppError(
+            400,
+            `${dayLabel[row.weekday]}: clinic is closed. Open the day in Settings → Clinic hours, or turn the doctor off that day.`,
+          );
+        }
+        if (clinicDay && !clinicDay.open24Hours) {
+          const windows =
+            Array.isArray(clinicDay.shifts) && clinicDay.shifts.length > 0
+              ? clinicDay.shifts
+              : clinicDay.openTime && clinicDay.closeTime
+                ? [{ openTime: clinicDay.openTime, closeTime: clinicDay.closeTime }]
+                : [];
+          if (windows.length > 0) {
+            const start = timeToMinutes(row.startTime);
+            const end = timeToMinutes(row.endTime);
+            const inside = windows.some((shift) => {
+              const open = timeToMinutes(shift.openTime);
+              const close = timeToMinutes(shift.closeTime);
+              return start >= open && end <= close;
+            });
+            if (!inside) {
+              const label = windows.map((shift) => `${shift.openTime}–${shift.closeTime}`).join(", ");
+              throw new AppError(
+                400,
+                `${dayLabel[row.weekday]}: doctor hours must stay inside clinic hours (${label}).`,
+              );
+            }
+          }
         }
       }
       if (overlappingShiftDay(rows) !== null) throw new AppError(400, "Two shifts on the same day cannot overlap");

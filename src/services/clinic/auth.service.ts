@@ -188,6 +188,10 @@ export function createAuthService(secret: string) {
     },
     publicStaff,
     async changePassword(staff: StaffRecord, currentPassword: string, nextPassword: string) {
+      // Reception cannot self-serve passwords — the owner resets from Team and shares the new one.
+      if (staff.role === "receptionist") {
+        throw new AppError(403, "Reception cannot change password. Ask the clinic owner to reset your login from Team.");
+      }
       if (currentPassword === nextPassword) {
         throw new AppError(400, "Choose a password that is different from the current one");
       }
@@ -205,6 +209,13 @@ export function createAuthService(secret: string) {
       if (!staff) {
         await verifyDecoyPassword(email);
         return { ok: true as const };
+      }
+      // Owner and doctor may email-reset. Reception must ask the owner (Team → Reset login).
+      if (staff.role === "receptionist") {
+        throw new AppError(
+          403,
+          "Reception logins cannot reset password by email. Ask the clinic owner to reset your login from Team.",
+        );
       }
       const token = await issuePasswordReset(staff.id);
       const appBase =
@@ -225,6 +236,12 @@ export function createAuthService(secret: string) {
       if (!staffId) throw new AppError(400, "This reset link is invalid or has expired");
       const staff = await findStaffById(staffId);
       if (!staff) throw new AppError(400, "This reset link is invalid or has expired");
+      if (staff.role === "receptionist") {
+        throw new AppError(
+          403,
+          "Reception logins cannot reset password by email. Ask the clinic owner to reset your login from Team.",
+        );
+      }
       const tokenVersion = await rotatePassword(staff.id, hashPassword(nextPassword));
       return { token: signToken(staff.id, secret, tokenVersion), staff: publicStaff(staff) };
     },
@@ -276,11 +293,32 @@ export function createAuthService(secret: string) {
         /** Structured address. When sent, it replaces `address` with the one-line form. */
         location?: ClinicLocationInput;
         phone: string | null;
+        specialty?: string | null;
         turnAlertAhead: number;
         googleMapsUrl?: string | null;
         googleReviewUrl?: string | null;
         deskUpiVpa?: string | null;
+        defaultWalkInPaymentStatus?: "free" | "pending" | "paid";
         operatingHours?: string | null;
+        clinicOpenTime?: string;
+        clinicCloseTime?: string;
+        clinicWeeklyHours?: Array<{
+          weekday: number;
+          closed: boolean;
+          open24Hours?: boolean;
+          openTime?: string;
+          closeTime?: string;
+          shifts?: Array<{ openTime: string; closeTime: string }>;
+        }>;
+        clinicHolidays?: Array<{
+          date: string;
+          closed: boolean;
+          open24Hours?: boolean;
+          openTime?: string;
+          closeTime?: string;
+          label?: string;
+          shifts?: Array<{ openTime: string; closeTime: string }>;
+        }>;
         facilities?: string | null;
         emergencyPhone?: string | null;
         whatsappDisplayPhone?: string | null;
@@ -335,6 +373,7 @@ export function createAuthService(secret: string) {
       }
       // Optional fields: omitted means "keep what is stored"; null or empty means "clear".
       const text = (value: string | null | undefined) => value?.trim() || null;
+      if (input.specialty !== undefined) updates.specialty = text(input.specialty);
       if (input.googleMapsUrl !== undefined) updates.googleMapsUrl = text(input.googleMapsUrl);
       if (input.googleReviewUrl !== undefined) {
         updates.googleReviewUrl = limits.allowGoogleReview ? text(input.googleReviewUrl) : null;
@@ -350,7 +389,192 @@ export function createAuthService(secret: string) {
       } else if (!limits.allowDeskUpi) {
         updates.deskUpiVpa = null;
       }
+      if (input.defaultWalkInPaymentStatus !== undefined) {
+        updates.defaultWalkInPaymentStatus = input.defaultWalkInPaymentStatus;
+      }
       if (input.operatingHours !== undefined) updates.operatingHours = text(input.operatingHours);
+      if (input.clinicWeeklyHours !== undefined) {
+        const rows = input.clinicWeeklyHours;
+        const toMin = (value: string) => {
+          const [h, m] = value.split(":").map(Number);
+          return (h ?? 0) * 60 + (m ?? 0);
+        };
+        if (!Array.isArray(rows) || rows.length === 0) {
+          throw new AppError(400, "Set clinic hours for the week.");
+        }
+        const openDays = rows.filter((row) => !row.closed);
+        if (openDays.length === 0) throw new AppError(400, "Turn on at least one working day.");
+        const normalized = rows.map((row) => {
+          if (row.closed) {
+            return {
+              weekday: row.weekday,
+              closed: true,
+              open24Hours: false,
+              shifts: [] as Array<{ openTime: string; closeTime: string }>,
+              openTime: "09:00",
+              closeTime: "21:00",
+            };
+          }
+          if (row.open24Hours) {
+            return {
+              weekday: row.weekday,
+              closed: false,
+              open24Hours: true,
+              shifts: [{ openTime: "00:00", closeTime: "23:59" }],
+              openTime: "00:00",
+              closeTime: "23:59",
+            };
+          }
+          const shifts =
+            Array.isArray(row.shifts) && row.shifts.length > 0
+              ? row.shifts
+              : row.openTime && row.closeTime
+                ? [{ openTime: row.openTime, closeTime: row.closeTime }]
+                : [];
+          if (shifts.length === 0) {
+            throw new AppError(400, "Each open day needs at least one time window, or mark 24 hours.");
+          }
+          for (let i = 0; i < shifts.length; i += 1) {
+            const shift = shifts[i]!;
+            if (!/^\d{2}:\d{2}$/.test(shift.openTime) || !/^\d{2}:\d{2}$/.test(shift.closeTime)) {
+              throw new AppError(400, "Clinic hours must look like 09:00.");
+            }
+            if (toMin(shift.closeTime) <= toMin(shift.openTime)) {
+              throw new AppError(400, "Each window must close after it opens.");
+            }
+            if (i > 0 && toMin(shift.openTime) < toMin(shifts[i - 1]!.closeTime)) {
+              throw new AppError(400, "Time windows on the same day cannot overlap.");
+            }
+          }
+          return {
+            weekday: row.weekday,
+            closed: false,
+            open24Hours: false,
+            shifts,
+            openTime: shifts[0]!.openTime,
+            closeTime: shifts[shifts.length - 1]!.closeTime,
+          };
+        });
+        let open = "23:59";
+        let close = "00:00";
+        let has24 = false;
+        for (const day of normalized.filter((row) => !row.closed)) {
+          if (day.open24Hours) {
+            has24 = true;
+            continue;
+          }
+          for (const shift of day.shifts) {
+            if (toMin(shift.openTime) < toMin(open)) open = shift.openTime;
+            if (toMin(shift.closeTime) > toMin(close)) close = shift.closeTime;
+          }
+        }
+        if (has24) {
+          open = "00:00";
+          close = "23:59";
+        }
+        updates.clinicWeeklyHours = normalized;
+        updates.clinicOpenTime = open;
+        updates.clinicCloseTime = close;
+        updates.clinicHoursConfigured = true;
+        updates.operatingHours = has24 ? "24 hours" : `${open}–${close}`;
+      } else if (input.clinicOpenTime !== undefined || input.clinicCloseTime !== undefined) {
+        const open = input.clinicOpenTime ?? existing.clinicOpenTime ?? "09:00";
+        const close = input.clinicCloseTime ?? existing.clinicCloseTime ?? "21:00";
+        const toMin = (value: string) => {
+          const [h, m] = value.split(":").map(Number);
+          return (h ?? 0) * 60 + (m ?? 0);
+        };
+        if (!/^\d{2}:\d{2}$/.test(open) || !/^\d{2}:\d{2}$/.test(close)) {
+          throw new AppError(400, "Clinic hours must look like 09:00.");
+        }
+        if (toMin(close) <= toMin(open)) {
+          throw new AppError(400, "Clinic close time must be after open time.");
+        }
+        updates.clinicOpenTime = open;
+        updates.clinicCloseTime = close;
+        updates.operatingHours = `${open}–${close}`;
+      }
+      if (input.clinicHolidays !== undefined) {
+        const toMin = (value: string) => {
+          const [h, m] = value.split(":").map(Number);
+          return (h ?? 0) * 60 + (m ?? 0);
+        };
+        const today = new Date().toLocaleDateString("en-CA", { timeZone: existing.timezone || "Asia/Kolkata" });
+        const byDate = new Map<
+          string,
+          {
+            date: string;
+            closed: boolean;
+            open24Hours: boolean;
+            shifts: Array<{ openTime: string; closeTime: string }>;
+            openTime: string;
+            closeTime: string;
+            label?: string;
+          }
+        >();
+        for (const row of input.clinicHolidays) {
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(row.date)) throw new AppError(400, "Holiday dates must look like 2026-11-15.");
+          // Drop past dates quietly so older holidays never block a settings save.
+          if (row.date < today) continue;
+          const label = row.label?.trim().slice(0, 80) || undefined;
+          if (row.closed) {
+            byDate.set(row.date, {
+              date: row.date,
+              closed: true,
+              open24Hours: false,
+              shifts: [],
+              openTime: "09:00",
+              closeTime: "13:00",
+              label,
+            });
+            continue;
+          }
+          if (row.open24Hours) {
+            byDate.set(row.date, {
+              date: row.date,
+              closed: false,
+              open24Hours: true,
+              shifts: [{ openTime: "00:00", closeTime: "23:59" }],
+              openTime: "00:00",
+              closeTime: "23:59",
+              label,
+            });
+            continue;
+          }
+          const shifts =
+            Array.isArray(row.shifts) && row.shifts.length > 0
+              ? row.shifts
+              : row.openTime && row.closeTime
+                ? [{ openTime: row.openTime, closeTime: row.closeTime }]
+                : [];
+          if (shifts.length === 0) {
+            throw new AppError(400, "Custom holiday days need at least one open window.");
+          }
+          for (let i = 0; i < shifts.length; i += 1) {
+            const shift = shifts[i]!;
+            if (!/^\d{2}:\d{2}$/.test(shift.openTime) || !/^\d{2}:\d{2}$/.test(shift.closeTime)) {
+              throw new AppError(400, "Holiday hours must look like 09:00.");
+            }
+            if (toMin(shift.closeTime) <= toMin(shift.openTime)) {
+              throw new AppError(400, "Each holiday window must close after it opens.");
+            }
+            if (i > 0 && toMin(shift.openTime) < toMin(shifts[i - 1]!.closeTime)) {
+              throw new AppError(400, "Holiday time windows cannot overlap.");
+            }
+          }
+          byDate.set(row.date, {
+            date: row.date,
+            closed: false,
+            open24Hours: false,
+            shifts,
+            openTime: shifts[0]!.openTime,
+            closeTime: shifts[shifts.length - 1]!.closeTime,
+            label,
+          });
+        }
+        updates.clinicHolidays = [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date));
+        updates.clinicHoursConfigured = true;
+      }
       if (input.facilities !== undefined) updates.facilities = text(input.facilities);
       if (input.emergencyPhone !== undefined) updates.emergencyPhone = text(input.emergencyPhone);
 
@@ -448,6 +672,7 @@ export function createAuthService(secret: string) {
           state: clinic.state ?? null,
           pincode: clinic.pincode ?? null,
           phone: clinic.phone,
+          specialty: clinic.specialty ?? null,
           turnAlertAhead: clinic.turnAlertAhead,
           plan: clinic.plan || "starter",
           status: clinic.status || "active",
@@ -468,7 +693,13 @@ export function createAuthService(secret: string) {
           googleMapsUrl: clinic.googleMapsUrl ?? null,
           googleReviewUrl: clinic.googleReviewUrl ?? null,
           deskUpiVpa: clinic.deskUpiVpa ?? null,
+          defaultWalkInPaymentStatus: clinic.defaultWalkInPaymentStatus ?? "paid",
           operatingHours: clinic.operatingHours ?? null,
+          clinicOpenTime: clinic.clinicOpenTime ?? "09:00",
+          clinicCloseTime: clinic.clinicCloseTime ?? "21:00",
+          clinicWeeklyHours: clinic.clinicWeeklyHours ?? [],
+          clinicHolidays: clinic.clinicHolidays ?? [],
+          clinicHoursConfigured: clinic.clinicHoursConfigured ?? false,
           facilities: clinic.facilities ?? null,
           emergencyPhone: clinic.emergencyPhone ?? null,
           country: clinic.country,
@@ -853,6 +1084,7 @@ export function publicStaff(staff: StaffRecord) {
   return {
     id: staff.id,
     name: staff.name,
+    email: staff.email,
     role: staff.role,
     clinicId: staff.clinicId,
     doctorId: staff.doctorId,
