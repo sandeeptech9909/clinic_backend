@@ -1,3 +1,4 @@
+import { alertDevelopers } from "./services/sync/developer-alerts.ts";
 import { closeSyncRedis, configureSyncRedis } from "./lib/sync-cache.ts";
 import { startChangeFeed } from "./services/sync/change-feed.ts";
 import { registerWriteSync } from "./services/sync/write-sync.ts";
@@ -134,7 +135,14 @@ export async function buildApp(env: Env) {
     const validationMessage = firstSafeValidationMessage(issues);
     if (statusCode < 500) return reply.status(statusCode).send({ error: validationMessage ?? "Invalid request" });
     request.log.error({ statusCode, message: error instanceof Error ? error.message : "request failed" });
-    return reply.status(500).send({ error: "Something went wrong", requestId: request.id });
+    // The person sees a plain sentence; the real reason goes to ClinicTurn's developers.
+    void alertDevelopers({
+      title: "API error",
+      where: `${request.method} ${request.url.split("?")[0] ?? ""}`,
+      message: error instanceof Error ? `${error.name}: ${error.message}` : "Unknown error",
+      requestId: request.id,
+    }).catch(() => undefined);
+    return reply.status(500).send({ error: "Something went wrong on our side. Please try again.", requestId: request.id });
   });
 
   await app.register(cors, {

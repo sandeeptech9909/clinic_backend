@@ -1,3 +1,4 @@
+import { registerClientErrorRoutes } from "./clinic/client-error.route.ts";
 import { registerSyncRoutes } from "./clinic/sync.route.ts";
 import { registerAdminClinicCareRoutes } from "./admin/admin-clinic-care.route.ts";
 import { noticeNewlyClosedDays } from "../services/clinic/closure-notice.service.ts";
@@ -164,6 +165,7 @@ export function registerApiRoutes(app: AppInstance, services: Services) {
 
   registerReportRoutes(app, createReportService(), actor);
   registerSyncRoutes(app, actor);
+  registerClientErrorRoutes(app, actor);
 
   // Public Queue
   registerPublicQueueRoutes(app, publicQueueCtrl);

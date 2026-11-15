@@ -88,7 +88,8 @@ export async function pushPlatformAlert(input: {
 }
 
 export async function pushAdminInbox(input: {
-  clinicId: string;
+  /** Null for platform-wide items (a server error not tied to one clinic). */
+  clinicId: string | null;
   type: InboxType;
   title: string;
   body: string;

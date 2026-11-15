@@ -3,6 +3,7 @@ import type { StaffRecord } from "../../domain.ts";
 import { PLATFORM_SCOPE, SYNC_TOPICS, bumpClinic } from "../../lib/sync-cache.ts";
 
 const WRITES = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+const NOT_DATA = ["/client-errors", "/auth/login", "/auth/logout", "/auth/password", "/settings/whatsapp/check"];
 const ADMIN_CLINIC = /^\/admin\/clinics\/([0-9a-f-]{36})(?:\/|$)/;
 
 /**
@@ -14,6 +15,8 @@ export function registerWriteSync(app: FastifyInstance, actor: (header: string |
   app.addHook("onSend", async (request, reply, payload) => {
     if (!WRITES.has(request.method) || reply.statusCode >= 400) return payload;
     const path = request.url.split("?")[0] ?? request.url;
+    // Writes that change nothing the desk lists.
+    if (NOT_DATA.some((prefix) => path.startsWith(prefix))) return payload;
     if (path.startsWith("/admin/support") || path.startsWith("/admin/inbox")) {
       await bumpClinic(PLATFORM_SCOPE, ["support", "inbox"]);
       return payload;
