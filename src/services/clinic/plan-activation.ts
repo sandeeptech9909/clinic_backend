@@ -2,9 +2,10 @@ import { planExpiresAtFromMonths, TRIAL_DAYS, type BillingPeriodMonths, type Cli
 import { collection } from "../../db/database.ts";
 import { AppError } from "../../lib/errors.ts";
 import { applyPlanCompliance } from "../../lib/plan-compliance.ts";
-import { findClinicById, updateClinic, type ClinicRecord } from "../../repositories/clinic.repository.ts";
+import { claimPlanChoice, findClinicById, updateClinic, type ClinicRecord } from "../../repositories/clinic.repository.ts";
 import { listDirectory } from "../../repositories/staff.repository.ts";
-import { sendPlanDecisionEmail } from "../email/mail.service.ts";
+import { opsEmail } from "../../lib/ops-email.ts";
+import { sendNewClinicSignupOpsEmail, sendPlanDecisionEmail } from "../email/mail.service.ts";
 
 export type PaymentRecord = { amount: number; ref: string };
 
@@ -46,6 +47,9 @@ export async function applyPaidPlan(
 ) {
   const clinic = await findClinicById(clinicId);
   if (!clinic) throw new AppError(404, "Clinic not found");
+  // Claim signup completion before writing plan fields so choosePlan cannot send a second ops mail.
+  const claimedSignup = clinic.needsPlanChoice ? await claimPlanChoice(clinicId) : false;
+  const firstSignupPayment = Boolean(payment && claimedSignup);
   const { from: startsFrom, trialUntil } = paidPeriodStart(clinic, plan);
   const planExpiresAt = planExpiresAtFromMonths(billingMonths, startsFrom);
   await updateClinic(clinicId, {
@@ -56,7 +60,6 @@ export async function applyPaidPlan(
     billingPeriodMonths: billingMonths,
     planExpiresAt,
     planRequest: null,
-    planChosenAt: clinic.needsPlanChoice ? new Date().toISOString() : undefined,
     status: clinic.status === "suspended" && payment ? clinic.status : "active",
     statusReason: clinic.status === "suspended" && payment ? clinic.statusReason : null,
     ...(payment
@@ -85,6 +88,26 @@ export async function applyPaidPlan(
       plan: `${label} (${periodLabel})`,
       accepted: true,
     });
+  }
+  // First online payment that finishes signup → ops-only alert (not during mid-signup).
+  if (firstSignupPayment && owner) {
+    try {
+      const adminUrl = `${(process.env.ADMIN_APP_URL || "http://localhost:3003").replace(/\/$/, "")}/clinics/${clinic.id}`;
+      await sendNewClinicSignupOpsEmail({
+        to: opsEmail(),
+        clinicName: clinic.name,
+        clinicSlug: clinic.slug,
+        clinicId: clinic.id,
+        ownerName: owner.name,
+        ownerEmail: owner.email,
+        phone: clinic.phone || "",
+        plan: plan === "enterprise" ? "enterprise" : plan === "starter" ? "starter" : "pro",
+        status: "paid_online",
+        adminUrl,
+      });
+    } catch (err) {
+      console.error("[PLAN] Could not dispatch ops new-clinic paid email:", err);
+    }
   }
   const { pushClinicInbox, pushAdminInbox } = await import("../inbox.notify.ts");
   await pushClinicInbox({

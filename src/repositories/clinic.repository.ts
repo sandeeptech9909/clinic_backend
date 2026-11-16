@@ -649,3 +649,19 @@ export async function claimDailySummary(clinicId: string, localDate: string) {
   );
   return result.modifiedCount > 0;
 }
+
+/**
+ * Marks the signup plan step done once. Double-clicks / parallel choosePlan calls
+ * must not send two ops "new clinic" mails.
+ */
+export async function claimPlanChoice(clinicId: string, chosenAt = new Date().toISOString()) {
+  const result = await collection<ClinicDoc>("clinics").updateOne(
+    {
+      _id: clinicId,
+      $or: [{ planChosenAt: null }, { planChosenAt: { $exists: false } }],
+    },
+    { $set: { planChosenAt: chosenAt } },
+    mongoOptions(),
+  );
+  return result.modifiedCount > 0;
+}

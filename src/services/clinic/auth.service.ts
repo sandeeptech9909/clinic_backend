@@ -24,6 +24,7 @@ import { deliverVerification } from "./verification-mail.ts";
 import { hardDeleteClinic } from "../../repositories/clinic-lifecycle.repository.ts";
 import { opsEmail } from "../../lib/ops-email.ts";
 import {
+  claimPlanChoice,
   findClinicById,
   findClinicByPhone,
   findClinicBySlug,
@@ -36,7 +37,13 @@ import { consumeEmailCode, consumeEmailVerification, hasDeliveredPendingVerifica
 import { consumePasswordReset, issuePasswordReset } from "../../repositories/password-reset.repository.ts";
 import { findStaffByEmail, findStaffById, insertStaff, listDirectory, rotatePassword } from "../../repositories/staff.repository.ts";
 import { listDoctors } from "../../repositories/doctor.repository.ts";
-import { sendClinicOpenedEmail, sendClinicWelcomeEmail, sendPasswordResetEmail, sendPlanRequestEmail } from "../email/mail.service.ts";
+import {
+  sendClinicOpenedEmail,
+  sendClinicWelcomeEmail,
+  sendNewClinicSignupOpsEmail,
+  sendPasswordResetEmail,
+  sendPlanRequestEmail,
+} from "../email/mail.service.ts";
 import {
   daysUntilPlanEnd,
   getEffectiveSubscriptionStatus,
@@ -242,7 +249,7 @@ export function createAuthService(secret: string) {
       const tokenVersion = await rotatePassword(staff.id, hashPassword(nextPassword));
       return { token: signToken(staff.id, secret, tokenVersion), staff: publicStaff(staff) };
     },
-    async requestPlanChange(staff: StaffRecord, plan: ClinicPlan) {
+    async requestPlanChange(staff: StaffRecord, plan: ClinicPlan, options?: { fromSignup?: boolean }) {
       if (staff.role !== "owner") throw new AppError(403, "Only the owner can request a plan change");
       const clinic = await findClinicById(clinicOf(staff));
       if (!clinic) throw new AppError(404, "Clinic not found");
@@ -259,6 +266,10 @@ export function createAuthService(secret: string) {
           requestedByEmail: staff.email,
         },
       });
+      // Signup already sent the ops "new clinic" mail — do not also send a confusing "upgrade pending" mail.
+      if (options?.fromSignup) {
+        return this.settings(staff);
+      }
       const directory = await listDirectory();
       const adminUrl = (process.env.ADMIN_APP_URL || "http://localhost:3003").replace(/\/$/, "");
       const recipients = new Set<string>([opsEmail()]);
@@ -1075,7 +1086,32 @@ export function createAuthService(secret: string) {
       const clinic = await findClinicById(clinicOf(staff));
       if (!clinic) throw new AppError(404, "Clinic not found");
       if (!clinic.needsPlanChoice) return this.settings(staff);
-      await updateClinic(clinic.id, { planChosenAt: new Date().toISOString() });
+      // Password is already set before this step — only then do we treat signup as submitted.
+      if (!staff.passwordSet) {
+        throw new AppError(400, "Choose a password before picking a plan.");
+      }
+      // Atomic claim: double-tap must not send two ops mails.
+      const claimed = await claimPlanChoice(clinic.id);
+      if (!claimed) return this.settings(staff);
+      const adminUrl = `${(process.env.ADMIN_APP_URL || "http://localhost:3003").replace(/\/$/, "")}/clinics/${clinic.id}`;
+      const opsStatus = plan === "pro" ? ("pro_trial_started" as const) : ("plan_requested" as const);
+      // Ops only (info@…): never tell the owner this mail was sent.
+      try {
+        await sendNewClinicSignupOpsEmail({
+          to: opsEmail(),
+          clinicName: clinic.name,
+          clinicSlug: clinic.slug,
+          clinicId: clinic.id,
+          ownerName: staff.name,
+          ownerEmail: staff.email,
+          phone: clinic.phone || "",
+          plan: plan === "enterprise" ? "enterprise" : plan === "starter" ? "starter" : "pro",
+          status: opsStatus,
+          adminUrl,
+        });
+      } catch (err) {
+        console.error("[AUTH SERVICE] Could not dispatch ops new-clinic email:", err);
+      }
       if (plan === "pro") {
         try {
           await sendClinicWelcomeEmail({
@@ -1090,7 +1126,7 @@ export function createAuthService(secret: string) {
         }
         return this.settings(staff);
       }
-      return this.requestPlanChange(staff, plan);
+      return this.requestPlanChange(staff, plan, { fromSignup: true });
     },
   };
 }

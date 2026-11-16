@@ -39,13 +39,23 @@ function singleLine(value: string) {
   return value.replace(/[\r\n]+/g, " ").trim();
 }
 
-export function formatTrialExpiry(isoDateStr: string, _dateFormat: "DD/MM/YYYY" = "DD/MM/YYYY"): string {
+/** Trial / plan end label in the clinic's timezone — never the API host region. */
+export function formatTrialExpiry(
+  isoDateStr: string,
+  _dateFormat: "DD/MM/YYYY" = "DD/MM/YYYY",
+  timeZone = "Asia/Kolkata",
+): string {
   try {
     const d = new Date(isoDateStr);
-    const day = String(d.getDate()).padStart(2, "0");
-    const month = d.toLocaleString("en-US", { month: "short" });
-    const year = d.getFullYear();
-    return `${day} ${month} ${year}`;
+    if (Number.isNaN(d.getTime())) return isoDateStr.slice(0, 10);
+    const parts = new Intl.DateTimeFormat("en-GB", {
+      timeZone,
+      day: "2-digit",
+      month: "short",
+      year: "numeric",
+    }).formatToParts(d);
+    const read = (type: Intl.DateTimeFormatPartTypes) => parts.find((part) => part.type === type)?.value ?? "";
+    return `${read("day")} ${read("month")} ${read("year")}`.trim();
   } catch {
     return isoDateStr.slice(0, 10);
   }
@@ -58,7 +68,7 @@ export async function sendClinicWelcomeEmail(params: SendClinicWelcomeEmailParam
   delivered: boolean;
 }> {
   const { clinic, ownerName, ownerEmail, trialEndsAt } = params;
-  const expiryFormatted = formatTrialExpiry(trialEndsAt, clinic.dateFormat);
+  const expiryFormatted = formatTrialExpiry(trialEndsAt, clinic.dateFormat, clinic.timezone || "Asia/Kolkata");
   const subject = `Welcome to ClinicTurn — the 2-month Pro trial for ${singleLine(clinic.name)} is on`;
 
   // The reception desk lives in the clinic app; the TV display lives in the landing app.
@@ -552,6 +562,56 @@ export async function sendClinicOpenedEmail(input: {
   return dispatchMail({
     liftSuppression: true,
     clinicId: null,
+    to: input.to,
+    subject,
+    template: "general",
+    html,
+    text,
+    storeHtml: true,
+  });
+}
+
+/**
+ * Ops-only alert after a self-serve clinic finishes signup (password + plan step).
+ * Never shown to the clinic owner — do not mention this mail in owner-facing copy.
+ */
+export async function sendNewClinicSignupOpsEmail(input: {
+  to: string;
+  clinicName: string;
+  clinicSlug: string;
+  clinicId: string;
+  ownerName: string;
+  ownerEmail: string;
+  phone: string;
+  plan: "starter" | "pro" | "enterprise";
+  status: "pro_trial_started" | "plan_requested" | "paid_online";
+  adminUrl: string;
+}): Promise<boolean> {
+  const label = input.plan === "enterprise" ? "Enterprise" : input.plan === "starter" ? "Starter" : "Pro";
+  const statusLine =
+    input.status === "pro_trial_started"
+      ? "Pro trial started — desk is open."
+      : input.status === "paid_online"
+        ? `${label} paid online — plan is active.`
+        : `${label} chosen — waiting for your Accept in admin (online pay not used).`;
+  const subject = `New clinic signup: ${singleLine(input.clinicName)} · ${label}`;
+  const html = `
+<!DOCTYPE html>
+<html lang="en"><body style="font-family: sans-serif; color: #0f172a;">
+  <p><strong>New clinic signup is complete.</strong></p>
+  <p>${escapeHtml(statusLine)}</p>
+  <p>
+    Clinic: <strong>${escapeHtml(input.clinicName)}</strong> (<code>${escapeHtml(input.clinicSlug)}</code>)<br/>
+    Owner: ${escapeHtml(input.ownerName)} · ${escapeHtml(input.ownerEmail)}<br/>
+    Mobile: ${escapeHtml(input.phone || "not set")}<br/>
+    Plan: <strong>${escapeHtml(label)}</strong>
+  </p>
+  <p><a href="${escapeHtml(input.adminUrl)}">Open in admin</a></p>
+</body></html>`.trim();
+  const text = `New clinic signup complete. ${statusLine} Clinic: ${input.clinicName} (${input.clinicSlug}). Owner: ${input.ownerName} <${input.ownerEmail}>. Mobile: ${input.phone || "not set"}. Plan: ${label}. Admin: ${input.adminUrl}`;
+  return dispatchMail({
+    liftSuppression: true,
+    clinicId: input.clinicId,
     to: input.to,
     subject,
     template: "general",

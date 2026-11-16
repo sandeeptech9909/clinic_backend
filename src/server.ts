@@ -1,6 +1,10 @@
 import { buildApp } from "./app.ts";
 import { loadEnv } from "./config/env.ts";
 
+// India product: host region (US/EU) must not leak into Date/toLocale* fallbacks.
+// Per-clinic IANA zones still win wherever we pass timeZone explicitly.
+if (!process.env.TZ) process.env.TZ = "Asia/Kolkata";
+
 function reportStartupFailure(error: unknown) {
   const message = error instanceof Error ? (error.stack ?? error.message) : String(error);
   process.stderr.write(`ClinicTurn API failed to start\n${message}\n`);
