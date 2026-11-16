@@ -256,6 +256,7 @@ async function bookInside(notifications: NotificationService, input: BookingInpu
         row.timeSlot &&
         row.status !== "cancelled" &&
         row.status !== "no_show" &&
+        !row.rescheduledToDate &&
         isSlotConflict(input.timeSlot!, row.timeSlot),
     );
     if (existingConflict) {
@@ -408,6 +409,18 @@ export function createBookingService(notifications: NotificationService) {
         if (date === now.date) {
           const shifts = allSchedules.filter((row) => row.weekday === weekdayOf(date));
           if (shifts.every((row) => timeToMinutes(row.endTime) <= now.minutes)) continue;
+          // Half-day / custom holiday: hide today once clinic open windows have all ended.
+          if (clinic) {
+            const clinicWindows = clinicOpenWindowsForDate(clinic, date);
+            if (clinicWindows === "closed") continue;
+            if (
+              clinicWindows !== "open24" &&
+              clinicWindows.length > 0 &&
+              clinicWindows.every((window) => window.close <= now.minutes)
+            ) {
+              continue;
+            }
+          }
         }
         const remaining = maxTokens - (await countActive(doctor.id, date));
         if (remaining <= 0) continue;
@@ -505,7 +518,8 @@ export function createBookingService(notifications: NotificationService) {
           timeSlot: timeSlot !== undefined ? timeSlot : (appointment.timeSlot ?? null),
           priority: appointment.priority,
           guardianName: null,
-          source: appointment.source,
+          // A moved walk-in is a desk booking on the new day — must respect clinic closed/holiday hours.
+          source: appointment.source === "walkin" ? "web" : appointment.source,
           confirmInChat: options?.confirmInChat,
           consent: true,
           consultationFee: appointment.consultationFee ?? null,

@@ -607,6 +607,9 @@ export function createAuthService(secret: string) {
         }
         if (input.whatsappPhoneNumberId !== undefined) {
           const phoneNumberId = text(input.whatsappPhoneNumberId);
+          if (phoneNumberId && !/^\d{6,30}$/.test(phoneNumberId)) {
+            throw new AppError(400, "The WhatsApp Phone Number ID is digits only.");
+          }
           // A new own number needs Pro or Enterprise; a clinic that already has one keeps it.
           if (phoneNumberId && phoneNumberId !== existing.whatsappPhoneNumberId && !limits.allowOwnWhatsAppNumber) {
             throw new AppError(403, "Connecting the clinic's own WhatsApp number is part of the Pro and Enterprise plans.");
@@ -1000,14 +1003,14 @@ export function createAuthService(secret: string) {
       if (!clinicId) throw new AppError(400, "This signup can no longer be changed. Start again with a new email.");
       return this.deleteUnfinishedClinic(clinicId);
     },
-    /** Same as cancel, when the cancel token expired but the owner still never set a password. */
+    /**
+     * Public email-only abandon is intentionally a no-op.
+     * Hard-delete of an unfinished signup must use the emailed `cancelToken`
+     * (`cancelRegistration`) — otherwise anyone who knows an invite email could wipe a clinic.
+     */
     async abandonPendingRegistration(email: string) {
-      const staff = await findStaffByEmail(email.trim());
-      if (!staff?.clinicId || staff.passwordSet || staff.role !== "owner") {
-        await verifyDecoyPassword(email);
-        return { ok: true as const };
-      }
-      return this.deleteUnfinishedClinic(staff.clinicId);
+      await verifyDecoyPassword(email);
+      return { ok: true as const };
     },
     async deleteUnfinishedClinic(clinicId: string) {
       const owner = (await listDirectory()).find((row) => row.clinicId === clinicId && row.role === "owner");
@@ -1062,8 +1065,8 @@ export function createAuthService(secret: string) {
       return {
         ok: true as const,
         sent: delivery.sent,
-        // Fresh cancel token so "Wrong email?" still works after the first hour.
-        ...(staff.clinicId && !staff.passwordSet ? { cancelToken: signRegistrationCancel(staff.clinicId, secret) } : {}),
+        // Never mint cancelToken here — unauthenticated callers must not obtain wipe rights.
+        // The browser keeps the token from the original register response.
         ...(delivery.preview ? { devCode: delivery.preview.code } : {}),
       };
     },

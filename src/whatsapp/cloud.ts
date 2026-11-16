@@ -181,7 +181,11 @@ function digits(to: string) {
 }
 
 async function post(token: string, senderPhoneId: string, body: unknown) {
-  const response = await fetch(`https://graph.facebook.com/v22.0/${senderPhoneId}/messages`, {
+  // Digits-only IDs only — never interpolate raw owner-supplied strings into the Graph path.
+  if (!/^\d{6,30}$/.test(senderPhoneId)) {
+    throw new Error("Invalid WhatsApp phone number id");
+  }
+  const response = await fetch(`https://graph.facebook.com/v22.0/${encodeURIComponent(senderPhoneId)}/messages`, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${token}`,
