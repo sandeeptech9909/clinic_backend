@@ -130,6 +130,7 @@ export const settingsResponseSchema = staffSchema.extend({
       allowPrioritySupport: z.boolean().default(false),
       allowOwnWhatsAppNumber: z.boolean().default(false),
       allowAdvancedAutomation: z.boolean().default(false),
+      allowChooseAutomation: z.boolean().default(false),
       allowReports: z.boolean().default(false),
       allowStaffInbox: z.boolean().default(false),
       allowReceptionistLogins: z.boolean().default(false),

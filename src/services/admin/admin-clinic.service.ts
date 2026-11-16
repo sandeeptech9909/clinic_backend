@@ -341,6 +341,8 @@ export function createAdminClinicService(doctors?: ReturnType<typeof createDocto
       input: {
         name: string;
         address: string | null;
+        /** Structured address; when sent it is checked and becomes `address`. */
+        location?: ClinicLocationInput;
         phone: string | null;
         turnAlertAhead: number;
         plan?: "starter" | "pro" | "enterprise";
@@ -379,6 +381,7 @@ export function createAdminClinicService(doctors?: ReturnType<typeof createDocto
         }
       }
       if (input.timezone !== undefined && !isValidTimeZone(input.timezone)) throw new AppError(400, "Unknown time zone");
+      const location = input.location ? clinicLocation(input.location) : null;
       const targetCountry = input.country || existingClinic.country || "IN";
       const phone = input.phone?.trim() ? toE164(input.phone, targetCountry) : null;
       const emergencyPhone = input.emergencyPhone?.trim() ? toE164(input.emergencyPhone, targetCountry) : null;
@@ -425,7 +428,10 @@ export function createAdminClinicService(doctors?: ReturnType<typeof createDocto
 
       await updateClinic(clinicId, {
         name: input.name.trim(),
-        address: input.address?.trim() || null,
+        address: location?.address ?? (input.address?.trim() || null),
+        ...(location
+          ? { addressLine: location.addressLine, city: location.city, state: location.state, pincode: location.pincode }
+          : {}),
         phone,
         turnAlertAhead: input.turnAlertAhead,
         plan: input.plan,
@@ -952,6 +958,10 @@ export async function clinicRows(onlyClinicId?: string) {
         slug: clinic.slug,
         name: clinic.name,
         address: clinic.address,
+        addressLine: clinic.addressLine ?? null,
+        city: clinic.city ?? null,
+        state: clinic.state ?? null,
+        pincode: clinic.pincode ?? null,
         phone: clinic.phone,
         turnAlertAhead: clinic.turnAlertAhead,
         plan: clinic.plan || "starter",

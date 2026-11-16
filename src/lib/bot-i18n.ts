@@ -33,6 +33,8 @@ type Messages = {
   visitCard: (visit: VisitCard) => string;
   statusLabel: (status: string) => string;
   cancelled: (queueNo: number) => string;
+  /** A second tap on an old cancel list, for a visit that is already gone. */
+  alreadyCancelled: (queueNo: number) => string;
   cancelPick: (visits: string) => string;
   cancelOption: (queueNo: number) => string;
   cancelKeep: string;
@@ -68,6 +70,8 @@ type Messages = {
   onWay: string;
   late: string;
   help: string;
+  /** The first message after "Talk to the clinic": it reached a person. */
+  deskGotIt: string;
   followUpNone: string;
   withDoctorNow: string;
   withDoctorNowCancel: string;
@@ -115,6 +119,7 @@ const messages: Record<BotLanguage, Messages> = {
       ({ booked: "Booked", arrived: "Checked in", in_room: "With the doctor", in_consultation: "With the doctor", done: "Done", no_show: "Missed", cancelled: "Cancelled" })[status] ??
       status,
     cancelled: (queueNo) => `*Visit cancelled*\n\nQueue no. ${queueNo} has been cancelled. We hope to see you another time.`,
+    alreadyCancelled: (queueNo) => `Queue no. ${queueNo} is already cancelled. Nothing else was changed.`,
     cancelPick: (visits) => `*Cancel a visit*\n\nWhich visit should be cancelled? A cancelled visit cannot be brought back.\n\n${visits}`,
     cancelOption: (queueNo) => `Cancel queue no. ${queueNo}`,
     cancelKeep: "Keep my visit",
@@ -159,6 +164,7 @@ const messages: Record<BotLanguage, Messages> = {
     onWay: "*Thank you* 🙏\n\nThe clinic knows you are coming. Please show your queue number at the desk.",
     late: "*Thank you for letting us know*\n\nThe desk has been told you are running late. If your turn comes before you arrive, you will be called next when you reach.",
     help: "*Message sent to the clinic*\n\nA person at the desk will reply to you here soon. Please type your question below.",
+    deskGotIt: "Thank you, the clinic has your message. A person at the desk will reply here.\n\nReply *MENU* to book or check your visit.",
     bookedCard: (v) =>
       `*Booking confirmed* ✅\n\nPatient: ${v.patient}\nDoctor: ${v.doctor}\nDate: ${v.date}${v.time ? `\nTime: ${v.time}` : ""}\nQueue no.: ${v.queueNo}\n\nLive queue:\n${v.link}\n\nPlease arrive 10 minutes early.`,
     movedCard: (v) =>
@@ -201,6 +207,7 @@ const messages: Record<BotLanguage, Messages> = {
     statusLabel: (status) =>
       ({ booked: "बुक", arrived: "पहुँच गए", in_room: "डॉक्टर के पास", in_consultation: "डॉक्टर के पास", done: "पूरी", no_show: "छूट गई", cancelled: "रद्द" })[status] ?? status,
     cancelled: (queueNo) => `*विज़िट रद्द हो गई*\n\nकतार नंबर ${queueNo} रद्द कर दिया गया है।`,
+    alreadyCancelled: (queueNo) => `कतार नंबर ${queueNo} पहले ही रद्द हो चुका है। और कुछ नहीं बदला।`,
     cancelPick: (visits) => `*विज़िट रद्द करें*\n\nकौन-सी विज़िट रद्द करनी है? रद्द विज़िट वापस नहीं मिलती।\n\n${visits}`,
     cancelOption: (queueNo) => `कतार नं. ${queueNo} रद्द करें`,
     cancelKeep: "विज़िट रहने दें",
@@ -243,6 +250,7 @@ const messages: Record<BotLanguage, Messages> = {
     onWay: "*धन्यवाद* 🙏\n\nक्लिनिक को पता है कि आप आ रहे हैं। डेस्क पर अपना कतार नंबर बताएँ।",
     late: "*बताने के लिए धन्यवाद*\n\nडेस्क को बता दिया गया है कि आपको देर हो रही है। आपकी बारी निकल जाए तो पहुँचने पर आपको अगला बुलाया जाएगा।",
     help: "*संदेश क्लिनिक को भेज दिया गया*\n\nडेस्क से कोई जल्दी ही यहीं जवाब देगा। अपना सवाल नीचे लिखें।",
+    deskGotIt: "धन्यवाद, आपका संदेश क्लिनिक तक पहुँच गया है। डेस्क से कोई यहीं जवाब देगा।\n\nबुकिंग या विज़िट देखने के लिए *MENU* भेजें।",
     bookedCard: (v) =>
       `*बुकिंग पक्की हो गई* ✅\n\nमरीज़: ${v.patient}\nडॉक्टर: ${v.doctor}\nतारीख: ${v.date}${v.time ? `\nसमय: ${v.time}` : ""}\nकतार नंबर: ${v.queueNo}\n\nलाइव कतार:\n${v.link}\n\nकृपया 10 मिनट पहले पहुँचें।`,
     movedCard: (v) =>
@@ -285,6 +293,7 @@ const messages: Record<BotLanguage, Messages> = {
     statusLabel: (status) =>
       ({ booked: "બુક", arrived: "આવી ગયા", in_room: "ડૉક્ટર પાસે", in_consultation: "ડૉક્ટર પાસે", done: "પૂરી", no_show: "ચૂકી ગયા", cancelled: "રદ" })[status] ?? status,
     cancelled: (queueNo) => `*મુલાકાત રદ થઈ*\n\nકતાર નંબર ${queueNo} રદ કરવામાં આવ્યો છે.`,
+    alreadyCancelled: (queueNo) => `કતાર નંબર ${queueNo} પહેલેથી રદ છે. બીજું કંઈ બદલાયું નથી.`,
     cancelPick: (visits) => `*મુલાકાત રદ કરો*\n\nકઈ મુલાકાત રદ કરવી છે? રદ થયેલી મુલાકાત પાછી મળતી નથી.\n\n${visits}`,
     cancelOption: (queueNo) => `કતાર નં. ${queueNo} રદ કરો`,
     cancelKeep: "મુલાકાત રહેવા દો",
@@ -327,6 +336,7 @@ const messages: Record<BotLanguage, Messages> = {
     onWay: "*આભાર* 🙏\n\nક્લિનિકને ખબર છે કે તમે આવી રહ્યા છો. ડેસ્ક પર તમારો કતાર નંબર બતાવો.",
     late: "*જણાવવા બદલ આભાર*\n\nડેસ્કને જણાવ્યું છે કે તમને મોડું થાય છે. તમારો વારો નીકળી જાય તો પહોંચતા જ તમને આગળ બોલાવાશે.",
     help: "*સંદેશ ક્લિનિકને મોકલ્યો*\n\nડેસ્ક પરથી કોઈ જલ્દી અહીં જવાબ આપશે. તમારો પ્રશ્ન નીચે લખો.",
+    deskGotIt: "આભાર, તમારો સંદેશ ક્લિનિકને મળી ગયો છે. ડેસ્ક પરથી કોઈ અહીં જવાબ આપશે.\n\nબુકિંગ કે મુલાકાત જોવા *MENU* મોકલો.",
     bookedCard: (v) =>
       `*બુકિંગ પાકું થયું* ✅\n\nદર્દી: ${v.patient}\nડૉક્ટર: ${v.doctor}\nતારીખ: ${v.date}${v.time ? `\nસમય: ${v.time}` : ""}\nકતાર નંબર: ${v.queueNo}\n\nલાઇવ કતાર:\n${v.link}\n\nકૃપા કરીને 10 મિનિટ વહેલા આવો.`,
     movedCard: (v) =>
@@ -383,11 +393,12 @@ export type BotKeyword =
   | "fees"
   | "rate_great"
   | "rate_good"
-  | "rate_bad";
+  | "rate_bad"
+  | "language";
 
 const KEYWORD_NAMES = new Set<string>([
   "menu", "status", "cancel", "change", "rebook", "stop", "start", "book", "followup", "onway", "late", "help",
-  "location", "timings", "fees", "rate_great", "rate_good", "rate_bad",
+  "location", "timings", "fees", "rate_great", "rate_good", "rate_bad", "language",
 ]);
 
 const KEYWORDS: Record<string, BotKeyword> = {
@@ -420,6 +431,11 @@ const KEYWORDS: Record<string, BotKeyword> = {
   "clinic timings": "timings",
   "doctors & fees": "fees",
   "talk to the clinic": "help",
+  lang: "language",
+  bhasha: "language",
+  "भाषा": "language",
+  "ભાષા": "language",
+  "change language": "language",
 };
 
 /**

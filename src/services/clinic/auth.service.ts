@@ -583,7 +583,13 @@ export function createAuthService(secret: string) {
       if (input.dateFormat !== undefined) updates.dateFormat = input.dateFormat;
       if (input.timezone !== undefined) updates.timezone = input.timezone;
       if (input.phoneCountryCode !== undefined) updates.phoneCountryCode = input.phoneCountryCode;
-      if (input.automation !== undefined) updates.automation = { ...existing.automation, ...input.automation };
+      if (input.automation !== undefined) {
+        // Starter sends a fixed set of messages; choosing them is part of Pro and Enterprise.
+        if (!limits.allowChooseAutomation) {
+          throw new AppError(403, "Choosing which WhatsApp messages go out is part of the Pro plan. Starter sends the essential visit messages.");
+        }
+        updates.automation = { ...existing.automation, ...input.automation };
+      }
 
       // Dedicated WhatsApp trunk only on Pro / Enterprise.
       if (limits.allowDedicatedWhatsApp) {
@@ -730,6 +736,7 @@ export function createAuthService(secret: string) {
           allowPrioritySupport: limits.allowPrioritySupport,
           allowOwnWhatsAppNumber: limits.allowOwnWhatsAppNumber,
           allowAdvancedAutomation: limits.allowAdvancedAutomation,
+          allowChooseAutomation: limits.allowChooseAutomation,
           allowReports: limits.allowReports,
           allowStaffInbox: limits.allowStaffInbox,
           allowReceptionistLogins: limits.allowReceptionistLogins,

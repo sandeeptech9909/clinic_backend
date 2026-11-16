@@ -50,6 +50,7 @@ export function createAdminClinicController(adminClinic: AdminClinicService, act
       body: {
         name: string;
         address: string | null;
+        location?: { addressLine: string; city: string; state: string; pincode: string };
         phone: string | null;
         turnAlertAhead: number;
         plan?: "starter" | "pro" | "enterprise";

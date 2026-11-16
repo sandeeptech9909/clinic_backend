@@ -74,6 +74,10 @@ function inboundText(message: object): string | undefined {
     if (reply && typeof reply === "object" && "id" in reply && typeof reply.id === "string" && reply.id.startsWith("kw:")) {
       return reply.id.slice(3);
     }
+    // A row that names its visit ("do:cancel:<visit>") keeps its meaning whenever it is tapped.
+    if (reply && typeof reply === "object" && "id" in reply && typeof reply.id === "string" && /^do:[a-z]+(:[A-Za-z0-9-]{1,64})?$/.test(reply.id)) {
+      return reply.id;
+    }
     if (reply && typeof reply === "object" && "title" in reply && typeof reply.title === "string") return reply.title;
   }
   return undefined;

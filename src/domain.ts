@@ -110,8 +110,10 @@ export type PlanLimits = {
    * Pro and Enterprise: setting up the clinic's own WhatsApp Business number (its name on every chat).
    */
   allowOwnWhatsAppNumber: boolean;
-  /** Enterprise: weekly owner report, doctors' morning brief, and long-wait alerts. */
+  /** Pro and Enterprise: weekly owner report, doctors' morning brief, and long-wait alerts. */
   allowAdvancedAutomation: boolean;
+  /** Pro and Enterprise: the owner picks which WhatsApp messages go out. Starter has a fixed set. */
+  allowChooseAutomation: boolean;
   /** Enterprise: visit reports and CSV export. */
   allowReports: boolean;
 };
@@ -139,6 +141,7 @@ export const PLAN_LIMITS: Record<ClinicPlan, PlanLimits> = {
     allowReceptionistLogins: false,
     allowOwnWhatsAppNumber: false,
     allowAdvancedAutomation: false,
+    allowChooseAutomation: false,
     allowReports: false,
   },
   pro: {
@@ -156,7 +159,9 @@ export const PLAN_LIMITS: Record<ClinicPlan, PlanLimits> = {
     allowStaffInbox: true,
     allowReceptionistLogins: true,
     allowOwnWhatsAppNumber: true,
-    allowAdvancedAutomation: false,
+    // Pro has every automation Enterprise has; Enterprise adds reports, seats and priority support.
+    allowAdvancedAutomation: true,
+    allowChooseAutomation: true,
     allowReports: false,
   },
   enterprise: {
@@ -174,6 +179,7 @@ export const PLAN_LIMITS: Record<ClinicPlan, PlanLimits> = {
     allowReceptionistLogins: true,
     allowOwnWhatsAppNumber: true,
     allowAdvancedAutomation: true,
+    allowChooseAutomation: true,
     allowReports: true,
   },
 };
@@ -221,6 +227,38 @@ export type ClinicAutomation = Record<(typeof AUTOMATION_KEYS)[number], boolean>
 export const DEFAULT_AUTOMATION: ClinicAutomation = Object.fromEntries(
   AUTOMATION_KEYS.map((key) => [key, true]),
 ) as ClinicAutomation;
+
+/**
+ * Starter's fixed set: the messages every visit needs, from booking to prescription. A Starter
+ * clinic cannot switch these or add others; Pro and Enterprise choose their own from every message.
+ */
+export const STARTER_AUTOMATION: ClinicAutomation = {
+  bookingConfirmation: true,
+  reminderEvening: true,
+  reminderMorning: true,
+  turnAlert: true,
+  yourTurn: true,
+  delayNotice: true,
+  leaveNotice: true,
+  bookingCancelled: true,
+  chamberHandoff: true,
+  prescriptionSummary: true,
+  dailySummary: true,
+  npsFeedback: false,
+  followUpRecall: false,
+  noShowRebook: false,
+  refillReminders: false,
+  chronicRecalls: false,
+  weeklyReport: false,
+  doctorBrief: false,
+  longWaitAlert: false,
+};
+
+/** What a clinic actually sends: Starter's fixed set, or the clinic's own choice on Pro and Enterprise. */
+export function effectiveAutomation(plan: ClinicPlan | undefined | null, stored: Partial<ClinicAutomation> | undefined | null): ClinicAutomation {
+  if (!PLAN_LIMITS[plan || "starter"].allowChooseAutomation) return { ...STARTER_AUTOMATION };
+  return { ...DEFAULT_AUTOMATION, ...(stored ?? {}) };
+}
 
 /**
  * Default extra WhatsApp credit packs. Superadmin can change credits and prices in Admin → Pricing;

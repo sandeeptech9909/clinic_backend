@@ -8,7 +8,7 @@ import type {
   ClinicSubscriptionStatus,
   ClinicAutomation,
 } from "../domain.ts";
-import { DEFAULT_AUTOMATION } from "../domain.ts";
+import { effectiveAutomation } from "../domain.ts";
 
 export type { ClinicPlan, ClinicStatus, ClinicCountry, ClinicCurrency, ClinicDateFormat, ClinicSubscriptionStatus };
 export type WhatsAppChannelType = "shared" | "dedicated";
@@ -322,7 +322,8 @@ function mapClinic(row: ClinicDoc): ClinicRecord {
     needsPlanChoice: Object.prototype.hasOwnProperty.call(row, "planChosenAt") && !row.planChosenAt,
     expiryMail: row.expiryMail ?? null,
     planExpiryMail: row.planExpiryMail ?? null,
-    automation: { ...DEFAULT_AUTOMATION, ...row.automation },
+    // Starter sends a fixed set; Pro and Enterprise send what the owner chose.
+    automation: effectiveAutomation(row.plan, row.automation),
     lastPaymentAt: row.lastPaymentAt ?? null,
     lastPaymentPlan: row.lastPaymentPlan ?? null,
     lastPaymentAmount: row.lastPaymentAmount ?? null,
