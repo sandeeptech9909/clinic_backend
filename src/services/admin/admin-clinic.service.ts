@@ -19,7 +19,7 @@ import { formatClinicDate, getClinicToday, isValidIsoDate, isValidTimeZone, over
 import { listDoctorBookedFrom } from "../../repositories/appointment.repository.ts";
 import type { createDoctorService } from "../clinic/doctor.service.ts";
 import { sendDoctorLoginEmail, sendPlanDecisionEmail } from "../email/mail.service.ts";
-import { applyPaidPlan } from "../clinic/plan-activation.ts";
+import { applyPaidPlan, paidPeriodStart } from "../clinic/plan-activation.ts";
 import {
   findClinicById,
   findClinicBySlug,
@@ -421,7 +421,8 @@ export function createAdminClinicService(doctors?: ReturnType<typeof createDocto
               trialEndsAt: null,
               trialDays: 0,
               billingPeriodMonths: input.billingMonths as BillingPeriodMonths,
-              planExpiresAt: planExpiresAtFromMonths(input.billingMonths as BillingPeriodMonths),
+              // Paying for Pro during the free trial keeps the rest of the trial.
+              planExpiresAt: planExpiresAtFromMonths(input.billingMonths as BillingPeriodMonths, paidPeriodStart(existingClinic, nextPlan).from),
               planRequest: null as null,
             }
           : {};

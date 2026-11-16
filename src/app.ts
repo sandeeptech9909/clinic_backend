@@ -1,3 +1,4 @@
+import { returnLostProTrials } from "./services/clinic/plan-activation.ts";
 import { alertDevelopers } from "./services/sync/developer-alerts.ts";
 import { closeSyncRedis, configureSyncRedis } from "./lib/sync-cache.ts";
 import { startChangeFeed } from "./services/sync/change-feed.ts";
@@ -66,6 +67,9 @@ export async function buildApp(env: Env) {
         ? { email: env.BOOTSTRAP_ADMIN_EMAIL, password: env.BOOTSTRAP_ADMIN_PASSWORD }
         : undefined,
   });
+
+  // Once per clinic: give back free-trial days that an early Pro approval used to cut short.
+  await returnLostProTrials().catch((error) => console.error("[PLAN] trial repair failed:", error));
 
   const app = Fastify({
     // Every log line and every response carries one id, so a desk error can be traced in the logs.

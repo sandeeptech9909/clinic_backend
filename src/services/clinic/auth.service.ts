@@ -662,7 +662,8 @@ export function createAuthService(secret: string) {
       const locationDone = Boolean(clinic.addressLine && clinic.city && clinic.state && clinic.pincode);
       const hoursDone = clinic.clinicHoursConfigured || (clinic.clinicWeeklyHours ?? []).length > 0;
       const setupStep: "clinic" | "doctor" | null =
-        activeDoctorCount > 0 ? null : !locationDone || !hoursDone ? "clinic" : "doctor";
+        // Any doctor, even one switched off, means the clinic is past first-run setup.
+        rawDoctors.length > 0 ? null : !locationDone || !hoursDone ? "clinic" : "doctor";
 
       const effectiveSubscriptionStatus = getEffectiveSubscriptionStatus(clinic);
       const trialExpired = isTrialExpired(clinic);
