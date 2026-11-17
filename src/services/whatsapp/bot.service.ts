@@ -12,11 +12,14 @@ import {
   languageRequest,
   parseChoice,
   scriptLanguage,
+  shortDay,
+  typedDay,
+  typedIntent,
   type BotLanguage,
 } from "../../lib/bot-i18n.ts";
 import { isSharedWhatsAppDisplay } from "../../lib/booking-link.ts";
 import { AppError } from "../../lib/errors.ts";
-import { queuePageUrl } from "../../lib/booking-link.ts";
+import { clinicBookingPageUrl, queuePageUrl } from "../../lib/booking-link.ts";
 import { optionTitle, type InteractiveReply } from "../../whatsapp/provider.ts";
 import { addDays, formatClinicDate, getClinicToday, isValidIsoDate } from "../../lib/dates.ts";
 import { maskPhone, toE164FromWhatsApp } from "../../lib/phone.ts";
@@ -159,7 +162,7 @@ async function resolveClinic(
   }
 
   // A tapped row that names its visit belongs to that visit's clinic, whichever clinic wrote last.
-  const action = /^do:(?:cancel|change):([A-Za-z0-9-]{1,64})$/.exec(text);
+  const action = /^do:(?:cancel|change|changego):([A-Za-z0-9-]{1,64})$/.exec(text);
   if (action?.[1]) {
     const visit = await findAppointmentById(action[1]);
     if (visit && visit.patientPhone === phone) {
@@ -239,6 +242,7 @@ async function replyFor(booking: BookingService, clinic: ClinicRecord, phone: st
   if (text.startsWith("do:")) {
     const [, action, visitId = ""] = text.split(":");
     if (action === "cancel") return cancelVisitById(booking, clinic, phone, visitId, lang);
+    if (action === "stop") return stopFlow(clinic, phone, lang);
     if (action === "keep") {
       await saveConversation({ clinicId: clinic.id, phoneE164: phone, state: "START", context: {} });
       return withActions(lang, t.cancelKept, ["status", "change"]);
@@ -251,12 +255,13 @@ async function replyFor(booking: BookingService, clinic: ClinicRecord, phone: st
       }
       return askToMove(booking, clinic, phone, visit, lang);
     }
+    if (action === "changego") return changeByRebooking(booking, clinic, phone, visitId, lang);
     return startMenu(clinic, phone, booking, lang);
   }
   if (keyword === "language") return languageChoice(lang);
-  // First message to this clinic: ask the language once, as three buttons, instead of a line of
-  // instructions on every menu. A language chosen with another clinic, or written in Hindi or
-  // Gujarati script, is used without asking.
+  // First message to this clinic: ask the language once, as two buttons, instead of a line of
+  // instructions on every menu. A language chosen with another clinic, or a message written in
+  // Hindi script, is used without asking.
   // A tapped reminder button ("Cancel visit") is answered at once, never with a question first.
   if (!stored && !asked && (!keyword || keyword === "menu" || keyword === "book")) {
     const known = (await findConversationByPhone(phone))?.language;
@@ -279,6 +284,11 @@ async function replyFor(booking: BookingService, clinic: ClinicRecord, phone: st
     return bookingStart(clinic, phone, booking, lang);
   }
   if (keyword === "status") return statusReply(clinic, phone, lang);
+  // "Cancel" half-way through booking a new visit stops that booking; it is not about a booked visit.
+  if (keyword === "cancel" || isStopWord(text)) {
+    const open = await freshConversation(clinic.id, phone);
+    if (open && BOOKING_STATES.has(open.state) && !open.context?.rescheduleId) return stopFlow(clinic, phone, lang);
+  }
   if (keyword === "cancel") return cancelReply(clinic, phone, lang);
   if (keyword === "change") return changeReply(booking, clinic, phone, lang);
   if (keyword === "rebook") return rebookReply(booking, clinic, phone, lang);
@@ -323,6 +333,20 @@ async function replyFor(booking: BookingService, clinic: ClinicRecord, phone: st
     return t.deskGotIt;
   }
 
+  const choosing = ["CHOOSE_DOCTOR", "CHOOSE_DAY", "CANCEL_PICK", "CHANGE_PICK"].includes(state);
+  const isAnswer =
+    parseChoice(text) !== null || isToday(text) || isTomorrow(text) || /^\d{4}-\d{2}-\d{2}$/.test(text.trim()) || typedDay(text, (context.dayOptions ?? "").split(",").filter(Boolean)) !== null;
+
+  // Written in their own words ("date change karni hai", "reschedule", "kal nahi aa paunga"): do it,
+  // instead of showing the menu. Never while a question expects free text, such as the name.
+  if (state === "START" || (choosing && !isAnswer)) {
+    const intent = typedIntent(text);
+    if (intent === "change") return changeReply(booking, clinic, phone, lang);
+    if (intent === "cancel") return cancelReply(clinic, phone, lang);
+    if (intent === "status") return statusReply(clinic, phone, lang);
+    if (intent === "book" && state === "START") return bookingStart(clinic, phone, booking, lang);
+  }
+
   // The FAQ and rating shortcuts only apply outside a booking conversation. Inside one, replies such
   // as "1", "4", or a patient name that contains a keyword belong to the current question.
   if (state === "START") {
@@ -331,8 +355,6 @@ async function replyFor(booking: BookingService, clinic: ClinicRecord, phone: st
   }
   // While choosing a doctor, a day, or a visit, a question ("where is the clinic?") is answered and
   // the choice stays open, instead of being read as a wrong day.
-  const choosing = ["CHOOSE_DOCTOR", "CHOOSE_DAY", "CANCEL_PICK", "CHANGE_PICK"].includes(state);
-  const isAnswer = parseChoice(text) !== null || isToday(text) || isTomorrow(text) || /^\d{4}-\d{2}-\d{2}$/.test(text.trim());
   if (choosing && !isAnswer) {
     const faqReply = await faqFor(clinic, phone, text, lang, { ratings: false });
     if (faqReply) return faqReply;
@@ -351,6 +373,28 @@ async function replyFor(booking: BookingService, clinic: ClinicRecord, phone: st
   if (state === "ASK_GUARDIAN") return askGuardian(clinic, phone, text, context, lang);
   if (state === "CONSENT") return confirmConsent(booking, clinic, phone, text, context, lang);
   return startMenu(clinic, phone, booking, lang);
+}
+
+/** The questions of a new booking, where "cancel" means "stop this booking". */
+const BOOKING_STATES = new Set(["CHOOSE_DOCTOR", "CHOOSE_DAY", "ASK_NAME", "ASK_GENDER", "ASK_AGE", "ASK_GUARDIAN", "CONSENT"]);
+
+/** "Rehne do", "stop booking": leave the booking half-way. STOP alone stays the opt-out from reminders. */
+function isStopWord(text: string) {
+  return /^(stop booking|cancel booking|rehne do|rehene do|rahne do|nahi chahiye|nahi karna|band karo|रहने दो|नहीं चाहिए|बुकिंग रोकें|રહેવા દો|નથી જોઈતું|બુકિંગ રોકો)$/i.test(
+    text.trim().replace(/[.!।]+$/, ""),
+  );
+}
+
+/** Leaves the booking or date change the patient is in. Nothing is saved; a visit being moved stays put. */
+async function stopFlow(clinic: ClinicRecord, phone: string, lang: BotLanguage): Promise<BotReply> {
+  const t = botText(lang);
+  const open = await freshConversation(clinic.id, phone);
+  await saveConversation({ clinicId: clinic.id, phoneE164: phone, state: "START", context: {} });
+  const moving = open?.context?.rescheduleId
+    ? (await activeForClinic(clinic.id, phone)).find((visit) => visit.id === open.context?.rescheduleId)
+    : undefined;
+  if (moving) return withActions(lang, t.changeStopped(visitDay(moving.visitDate, lang)), ["status", "cancel", "help"]);
+  return withActions(lang, t.bookingStopped, ["book", "help"]);
 }
 
 async function faqFor(
@@ -483,16 +527,15 @@ async function startMenu(clinic: ClinicRecord, phone: string, booking: BookingSe
 }
 
 /** The same in every language, so anyone can find it. */
-const LANGUAGE_ROW = { title: "🌐 Language · भाषा", description: "English · हिंदी · ગુજરાતી" };
+const LANGUAGE_ROW = { title: "🌐 Language · भाषा", description: "English · हिंदी" };
 
-/** Three buttons. A tap sets the chat's language and opens the menu in it. */
+/** Two buttons, English and Hindi. A tap sets the chat's language and opens the menu in it. */
 function languageChoice(lang: BotLanguage): BotReply {
   return {
-    prompt: "*Choose your language*\nभाषा चुनें · ભાષા પસંદ કરો",
+    prompt: "*Choose your language*\nभाषा चुनें",
     options: [
       { id: "kw:english", title: "English" },
       { id: "kw:hindi", title: "हिंदी" },
-      { id: "kw:gujarati", title: "ગુજરાતી" },
     ],
     footer: botText(lang).footer,
   };
@@ -509,7 +552,7 @@ async function bookingStart(clinic: ClinicRecord, phone: string, booking: Bookin
   await saveConversation({ clinicId: clinic.id, phoneE164: phone, state: "CHOOSE_DOCTOR", context: {} });
   return {
     prompt: t.chooseDoctor,
-    options: numbered(doctors.map((row) => row.name)).slice(0, 10),
+    options: [...numbered(doctors.map((row) => row.name)).slice(0, 9), { id: "do:stop", title: t.stopBooking }],
     button: t.chooseButton,
     footer: t.footer,
   };
@@ -525,7 +568,10 @@ async function askForDay(
   lang: BotLanguage,
   prompt: string,
 ): Promise<BotReply> {
-  const days = (await booking.getAvailableDays(clinic.id, context.doctorId ?? "", undefined, { forPatients: true })).slice(0, 5);
+  // Moving a visit: its own day is not a choice.
+  const days = (await booking.getAvailableDays(clinic.id, context.doctorId ?? "", undefined, { forPatients: true }))
+    .filter((day) => day.date !== context.moveFrom)
+    .slice(0, 5);
   if (days.length === 0) {
     await saveConversation({ clinicId: clinic.id, phoneE164: phone, state: "START", context: {} });
     return withActions(lang, botText(lang).noDays(doctorName), ["book", "help"]);
@@ -536,7 +582,18 @@ async function askForDay(
     state: "CHOOSE_DAY",
     context: { ...context, dayOptions: days.map((day) => day.date).join(",") },
   });
-  return { prompt, options: numbered(days.map((day) => dayLabel(day.date, lang))), button: botText(lang).chooseButton, footer: botText(lang).footer };
+  const t = botText(lang);
+  return {
+    // How to type a date, under every day list, so nobody has to guess the format.
+    prompt: `${prompt}\n\n${t.dateHint}`,
+    options: [
+      ...numbered(days.map((day) => dayLabel(day.date, lang))),
+      // A way out at every step: a booking stops, a date change keeps the old date.
+      { id: "do:stop", title: context.rescheduleId ? t.keepDate : t.stopBooking },
+    ],
+    button: t.chooseButton,
+    footer: t.footer,
+  };
 }
 
 async function chooseDoctor(booking: BookingService, clinic: ClinicRecord, phone: string, text: string, context: Context, lang: BotLanguage) {
@@ -552,14 +609,18 @@ async function chooseDay(booking: BookingService, clinic: ClinicRecord, phone: s
   if (!doctorId) return startMenu(clinic, phone, booking, lang);
   const today = getClinicToday(clinic.timezone);
   const offered = (context.dayOptions ?? "").split(",").filter(Boolean);
-  const picked = offered[(parseChoice(text) ?? 0) - 1];
-  const selected = isToday(text) ? today : isTomorrow(text) ? addDays(today, 1) : (picked ?? text.trim());
+  // "20/11", "20 Nov", or "friday" may be any open day, not only the five listed.
+  const open = (await booking.getAvailableDays(clinic.id, doctorId, undefined, { forPatients: true })).map((day) => day.date);
+  const written = typedDay(text, open, offered.length);
+  // "2.11" is a date; a tapped "2. Wed, 18 Nov" is choice 2.
+  const dateFirst = /^\d{1,2}[\/\-.]\d{1,2}\b/.test(text.trim()) && !/^\d{1,2}\.\s/.test(text.trim());
+  const picked = dateFirst ? undefined : offered[(parseChoice(text) ?? 0) - 1];
+  const selected = isToday(text) ? today : isTomorrow(text) ? addDays(today, 1) : (picked ?? written ?? text.trim());
 
   // Moving an existing visit: the patient's details are already on file.
   if (context.rescheduleId) return moveVisit(booking, clinic, phone, context, selected, lang);
 
-  const days = await booking.getAvailableDays(clinic.id, doctorId, undefined, { forPatients: true });
-  if (!days.some((day) => day.date === selected)) {
+  if (!open.includes(selected)) {
     const doctor = await findDoctor(clinic.id, doctorId);
     return askForDay(booking, clinic, phone, context, doctor?.name ?? "", lang, `${t.dayNotOpen}\n${t.dayPrompt(doctor?.name ?? "")}`);
   }
@@ -589,7 +650,7 @@ async function moveVisit(
   const doctorId = context.doctorId ?? "";
   const reask = async (reason: string) => {
     const doctor = await findDoctor(clinic.id, doctorId);
-    return askForDay(booking, clinic, phone, context, doctor?.name ?? "", lang, `${reason}\n\n${t.changePrompt}`);
+    return askForDay(booking, clinic, phone, context, doctor?.name ?? "", lang, `${reason}\n\n${t.changePrompt(context.moveLabel ?? "")}`);
   };
   if (!isValidIsoDate(selected)) return reask(t.dayNotOpen);
   // Re-read the visit: it must still be this phone's, still open, and not with the doctor right now.
@@ -630,7 +691,9 @@ async function moveVisit(
   const to = formatClinicDate(selected, clinic.dateFormat, { monthStyle: "short" });
   await tellDesk(clinic, phone, "Patient moved a visit on WhatsApp", `moved ${target.patientName}'s visit with ${target.doctorName} from ${from} to ${to}.`, false, true);
   const created = await findAppointment(clinic.id, newId);
-  const moved = created ? t.movedCard(chatVisit(clinic, created, lang)) : t.moved(dayLabel(selected, lang));
+  const moved = created
+    ? t.movedCard({ ...chatVisit(clinic, created, lang), was: target.status === "no_show" ? null : visitDay(target.visitDate, lang) })
+    : t.moved(dayLabel(selected, lang));
   return withActions(lang, slotDropped ? `${moved}\n\n${t.slotDropped}` : moved, ["status", "cancel", "location"]);
 }
 
@@ -771,6 +834,26 @@ function visitDay(isoDate: string, lang: BotLanguage) {
   return `${dayLabel(isoDate, lang)} ${isoDate.slice(0, 4)}`;
 }
 
+/**
+ * One visit as a list row: "1. Asha · 18 Nov" (WhatsApp cuts titles at 24 characters), with the
+ * weekday, doctor, and queue number underneath, so two visits for one person never look the same.
+ */
+function visitRow(
+  visit: { id: string; tokenNo: number; patientName: string; doctorName: string; visitDate: string },
+  index: number,
+  lang: BotLanguage,
+  action: "cancel" | "change",
+) {
+  const day = shortDay(visit.visitDate, lang);
+  const room = 24 - `${index + 1}. `.length - ` · ${day}`.length;
+  const first = (visit.patientName.trim().split(/\s+/)[0] ?? "").slice(0, Math.max(room, 4));
+  return {
+    id: `do:${action}:${visit.id}`,
+    title: `${index + 1}. ${first} · ${day}`.slice(0, 24),
+    description: `${dayLabel(visit.visitDate, lang).split(/[ ,]/)[0]} · ${visit.doctorName} · ${botText(lang).queueShort} ${visit.tokenNo}`.slice(0, 72),
+  };
+}
+
 function visitLine(_clinic: ClinicRecord, visit: { tokenNo: number; patientName: string; doctorName: string; visitDate: string }, lang: BotLanguage) {
   const date = visitDay(visit.visitDate, lang);
   return `${visit.patientName} · ${visit.doctorName} · ${date} · ${botText(lang).queueShort} ${visit.tokenNo}`;
@@ -802,7 +885,7 @@ async function cancelReply(clinic: ClinicRecord, phone: string, lang: BotLanguag
   return {
     prompt: t.cancelPick(lines),
     options: [
-      ...active.map((visit, index) => ({ id: `do:cancel:${visit.id}`, title: `${index + 1}. ${t.cancelOption(visit.tokenNo)}` })),
+      ...active.map((visit, index) => visitRow(visit, index, lang, "cancel")),
       { id: "do:keep", title: `${active.length + 1}. ${t.cancelKeep}` },
     ],
     button: t.chooseButton,
@@ -877,10 +960,7 @@ async function changeReply(booking: BookingService, clinic: ClinicRecord, phone:
     });
     return {
       prompt: t.changePick(numbered(shown.map((row) => visitLine(clinic, row, lang))).join("\n")),
-      options: shown.map((row, index) => ({
-        id: `do:change:${row.id}`,
-        title: `${index + 1}. ${row.patientName.split(" ")[0] ?? ""} · ${t.queueShort} ${row.tokenNo}`.trim(),
-      })),
+      options: shown.map((row, index) => visitRow(row, index, lang, "change")),
       button: t.chooseButton,
       footer: t.footer,
     };
@@ -912,19 +992,61 @@ async function askToMove(
   booking: BookingService,
   clinic: ClinicRecord,
   phone: string,
-  visit: { id: string; doctorId: string; doctorName: string },
+  visit: { id: string; doctorId: string; doctorName: string; patientName: string; visitDate: string; tokenNo: number },
   lang: BotLanguage,
 ): Promise<BotReply> {
   const t = botText(lang);
-  return askForDay(
-    booking,
+  void booking;
+  await saveConversation({ clinicId: clinic.id, phoneE164: phone, state: "START", context: {} });
+  // Changing a date is cancel, then book again: asked first, because a cancelled visit cannot come back.
+  return {
+    prompt: t.changeConfirm(visitLine(clinic, visit, lang)),
+    options: [
+      { id: `do:changego:${visit.id}`, title: t.changeYes },
+      { id: "do:keep", title: t.cancelKeep },
+    ],
+    footer: t.footer,
+  };
+}
+
+/**
+ * The patient confirmed a date change: the old visit is cancelled (its place frees up for others),
+ * the desk is told, and the patient gets the booking page with the same doctor chosen, to pick any
+ * open day and time. "Book a visit" in the chat works too.
+ */
+async function changeByRebooking(booking: BookingService, clinic: ClinicRecord, phone: string, visitId: string, lang: BotLanguage): Promise<BotReply> {
+  const t = botText(lang);
+  await saveConversation({ clinicId: clinic.id, phoneE164: phone, state: "START", context: {} });
+  const visit = (await activeForClinic(clinic.id, phone)).find((row) => row.id === visitId);
+  if (!visit) {
+    const past = await findAppointment(clinic.id, visitId);
+    // A second tap on the same message: the visit is already gone, so only the link is needed.
+    if (past && past.patientPhone === phone && past.status === "cancelled") {
+      return withActions(lang, t.changeCancelled(visitLine(clinic, past, lang), rebookLink(clinic, past.doctorId)), ["book", "help"]);
+    }
+    return withActions(lang, t.noActiveChange, ["book", "help"]);
+  }
+  if (visit.status === "in_consultation") return withActions(lang, t.withDoctorNow, ["help"]);
+  try {
+    await booking.cancel(clinic.id, visit.id);
+  } catch (error) {
+    return withActions(lang, error instanceof AppError ? error.message : "The visit could not be changed.", ["status", "help"]);
+  }
+  const date = formatClinicDate(visit.visitDate, clinic.dateFormat, { monthStyle: "short" });
+  await tellDesk(
     clinic,
     phone,
-    { doctorId: visit.doctorId, rescheduleId: visit.id },
-    visit.doctorName,
-    lang,
-    t.changePrompt,
+    "Patient is changing a date on WhatsApp",
+    `cancelled ${visit.patientName}'s visit with ${visit.doctorName} on ${date} (queue no. ${visit.tokenNo}) to book a new day.`,
+    false,
+    true,
   );
+  return withActions(lang, t.changeCancelled(visitLine(clinic, visit, lang), rebookLink(clinic, visit.doctorId)), ["book", "help"]);
+}
+
+/** The booking page with the same doctor already chosen. */
+function rebookLink(clinic: ClinicRecord, doctorId: string) {
+  return `${clinicBookingPageUrl(clinic)}?doctor=${encodeURIComponent(doctorId)}`;
 }
 
 async function rebookReply(booking: BookingService, clinic: ClinicRecord, phone: string, lang: BotLanguage): Promise<BotReply> {
@@ -937,14 +1059,15 @@ async function rebookReply(booking: BookingService, clinic: ClinicRecord, phone:
     if (!cancelled) return withActions(lang, t.rebookNone, ["book", "help"]);
     return askForDay(booking, clinic, phone, { doctorId: cancelled.doctorId }, cancelled.doctorName, lang, t.dayPrompt(cancelled.doctorName));
   }
+  const moveLabel = visitLine(clinic, missed, lang);
   return askForDay(
     booking,
     clinic,
     phone,
-    { doctorId: missed.doctorId, rescheduleId: missed.id },
+    { doctorId: missed.doctorId, rescheduleId: missed.id, moveLabel },
     missed.doctorName,
     lang,
-    t.changePrompt,
+    t.changePrompt(moveLabel),
   );
 }
 

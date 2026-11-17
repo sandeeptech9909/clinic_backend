@@ -30,7 +30,7 @@ import { findClinicById } from "../../repositories/clinic.repository.ts";
 import {
   findDoctor,
   findLeave,
-  getDelay,
+  getDelay, getPause,
   listSchedules,
   type DoctorRecord,
 } from "../../repositories/doctor.repository.ts";
@@ -665,11 +665,11 @@ export async function describeDay(clinicId: string, doctorId: string, visitDate:
   const avgConsultMinutes =
     (await learnedMinutes.get(found.id, () => learnedConsultMinutes(found.id))) ?? found.avgConsultMinutes;
   const doctor = { ...found, avgConsultMinutes };
-  const delay = await getDelay(doctor.id, visitDate);
+  const [delay, paused] = await Promise.all([getDelay(doctor.id, visitDate), getPause(doctor.id, visitDate)]);
   const rows = (await listDayAppointments(doctor.id, visitDate)).map((row) => ({ ...row, avgConsultMinutes }));
   const active = orderedActive(rows);
   const serving = active.find((row) => row.status === "in_consultation") ?? null;
-  return { doctor, delay, rows, serving };
+  return { doctor, delay, paused, rows, serving };
 }
 
 function minutesToHhmm(total: number): string {

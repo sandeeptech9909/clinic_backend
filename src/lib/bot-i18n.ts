@@ -1,6 +1,7 @@
 import { TEMPLATE_BUTTON_KEYWORDS } from "../whatsapp/template-catalog.ts";
 
-export type BotLanguage = "en" | "hi" | "gu";
+/** Patients choose English or Hindi. */
+export type BotLanguage = "en" | "hi";
 
 /** A visit as the bot shows it: one card per visit, the same layout as the template messages. */
 export type VisitCard = { patient: string; doctor: string; date: string; queueNo: number; status: string };
@@ -11,6 +12,16 @@ type Messages = {
   dayPrompt: (doctor: string) => string;
   noDays: (doctor: string) => string;
   dayNotOpen: string;
+  /** How to type a date, shown under every day list. */
+  dateHint: string;
+  /** A list row that leaves a booking half-way. */
+  stopBooking: string;
+  /** A list row that leaves a date change with the visit where it was. */
+  keepDate: string;
+  bookingStopped: string;
+  changeStopped: (date: string) => string;
+  /** Under the first question of a booking. */
+  stopHint: string;
   askName: string;
   nameAgain: string;
   askGender: string;
@@ -39,8 +50,14 @@ type Messages = {
   cancelOption: (queueNo: number) => string;
   cancelKeep: string;
   cancelKept: string;
-  changePrompt: string;
+  /** The visit being moved, then the days to move it to. */
+  changePrompt: (visit: string) => string;
   changePick: (visits: string) => string;
+  /** Before changing a date: the old visit is cancelled first, then a new one is booked. */
+  changeConfirm: (visit: string) => string;
+  changeYes: string;
+  /** The old visit is cancelled; the patient books the new day from the link or in the chat. */
+  changeCancelled: (visit: string, link: string) => string;
   moved: (date: string) => string;
   rebookNone: string;
   noDoctors: (contact: string) => string;
@@ -84,17 +101,23 @@ type Messages = {
   movedCard: (visit: ChatVisit) => string;
 };
 
-export type ChatVisit = { patient: string; doctor: string; date: string; time: string | null; queueNo: number; link: string };
+export type ChatVisit = { patient: string; doctor: string; date: string; time: string | null; queueNo: number; link: string; was?: string | null };
 
 /** Translated by hand from the English. Ask a native speaker to read the consent line before launch. */
 const messages: Record<BotLanguage, Messages> = {
   en: {
     chooseDoctor: "*Book a visit*\n\nWhich doctor would you like to see?",
     replyNumber: (max) => `Please reply with a number from 1 to ${max}.`,
-    dayPrompt: (doctor) => `*Choose a day*\n\n${doctor} is available on these days.\n\nTap a day, or reply with a number, _today_, _tomorrow_, or a date like 2026-12-31.`,
+    dayPrompt: (doctor) => `*Choose a day*\n\n${doctor} is available on these days. Tap a day below.`,
     noDays: (doctor) => `${doctor} has no open day coming up right now.\n\nReply *MENU* to start again.`,
-    dayNotOpen: "That day is not open for booking.",
-    askName: "*Patient details*\n\nWhat is the patient's full name?",
+    dayNotOpen: "That day is not open for booking. Please choose another day.",
+    dateHint: "Or type a date, like *20/11*, *20 Nov*, *today* or *tomorrow*.",
+    stopBooking: "✖ Stop booking",
+    keepDate: "✖ Keep current date",
+    bookingStopped: "OK, the booking is stopped. Nothing was saved.",
+    changeStopped: (date) => `OK, nothing was changed. Your visit stays on *${date}*.`,
+    stopHint: "_To stop booking, reply CANCEL._",
+    askName: "*Patient details*\n\nWhat is the patient's full name?\n\n_To stop booking, reply CANCEL._",
     nameAgain: "Please send the patient's full name.",
     askGender: "What is the patient's gender?",
     genders: ["Male", "Female", "Other"],
@@ -124,8 +147,13 @@ const messages: Record<BotLanguage, Messages> = {
     cancelOption: (queueNo) => `Cancel queue no. ${queueNo}`,
     cancelKeep: "Keep my visit",
     cancelKept: "OK, nothing was cancelled. Your visit stays booked.",
-    changePrompt: "*Change date*\n\nChoose a new day for your visit. Tap a day, or reply with a date like 2026-12-31.",
+    changePrompt: (visit) => `*Change date*\n\nMoving: ${visit}\n\nChoose the new day. Tap a day below.`,
     changePick: (visits) => `*Change date*\n\nWhich visit would you like to move?\n\n${visits}`,
+    changeConfirm: (visit) =>
+      `*Change date*\n\n${visit}\n\nTo change the date, this visit is cancelled first so its place is free. Then you book your new day and time from a link we send you.\n\nGo ahead?`,
+    changeYes: "Yes, change date",
+    changeCancelled: (visit, link) =>
+      `*Old visit cancelled* ✅\n\n${visit}\n\nIts place is now free. Book your new day and time here:\n${link}\n\nOr tap *Book a visit* to book in this chat.`,
     moved: (date) => `*Visit moved* ✅\n\nYour visit is now on *${date}*. Your new queue number is on the way in the next message.`,
     rebookNone: "We could not find a recent missed visit.",
     noDoctors: (contact) => `No doctor is taking bookings right now. Please contact the clinic reception${contact}.`,
@@ -133,7 +161,7 @@ const messages: Record<BotLanguage, Messages> = {
     stopped:
       "*Reminders stopped*\n\nYou will no longer get recall and reminder offers from this clinic. Updates about visits you book will still come.",
     resumed: "*Reminders are back on* ✅",
-    languageHint: "हिंदी के लिए HINDI लिखें · ગુજરાતી માટે GUJARATI લખો",
+    languageHint: "हिंदी के लिए HINDI लिखें",
     textOnly:
       "Thank you, the clinic team can see your message.\n\nThis booking line reads text only. Please choose an option below, or call the clinic for anything else.",
     menuPrompt: (clinic) => `*${clinic}*\n\nHow can we help you today?`,
@@ -168,7 +196,7 @@ const messages: Record<BotLanguage, Messages> = {
     bookedCard: (v) =>
       `*Booking confirmed* ✅\n\nPatient: ${v.patient}\nDoctor: ${v.doctor}\nDate: ${v.date}${v.time ? `\nTime: ${v.time}` : ""}\nQueue no.: ${v.queueNo}\n\nLive queue:\n${v.link}\n\nPlease arrive 10 minutes early.`,
     movedCard: (v) =>
-      `*Visit moved* ✅\n\nPatient: ${v.patient}\nDoctor: ${v.doctor}\nNew date: ${v.date}${v.time ? `\nTime: ${v.time}` : ""}\nNew queue no.: ${v.queueNo}\n\nLive queue:\n${v.link}`,
+      `*Visit moved* ✅\n\nPatient: ${v.patient}\nDoctor: ${v.doctor}${v.was ? `\nEarlier date: ${v.was}` : ""}\nNew date: ${v.date}${v.time ? `\nTime: ${v.time}` : ""}\nNew queue no.: ${v.queueNo}\n\nLive queue:\n${v.link}`,
     followUpNone: "We could not find your last visit, so please choose the doctor.",
     withDoctorNow: "You are with the doctor right now, so this visit cannot be moved. Please speak to the desk.",
     withDoctorNowCancel: "You are with the doctor right now, so this visit cannot be cancelled. Please speak to the desk.",
@@ -180,10 +208,16 @@ const messages: Record<BotLanguage, Messages> = {
   hi: {
     chooseDoctor: "*विज़िट बुक करें*\n\nआप किस डॉक्टर से मिलना चाहते हैं?",
     replyNumber: (max) => `कृपया 1 से ${max} के बीच नंबर भेजें।`,
-    dayPrompt: (doctor) => `*दिन चुनें*\n\n${doctor} इन दिनों उपलब्ध हैं।\n\nदिन पर टैप करें, या नंबर, आज, कल या 2026-12-31 जैसी तारीख भेजें।`,
+    dayPrompt: (doctor) => `*दिन चुनें*\n\n${doctor} इन दिनों उपलब्ध हैं। नीचे दिन पर टैप करें।`,
     noDays: (doctor) => `${doctor} अभी किसी आने वाले दिन उपलब्ध नहीं हैं।\n\nदोबारा शुरू करने के लिए *MENU* भेजें।`,
-    dayNotOpen: "उस दिन बुकिंग उपलब्ध नहीं है।",
-    askName: "*मरीज़ की जानकारी*\n\nमरीज़ का पूरा नाम क्या है?",
+    dayNotOpen: "उस दिन बुकिंग उपलब्ध नहीं है। कृपया दूसरा दिन चुनें।",
+    dateHint: "या तारीख लिखें, जैसे *20/11*, *20 Nov*, *आज* या *कल*।",
+    stopBooking: "✖ बुकिंग रोकें",
+    keepDate: "✖ पुरानी तारीख रखें",
+    bookingStopped: "ठीक है, बुकिंग रोक दी गई। कुछ भी सेव नहीं हुआ।",
+    changeStopped: (date) => `ठीक है, कुछ नहीं बदला। आपकी विज़िट *${date}* को ही है।`,
+    stopHint: "_बुकिंग रोकने के लिए CANCEL भेजें।_",
+    askName: "*मरीज़ की जानकारी*\n\nमरीज़ का पूरा नाम क्या है?\n\n_बुकिंग रोकने के लिए CANCEL भेजें।_",
     nameAgain: "कृपया मरीज़ का पूरा नाम भेजें।",
     askGender: "मरीज़ का लिंग क्या है?",
     genders: ["पुरुष", "महिला", "अन्य"],
@@ -212,15 +246,20 @@ const messages: Record<BotLanguage, Messages> = {
     cancelOption: (queueNo) => `कतार नं. ${queueNo} रद्द करें`,
     cancelKeep: "विज़िट रहने दें",
     cancelKept: "ठीक है, कुछ रद्द नहीं हुआ। आपकी विज़िट बुक है।",
-    changePrompt: "*तारीख बदलें*\n\nअपनी विज़िट के लिए नया दिन चुनें। दिन पर टैप करें या 2026-12-31 जैसी तारीख भेजें।",
+    changePrompt: (visit) => `*तारीख बदलें*\n\nबदल रहे हैं: ${visit}\n\nनया दिन चुनें। नीचे दिन पर टैप करें।`,
     changePick: (visits) => `*तारीख बदलें*\n\nकौन-सी विज़िट बदलनी है?\n\n${visits}`,
+    changeConfirm: (visit) =>
+      `*तारीख बदलें*\n\n${visit}\n\nतारीख बदलने के लिए पहले यह विज़िट रद्द होगी ताकि जगह खाली हो जाए। फिर हम जो लिंक भेजेंगे, उससे नया दिन और समय बुक करें।\n\nआगे बढ़ें?`,
+    changeYes: "हाँ, तारीख बदलें",
+    changeCancelled: (visit, link) =>
+      `*पुरानी विज़िट रद्द हो गई* ✅\n\n${visit}\n\nजगह अब खाली है। नया दिन और समय यहाँ बुक करें:\n${link}\n\nया इसी चैट में बुक करने के लिए *विज़िट बुक करें* पर टैप करें।`,
     moved: (date) => `*विज़िट बदल गई* ✅\n\nआपकी विज़िट अब *${date}* को है। नया कतार नंबर अगले संदेश में आ रहा है।`,
     rebookNone: "हाल की कोई छूटी हुई विज़िट नहीं मिली।",
     noDoctors: (contact) => `अभी बुकिंग के लिए कोई डॉक्टर उपलब्ध नहीं है। कृपया क्लिनिक रिसेप्शन से संपर्क करें${contact}।`,
     paused: (clinic, contact) => `*${clinic}*\n\nWhatsApp बुकिंग अभी बंद है। कृपया क्लिनिक रिसेप्शन से संपर्क करें${contact}।`,
     stopped: "*रिमाइंडर बंद*\n\nअब आपको इस क्लिनिक से रिकॉल और रिमाइंडर ऑफ़र नहीं मिलेंगे। बुक की गई विज़िट के संदेश आते रहेंगे।",
     resumed: "*रिमाइंडर फिर से चालू* ✅",
-    languageHint: "For English send ENGLISH · ગુજરાતી માટે GUJARATI લખો",
+    languageHint: "For English send ENGLISH",
     textOnly: "धन्यवाद, क्लिनिक आपका संदेश देख सकता है।\n\nयह बुकिंग लाइन सिर्फ़ टेक्स्ट पढ़ती है। नीचे कोई विकल्प चुनें, या बाकी बातों के लिए क्लिनिक को कॉल करें।",
     menuPrompt: (clinic) => `*${clinic}*\n\nहम आपकी क्या मदद कर सकते हैं?`,
     menuButton: "विकल्प",
@@ -254,7 +293,7 @@ const messages: Record<BotLanguage, Messages> = {
     bookedCard: (v) =>
       `*बुकिंग पक्की हो गई* ✅\n\nमरीज़: ${v.patient}\nडॉक्टर: ${v.doctor}\nतारीख: ${v.date}${v.time ? `\nसमय: ${v.time}` : ""}\nकतार नंबर: ${v.queueNo}\n\nलाइव कतार:\n${v.link}\n\nकृपया 10 मिनट पहले पहुँचें।`,
     movedCard: (v) =>
-      `*विज़िट बदल गई* ✅\n\nमरीज़: ${v.patient}\nडॉक्टर: ${v.doctor}\nनई तारीख: ${v.date}${v.time ? `\nसमय: ${v.time}` : ""}\nनया कतार नंबर: ${v.queueNo}\n\nलाइव कतार:\n${v.link}`,
+      `*विज़िट बदल गई* ✅\n\nमरीज़: ${v.patient}\nडॉक्टर: ${v.doctor}${v.was ? `\nपहले की तारीख: ${v.was}` : ""}\nनई तारीख: ${v.date}${v.time ? `\nसमय: ${v.time}` : ""}\nनया कतार नंबर: ${v.queueNo}\n\nलाइव कतार:\n${v.link}`,
     followUpNone: "आपकी पिछली विज़िट नहीं मिली, कृपया डॉक्टर चुनें।",
     withDoctorNow: "आप अभी डॉक्टर के पास हैं, इसलिए यह विज़िट नहीं बदली जा सकती। कृपया डेस्क से बात करें।",
     withDoctorNowCancel: "आप अभी डॉक्टर के पास हैं, इसलिए यह विज़िट रद्द नहीं की जा सकती। कृपया डेस्क से बात करें।",
@@ -263,92 +302,6 @@ const messages: Record<BotLanguage, Messages> = {
     slotDropped: "नए दिन पर आपका पुराना समय खाली नहीं है, इसलिए आपको कतार के क्रम में देखा जाएगा।",
     confirmedComing: "*पुष्टि के लिए धन्यवाद* ✅\n\nविज़िट पर मिलते हैं। डेस्क पर अपना कतार नंबर बताएँ।",
   },
-  gu: {
-    chooseDoctor: "*મુલાકાત બુક કરો*\n\nતમે કયા ડૉક્ટરને મળવા માંગો છો?",
-    replyNumber: (max) => `કૃપા કરીને 1 થી ${max} વચ્ચેનો નંબર મોકલો.`,
-    dayPrompt: (doctor) => `*દિવસ પસંદ કરો*\n\n${doctor} આ દિવસોમાં ઉપલબ્ધ છે.\n\nદિવસ પર ટૅપ કરો, અથવા નંબર, આજે, કાલે અથવા 2026-12-31 જેવી તારીખ મોકલો.`,
-    noDays: (doctor) => `${doctor} હમણાં કોઈ આવતા દિવસે ઉપલબ્ધ નથી.\n\nફરી શરૂ કરવા *MENU* મોકલો.`,
-    dayNotOpen: "તે દિવસે બુકિંગ ઉપલબ્ધ નથી.",
-    askName: "*દર્દીની વિગત*\n\nદર્દીનું પૂરું નામ શું છે?",
-    nameAgain: "કૃપા કરીને દર્દીનું પૂરું નામ મોકલો.",
-    askGender: "દર્દીની જાતિ શું છે?",
-    genders: ["પુરુષ", "સ્ત્રી", "અન્ય"],
-    askAge: "દર્દીની ઉંમર (વર્ષમાં) કેટલી છે?",
-    ageAgain: "કૃપા કરીને 0 થી 120 વચ્ચેની ઉંમર મોકલો.",
-    askGuardian: "18 વર્ષથી નાના દર્દીનું બુકિંગ માતા-પિતા અથવા વાલીએ કરવું પડશે.\n\nતેમનું નામ શું છે?",
-    guardianAgain: "કૃપા કરીને વાલીનું નામ મોકલો.",
-    consent: (clinic) =>
-      `*તમારી સંમતિ*\n\n${clinic} કતાર સંભાળવા અને WhatsApp પર મુલાકાતના સંદેશા મોકલવા માટે દર્દીનું નામ, ફોન અને ઉંમર સાચવશે.\n\nશું તમે સંમત છો?`,
-    consentOptions: ["હા, સંમત છું", "ના"],
-    consentDeclined: "કોઈ વાંધો નહીં. કંઈ સાચવ્યું નથી.\n\nબુકિંગ માટે ક્યારેય પણ *MENU* મોકલો.",
-    confirmed: "*બુકિંગ પાકું થયું* ✅\n\nતમારી મુલાકાતની વિગત અને કતાર નંબર આગલા સંદેશમાં આવી રહ્યા છે.",
-    tryAgain: (reason) => `${reason}\n\nફરી પ્રયાસ માટે *MENU* મોકલો.`,
-    noActive: "તમારી કોઈ આવનારી મુલાકાત નથી.",
-    noActiveCancel: "રદ કરવા માટે કોઈ આવનારી મુલાકાત નથી.",
-    noActiveChange: "બદલવા માટે કોઈ આવનારી મુલાકાત નથી.",
-    visitTitle: "*તમારી મુલાકાત*",
-    queueShort: "કતાર નં.",
-    visitsTitle: (count) => `*તમારી મુલાકાતો (${count})*`,
-    visitCard: (v) => `દર્દી: ${v.patient}\nડૉક્ટર: ${v.doctor}\nતારીખ: ${v.date}\nકતાર નંબર: ${v.queueNo}\nસ્થિતિ: ${v.status}`,
-    statusLabel: (status) =>
-      ({ booked: "બુક", arrived: "આવી ગયા", in_room: "ડૉક્ટર પાસે", in_consultation: "ડૉક્ટર પાસે", done: "પૂરી", no_show: "ચૂકી ગયા", cancelled: "રદ" })[status] ?? status,
-    cancelled: (queueNo) => `*મુલાકાત રદ થઈ*\n\nકતાર નંબર ${queueNo} રદ કરવામાં આવ્યો છે.`,
-    alreadyCancelled: (queueNo) => `કતાર નંબર ${queueNo} પહેલેથી રદ છે. બીજું કંઈ બદલાયું નથી.`,
-    cancelPick: (visits) => `*મુલાકાત રદ કરો*\n\nકઈ મુલાકાત રદ કરવી છે? રદ થયેલી મુલાકાત પાછી મળતી નથી.\n\n${visits}`,
-    cancelOption: (queueNo) => `કતાર નં. ${queueNo} રદ કરો`,
-    cancelKeep: "મુલાકાત રહેવા દો",
-    cancelKept: "બરાબર, કંઈ રદ થયું નથી. તમારી મુલાકાત બુક છે.",
-    changePrompt: "*તારીખ બદલો*\n\nતમારી મુલાકાત માટે નવો દિવસ પસંદ કરો. દિવસ પર ટૅપ કરો અથવા 2026-12-31 જેવી તારીખ મોકલો.",
-    changePick: (visits) => `*તારીખ બદલો*\n\nકઈ મુલાકાત બદલવી છે?\n\n${visits}`,
-    moved: (date) => `*મુલાકાત ખસેડાઈ* ✅\n\nતમારી મુલાકાત હવે *${date}* ના રોજ છે. નવો કતાર નંબર આગલા સંદેશમાં આવી રહ્યો છે.`,
-    rebookNone: "તાજેતરની કોઈ ચૂકી ગયેલી મુલાકાત મળી નથી.",
-    noDoctors: (contact) => `હમણાં બુકિંગ માટે કોઈ ડૉક્ટર ઉપલબ્ધ નથી. કૃપા કરીને ક્લિનિક રિસેપ્શનનો સંપર્ક કરો${contact}.`,
-    paused: (clinic, contact) => `*${clinic}*\n\nWhatsApp બુકિંગ હમણાં બંધ છે. કૃપા કરીને ક્લિનિક રિસેપ્શનનો સંપર્ક કરો${contact}.`,
-    stopped: "*રિમાઇન્ડર બંધ*\n\nહવે તમને આ ક્લિનિક તરફથી રિકૉલ અને રિમાઇન્ડર ઑફર મળશે નહીં. બુક કરેલી મુલાકાતના સંદેશા આવતા રહેશે.",
-    resumed: "*રિમાઇન્ડર ફરી ચાલુ* ✅",
-    languageHint: "For English send ENGLISH · हिंदी के लिए HINDI लिखें",
-    textOnly: "આભાર, ક્લિનિક તમારો સંદેશ જોઈ શકે છે.\n\nઆ બુકિંગ લાઇન ફક્ત ટેક્સ્ટ વાંચે છે. નીચે કોઈ વિકલ્પ પસંદ કરો, અથવા બીજી વાત માટે ક્લિનિકને કૉલ કરો.",
-    menuPrompt: (clinic) => `*${clinic}*\n\nઅમે તમારી શું મદદ કરી શકીએ?`,
-    menuButton: "વિકલ્પો",
-    chooseButton: "પસંદ કરો",
-    footer: "ક્યારેય પણ MENU મોકલો",
-    actions: {
-      book: "મુલાકાત બુક કરો",
-      status: "મારી મુલાકાત",
-      change: "તારીખ બદલો",
-      cancel: "મુલાકાત રદ કરો",
-      location: "ક્લિનિકનું સરનામું",
-      timings: "ક્લિનિકનો સમય",
-      fees: "ડૉક્ટર અને ફી",
-      help: "ક્લિનિક સાથે વાત",
-      start: "રિમાઇન્ડર ચાલુ કરો",
-    },
-    actionHints: {
-      book: "પરિવારમાં કોઈ માટે નવી મુલાકાત",
-      status: "કતાર નંબર અને સ્થિતિ",
-      change: "મુલાકાત બીજા દિવસે કરો",
-      cancel: "બુક કરેલી મુલાકાત રદ કરો",
-      location: "સરનામું અને મૅપ",
-      timings: "ક્લિનિક ક્યારે ખુલ્લું છે",
-      fees: "ડૉક્ટર અને કન્સલ્ટેશન ફી",
-      help: "ડેસ્ક પરથી કોઈ જવાબ આપશે",
-    },
-    onWay: "*આભાર* 🙏\n\nક્લિનિકને ખબર છે કે તમે આવી રહ્યા છો. ડેસ્ક પર તમારો કતાર નંબર બતાવો.",
-    late: "*જણાવવા બદલ આભાર*\n\nડેસ્કને જણાવ્યું છે કે તમને મોડું થાય છે. તમારો વારો નીકળી જાય તો પહોંચતા જ તમને આગળ બોલાવાશે.",
-    help: "*સંદેશ ક્લિનિકને મોકલ્યો*\n\nડેસ્ક પરથી કોઈ જલ્દી અહીં જવાબ આપશે. તમારો પ્રશ્ન નીચે લખો.",
-    deskGotIt: "આભાર, તમારો સંદેશ ક્લિનિકને મળી ગયો છે. ડેસ્ક પરથી કોઈ અહીં જવાબ આપશે.\n\nબુકિંગ કે મુલાકાત જોવા *MENU* મોકલો.",
-    bookedCard: (v) =>
-      `*બુકિંગ પાકું થયું* ✅\n\nદર્દી: ${v.patient}\nડૉક્ટર: ${v.doctor}\nતારીખ: ${v.date}${v.time ? `\nસમય: ${v.time}` : ""}\nકતાર નંબર: ${v.queueNo}\n\nલાઇવ કતાર:\n${v.link}\n\nકૃપા કરીને 10 મિનિટ વહેલા આવો.`,
-    movedCard: (v) =>
-      `*મુલાકાત ખસેડાઈ* ✅\n\nદર્દી: ${v.patient}\nડૉક્ટર: ${v.doctor}\nનવી તારીખ: ${v.date}${v.time ? `\nસમય: ${v.time}` : ""}\nનવો કતાર નંબર: ${v.queueNo}\n\nલાઇવ કતાર:\n${v.link}`,
-    followUpNone: "તમારી છેલ્લી મુલાકાત મળી નથી, કૃપા કરીને ડૉક્ટર પસંદ કરો.",
-    withDoctorNow: "તમે હમણાં ડૉક્ટર પાસે છો, તેથી આ મુલાકાત બદલી શકાતી નથી. કૃપા કરીને ડેસ્ક સાથે વાત કરો.",
-    withDoctorNowCancel: "તમે હમણાં ડૉક્ટર પાસે છો, તેથી આ મુલાકાત રદ કરી શકાતી નથી. કૃપા કરીને ડેસ્ક સાથે વાત કરો.",
-    sameDay: (date) => `તમારી મુલાકાત પહેલેથી ${date} ના રોજ છે. કૃપા કરીને બીજો દિવસ પસંદ કરો.`,
-    alreadyThatDay: "આ દર્દીની તે દિવસે આ જ ડૉક્ટર સાથે પહેલેથી મુલાકાત છે. કૃપા કરીને બીજો દિવસ પસંદ કરો.",
-    slotDropped: "નવા દિવસે તમારો જૂનો સમય ખાલી નથી, તેથી તમને કતારના ક્રમમાં જોવામાં આવશે.",
-    confirmedComing: "*પુષ્ટિ બદલ આભાર* ✅\n\nમુલાકાતમાં મળીએ. ડેસ્ક પર તમારો કતાર નંબર બતાવો.",
-  },
 };
 
 export function botText(language: BotLanguage): Messages {
@@ -356,7 +309,8 @@ export function botText(language: BotLanguage): Messages {
 }
 
 export function isBotLanguage(value: string | undefined): value is BotLanguage {
-  return value === "en" || value === "hi" || value === "gu";
+  // A chat saved in a language no longer offered falls back to English.
+  return value === "en" || value === "hi";
 }
 
 /** A reply that names a language, in any of the scripts a patient might use. */
@@ -364,13 +318,11 @@ export function languageRequest(text: string): BotLanguage | null {
   const word = text.trim().toLowerCase();
   if (word === "english" || word === "अंग्रेज़ी" || word === "અંગ્રેજી") return "en";
   if (word === "hindi" || word === "हिंदी" || word === "हिन्दी") return "hi";
-  if (word === "gujarati" || word === "ગુજરાતી" || word === "गुजराती") return "gu";
   return null;
 }
 
 /** The language a message is written in, when its script gives that away. */
 export function scriptLanguage(text: string): BotLanguage | null {
-  if (/[\u0A80-\u0AFF]/.test(text)) return "gu";
   if (/[\u0900-\u097F]/.test(text)) return "hi";
   return null;
 }
@@ -445,8 +397,15 @@ const KEYWORDS: Record<string, BotKeyword> = {
 export function botKeyword(text: string): BotKeyword | null {
   const word = text.trim().toLowerCase();
   if (KEYWORD_NAMES.has(word)) return word as BotKeyword;
-  return KEYWORDS[word] ?? (TEMPLATE_BUTTON_KEYWORDS[word] as BotKeyword | undefined) ?? null;
+  return KEYWORDS[word] ?? (TEMPLATE_BUTTON_KEYWORDS[word] as BotKeyword | undefined) ?? ACTION_TITLES.get(word) ?? null;
 }
+
+/** The bot's own button titles, in every language, typed instead of tapped ("तारीख बदलें"). */
+const ACTION_TITLES = new Map<string, BotKeyword>(
+  (Object.keys(messages) as BotLanguage[]).flatMap((language) =>
+    Object.entries(messages[language].actions).map(([key, title]) => [title.toLowerCase(), key as BotKeyword] as const),
+  ),
+);
 
 const CONSENT_WORDS = new Set(["yes", "y", "agree", "i agree", "haan", "han", "ha", "ji", "हाँ", "हां", "जी", "હા", "1"]);
 
@@ -457,11 +416,11 @@ export function isConsent(text: string): boolean {
 }
 
 export function isToday(text: string) {
-  return ["today", "आज", "આજે"].includes(text.trim().toLowerCase());
+  return ["today", "aaj", "aj", "आज", "આજે", "aaje"].includes(text.trim().toLowerCase());
 }
 
 export function isTomorrow(text: string) {
-  return ["tomorrow", "कल", "કાલે"].includes(text.trim().toLowerCase());
+  return ["tomorrow", "kal", "kale", "कल", "કાલે"].includes(text.trim().toLowerCase());
 }
 
 /** The number at the start of a reply: "2" or a tapped "2. Tue 3 Nov". */
@@ -470,10 +429,74 @@ export function parseChoice(text: string): number | null {
   return match ? Number(match[1]) : null;
 }
 
-const LOCALES: Record<BotLanguage, string> = { en: "en-IN", hi: "hi-IN", gu: "gu-IN" };
+const LOCALES: Record<BotLanguage, string> = { en: "en-IN", hi: "hi-IN" };
 
 export function dayLabel(isoDate: string, language: BotLanguage) {
   return new Intl.DateTimeFormat(LOCALES[language], { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" }).format(
     new Date(`${isoDate}T00:00:00.000Z`),
   );
+}
+
+/**
+ * What a patient means when they write in their own words ("date change karni hai", "reschedule",
+ * "kal nahi aa paunga"), for the actions the menu offers. Only used outside a question that expects
+ * free text, such as the patient's name.
+ */
+export function typedIntent(text: string): "change" | "cancel" | "status" | "book" | null {
+  const t = ` ${text.toLowerCase().replace(/[^\p{L}\p{M}\p{N}\s]/gu, " ").replace(/\s+/g, " ").trim()} `;
+  if (t.trim().length === 0 || t.length > 120) return null;
+  const has = (pattern: RegExp) => pattern.test(t);
+  const visitWord = /(date|day|din|tarikh|tareekh|tarik|time|appointment|appoinment|apointment|appt|visit|booking|token|तारीख|तारिख|दिन|समय|अपॉइंटमेंट|विज़िट|बुकिंग|તારીખ|દિવસ|સમય|મુલાકાત|એપોઇન્ટમેન્ટ)/;
+  if (has(/(reschedul|re schedul|postpone|prepone|preepone|aage kar|aage karo|peeche kar)/)) return "change";
+  if (has(/(change|chenge|badal|badl|shift|move|बदल|बदलन|બદલ|ખસેડ|दूसरे दिन|dusre din|doosre din|biji tarikh|બીજા દિવસ)/) && (has(visitWord) || has(/ (change|badalna|badalni|badlo|बदलें|બદલો) /))) {
+    return "change";
+  }
+  if (has(/(cancel|cancle|cansel|radd|rad kar|रद्द|रद|રદ|nahi aa paung|nahi aaunga|nahi aaungi|nahi aa sakt|nahi aa saku|नहीं आ पा|नहीं आऊं|નહીં આવી શક|નહિ આવી શક|not coming|can t come|cannot come|won t come)/)) return "cancel";
+  if (has(/( my (visit|appointment|booking|token)|token (no|number|kya|kitna)|queue (no|number)|mera (number|token|no)|meri (appointment|booking)|kitne number|kab (aayega|aega|ayega) (number|mera)|status|मेरा नंबर|मेरी विज़िट|કતાર નંબર|મારો નંબર)/)) return "status";
+  if (has(/(book|appointment|appoinment|apointment|milna hai|dikhana hai|dikhana h |checkup|check up|बुक|अपॉइंटमेंट|दिखाना|બુક|એપોઇન્ટમેન્ટ|બતાવવું)/)) return "book";
+  return null;
+}
+
+const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+const WEEKDAYS: string[][] = [
+  ["sun", "sunday", "ravivar", "रविवार", "રવિવાર"],
+  ["mon", "monday", "somvar", "सोमवार", "સોમવાર"],
+  ["tue", "tues", "tuesday", "mangalvar", "मंगलवार", "મંગળવાર"],
+  ["wed", "wednesday", "budhvar", "बुधवार", "બુધવાર"],
+  ["thu", "thur", "thurs", "thursday", "guruvar", "गुरुवार", "ગુરુવાર"],
+  ["fri", "friday", "shukravar", "शुक्रवार", "શુક્રવાર"],
+  ["sat", "saturday", "shanivar", "शनिवार", "શનિવાર"],
+];
+
+/**
+ * One of the offered days, from how a person writes a date: "20/11", "20-11-2026", "20 Nov",
+ * "Nov 20", "friday", or a bare day of the month ("20") when it is not a choice number.
+ */
+export function typedDay(text: string, offered: string[], choices = offered.length): string | null {
+  const t = text.trim().toLowerCase().replace(/\s+/g, " ");
+  if (/^\d{4}-\d{2}-\d{2}$/.test(t)) return t;
+  const byDayMonth = (day: number, month: number | null) =>
+    offered.find((iso) => Number(iso.slice(8, 10)) === day && (month === null || Number(iso.slice(5, 7)) === month)) ?? null;
+  let m = t.match(/^(\d{1,2})[\/\-. ](\d{1,2})(?:[\/\-. ](\d{2,4}))?$/);
+  if (m) return byDayMonth(Number(m[1]), Number(m[2]));
+  m = t.match(/^(\d{1,2})(?:st|nd|rd|th)? ?([a-z]{3,})/);
+  if (m) {
+    const month = MONTHS.findIndex((name) => m![2]!.startsWith(name));
+    if (month >= 0) return byDayMonth(Number(m[1]), month + 1);
+  }
+  m = t.match(/^([a-z]{3,}) ?(\d{1,2})$/);
+  if (m) {
+    const month = MONTHS.findIndex((name) => m![1]!.startsWith(name));
+    if (month >= 0) return byDayMonth(Number(m[2]), month + 1);
+  }
+  const weekday = WEEKDAYS.findIndex((names) => names.includes(t));
+  if (weekday >= 0) return offered.find((iso) => new Date(`${iso}T00:00:00Z`).getUTCDay() === weekday) ?? null;
+  m = t.match(/^(\d{1,2})$/);
+  if (m && Number(m[1]) > choices) return byDayMonth(Number(m[1]), null);
+  return null;
+}
+
+/** "18 Nov" in the patient's language, short enough for a list row. */
+export function shortDay(isoDate: string, language: BotLanguage) {
+  return new Intl.DateTimeFormat(LOCALES[language], { day: "numeric", month: "short", timeZone: "UTC" }).format(new Date(`${isoDate}T00:00:00.000Z`));
 }

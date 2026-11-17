@@ -63,7 +63,15 @@ type ScheduleDoc = {
 };
 
 type LeaveDoc = { _id: string; doctorId: string; leaveDate: string; reason: string | null };
-type DelayDoc = { _id: string; doctorId: string; visitDate: string; delayMinutes: number };
+type DelayDoc = {
+  _id: string;
+  doctorId: string;
+  visitDate: string;
+  delayMinutes: number;
+  /** Set while the doctor has paused calling patients (rounds, a break), for this day only. */
+  pausedAt?: string | null;
+  pauseNote?: string | null;
+};
 
 function mapDoctor(row: DoctorDoc): DoctorRecord {
   return {
@@ -371,6 +379,23 @@ export async function deleteLeave(doctorId: string, leaveDate: string) {
 export async function getDelay(doctorId: string, visitDate: string): Promise<number> {
   const row = await collection<DelayDoc>("day_status").findOne({ doctorId, visitDate }, mongoOptions());
   return row?.delayMinutes ?? 0;
+}
+
+/** The doctor's pause for a day, or null while patients are being called. */
+export async function getPause(doctorId: string, visitDate: string): Promise<{ since: string; note: string | null } | null> {
+  const row = await collection<DelayDoc>("day_status").findOne({ doctorId, visitDate }, mongoOptions());
+  return row?.pausedAt ? { since: row.pausedAt, note: row.pauseNote ?? null } : null;
+}
+
+export async function setPause(doctorId: string, visitDate: string, pause: { since: string; note: string | null } | null) {
+  await collection<DelayDoc>("day_status").updateOne(
+    { doctorId, visitDate },
+    {
+      $set: { doctorId, visitDate, pausedAt: pause?.since ?? null, pauseNote: pause?.note ?? null },
+      $setOnInsert: { _id: `${doctorId}:${visitDate}`, delayMinutes: 0 },
+    },
+    { upsert: true, ...mongoOptions() },
+  );
 }
 
 export async function setDelay(doctorId: string, visitDate: string, minutes: number) {

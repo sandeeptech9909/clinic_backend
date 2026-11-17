@@ -155,6 +155,18 @@ export function registerQueueRoutes(app: AppInstance, controller: QueueControlle
   );
 
   app.post(
+    "/doctors/:doctorId/pause",
+    {
+      schema: {
+        params: z.object({ doctorId: z.string() }),
+        body: z.object({ paused: z.boolean(), finishCurrent: z.boolean().optional(), note: z.string().max(80).nullable().optional() }),
+        response: { 200: z.object({ ok: z.literal(true), paused: z.boolean() }) },
+      },
+    },
+    async (request) => controller.pauseQueue(request.headers.authorization, request.params.doctorId, request.body),
+  );
+
+  app.post(
     "/doctors/:doctorId/next",
     { schema: { params: z.object({ doctorId: z.string() }), response: { 200: nextResponseSchema } } },
     async (request) => controller.nextPatient(request.headers.authorization, request.params.doctorId),

@@ -157,6 +157,19 @@ export function registerDoctorRoutes(app: AppInstance, controller: DoctorControl
       controller.addLeave(request.headers.authorization, request.params.doctorId, request.body.leaveDate, request.body.reason),
   );
 
+  app.post(
+    "/doctors/:doctorId/leaves/batch",
+    {
+      schema: {
+        params: z.object({ doctorId: z.string().max(64) }),
+        body: z.object({ leaveDates: z.array(dateField).min(1).max(60), reason: z.string().max(200).nullable() }),
+        response: { 200: z.object({ sent: z.number(), added: z.number(), skipped: z.number() }) },
+      },
+    },
+    async (request) =>
+      controller.addLeaves(request.headers.authorization, request.params.doctorId, request.body.leaveDates, request.body.reason),
+  );
+
   app.delete(
     "/doctors/:doctorId/leaves/:leaveDate",
     {

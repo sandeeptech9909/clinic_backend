@@ -74,6 +74,8 @@ export function createQueueController(queue: QueueService, booking: BookingServi
       queue.delay(await actor(header), doctorId, minutes),
     nextPatient: async (header: string | undefined, doctorId: string) =>
       queue.nextPatient(await actor(header), doctorId),
+    pauseQueue: async (header: string | undefined, doctorId: string, body: { paused: boolean; finishCurrent?: boolean; note?: string | null }) =>
+      queue.pauseQueue(await actor(header), doctorId, body),
     finishWithFollowUp: async (
       header: string | undefined,
       appointmentId: string,

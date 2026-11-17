@@ -7,6 +7,7 @@ export const publicQueueResponseSchema = z.object({
   doctorSpecialty: z.string().nullable().optional(),
   doctorPhotoUrl: z.string().nullable().optional(),
   roomNumber: z.string().nullable().optional(),
+  doctorAway: z.boolean().default(false),
   nowServing: z.number().nullable(),
   nowServingPatientName: z.string().nullable().optional(),
   /** Most recent completed tokens (oldest → newest), so patients can see who already went. */

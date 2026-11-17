@@ -34,6 +34,9 @@ import {
 import { sendDoctorLoginEmail } from "../email/mail.service.ts";
 import type { NotificationService } from "../whatsapp/notification.service.ts";
 
+/** Most days one leave request can mark: about two months. */
+export const MAX_LEAVE_DAYS = 60;
+
 export function createDoctorService(notifications: NotificationService) {
   return {
     async list(staff: StaffRecord) {
@@ -373,41 +376,62 @@ export function createDoctorService(notifications: NotificationService) {
     },
 
     async addLeave(staff: StaffRecord, doctorId: string, leaveDate: string, reason: string | null) {
+      const result = await this.addLeaves(staff, doctorId, [leaveDate], reason);
+      return { sent: result.sent };
+    },
+
+    /**
+     * Leave on several days at once (a week off, a conference). Every date is checked first, so
+     * nothing is saved when one is wrong. Days already on leave are skipped. Each booked patient on
+     * those days gets one WhatsApp leave notice, and the desk gets one inbox note for the lot.
+     */
+    async addLeaves(staff: StaffRecord, doctorId: string, leaveDates: string[], reason: string | null) {
       assertCanManageDoctor(staff, doctorId);
-      const doctor = await findDoctor(clinicOf(staff), doctorId);
+      const clinicId = clinicOf(staff);
+      const doctor = await findDoctor(clinicId, doctorId);
       if (!doctor) throw new AppError(404, "Doctor not found");
-      if (!isValidIsoDate(leaveDate)) throw new AppError(400, "Enter a valid date");
-      const clinic = await findClinicById(clinicOf(staff));
-      if (leaveDate < getClinicToday(clinic?.timezone || "Asia/Kolkata")) {
+      const dates = [...new Set(leaveDates)].sort();
+      if (dates.length === 0) throw new AppError(400, "Pick at least one date");
+      if (dates.length > MAX_LEAVE_DAYS) throw new AppError(400, `Mark up to ${MAX_LEAVE_DAYS} days at a time`);
+      if (dates.some((date) => !isValidIsoDate(date))) throw new AppError(400, "Enter a valid date");
+      const clinic = await findClinicById(clinicId);
+      if (dates[0]! < getClinicToday(clinic?.timezone || "Asia/Kolkata")) {
         throw new AppError(400, "Leave cannot start in the past");
       }
-      const booked = await listBookedOnDate(doctorId, leaveDate);
-      const clinicId = clinicOf(staff);
+      const already = new Set((await listLeaves(doctorId)).map((row) => row.leaveDate.slice(0, 10)));
+      const fresh = dates.filter((date) => !already.has(date));
+      if (fresh.length === 0) throw new AppError(409, dates.length === 1 ? "That leave date is already saved" : "Leave is already marked on these days");
+      const bookedByDay = await Promise.all(fresh.map(async (date) => ({ date, booked: await listBookedOnDate(doctorId, date) })));
       await transaction(async () => {
-        await insertLeave(doctorId, leaveDate, reason);
-        for (const appointment of booked) {
-          await notifications.queueTemplate({
-            clinicId,
-            appointmentId: appointment.id,
-            template: "leave_notice",
-            to: appointment.patientPhone,
-            params: [doctor.name, formatClinicDate(leaveDate, clinic?.dateFormat, { monthStyle: "short" })],
-          });
+        for (const { date, booked } of bookedByDay) {
+          await insertLeave(doctorId, date, reason);
+          for (const appointment of booked) {
+            await notifications.queueTemplate({
+              clinicId,
+              appointmentId: appointment.id,
+              template: "leave_notice",
+              to: appointment.patientPhone,
+              params: [doctor.name, formatClinicDate(date, clinic?.dateFormat, { monthStyle: "short" })],
+            });
+          }
         }
       });
       await notifications.deliverQueued(clinicId);
+      const sent = bookedByDay.reduce((sum, day) => sum + day.booked.length, 0);
+      const label = (date: string) => formatClinicDate(date, clinic?.dateFormat, { monthStyle: "short" });
+      const days = fresh.length === 1 ? label(fresh[0]!) : `${fresh.length} days (${label(fresh[0]!)} to ${label(fresh.at(-1)!)})`;
       const { pushClinicInbox } = await import("../inbox.notify.ts");
       await pushClinicInbox({
         clinicId,
         type: "leave",
         title: `${doctor.name} on leave`,
         body:
-          booked.length > 0
-            ? `Unavailable on ${leaveDate}. WhatsApp leave notice queued for ${booked.length} booking${booked.length === 1 ? "" : "s"}.`
-            : `Unavailable on ${leaveDate}. No bookings needed a WhatsApp leave notice.`,
+          sent > 0
+            ? `Unavailable on ${days}. WhatsApp leave notice queued for ${sent} booking${sent === 1 ? "" : "s"}.`
+            : `Unavailable on ${days}. No bookings needed a WhatsApp leave notice.`,
         href: `/app/doctors/${doctorId}/edit`,
       });
-      return { sent: booked.length };
+      return { sent, added: fresh.length, skipped: dates.length - fresh.length };
     },
 
     async deleteLeave(staff: StaffRecord, doctorId: string, leaveDate: string) {

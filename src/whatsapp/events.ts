@@ -70,7 +70,7 @@ function inboundText(message: object): string | undefined {
     const button = "button_reply" in interactive ? interactive.button_reply : undefined;
     const list = "list_reply" in interactive ? interactive.list_reply : undefined;
     const reply = button ?? list;
-    // An action button carries its meaning in the id, so a Hindi or Gujarati title still works.
+    // An action button carries its meaning in the id, so a Hindi title still works.
     if (reply && typeof reply === "object" && "id" in reply && typeof reply.id === "string" && reply.id.startsWith("kw:")) {
       return reply.id.slice(3);
     }

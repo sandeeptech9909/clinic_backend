@@ -62,9 +62,13 @@ export const cardSchema = z.object({
   digitalRx: digitalRxSchema.nullable().optional().catch(null),
 });
 
+/** The doctor stopped calling patients (rounds, a break) until they resume. */
+export const pauseSchema = z.object({ since: z.string(), note: z.string().nullable() }).nullable();
+
 export const queueResponseSchema = z.object({
   doctor: z.object({ id: z.string(), name: z.string() }),
   delayMinutes: z.number(),
+  paused: pauseSchema.default(null),
   nowServing: cardSchema.nullable(),
   waiting: z.array(cardSchema),
   done: z.array(cardSchema),
@@ -205,6 +209,7 @@ export const dashboardDoctorSchema = z.object({
 export const dashboardLaneSchema = z.object({
   doctor: dashboardDoctorSchema,
   delayMinutes: z.number(),
+  paused: pauseSchema.default(null),
   nowServing: cardSchema.nullable(),
   waiting: z.array(cardSchema),
   done: z.array(cardSchema),

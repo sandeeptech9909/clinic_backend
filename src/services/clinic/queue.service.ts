@@ -49,7 +49,7 @@ import {
 } from "../../repositories/appointment.repository.ts";
 import { writeAudit } from "../../repositories/audit.repository.ts";
 import { findClinicById, findClinicBySlug } from "../../repositories/clinic.repository.ts";
-import { findDoctor, findLeave, listDoctors, listSchedules, setDelay } from "../../repositories/doctor.repository.ts";
+import { findDoctor, findLeave, getPause, listDoctors, listSchedules, setDelay, setPause } from "../../repositories/doctor.repository.ts";
 import {
   findPatient,
   findLikelyPatientOnPhone,
@@ -90,6 +90,8 @@ type PublicSnapshot = {
     doctorSpecialty: string | null;
     doctorPhotoUrl: string | null;
     roomNumber: string | null;
+    /** The doctor has stepped out (rounds, a break): nobody is called until they are back. */
+    doctorAway: boolean;
     nowServing: number | null;
     nowServingPatientName: string | null;
     recentCompleted: number[];
@@ -172,6 +174,7 @@ export function createQueueService(
       return {
         doctor: { id: day.doctor.id, name: day.doctor.name },
         delayMinutes: day.delay,
+        paused: day.paused,
         nowServing: day.serving ? toCard(day.serving, active, day.delay) : null,
         waiting: active
           .filter((row) => row.status === "booked" || row.status === "arrived")
@@ -249,6 +252,7 @@ export function createQueueService(
         lanes.push({
           doctor: docSummary,
           delayMinutes: day.delay,
+          paused: day.paused,
           nowServing: nowServingCard,
           waiting,
           done,
@@ -702,6 +706,9 @@ export function createQueueService(
       if (clinic) assertActiveSubscription(clinic);
       const scoped = await doctorForStaff(staff, doctorId);
       const today = getClinicToday(clinic?.timezone || "Asia/Kolkata");
+      if (await getPause(scoped, today)) {
+        throw new AppError(409, "The queue is paused. Resume it to call the next patient.");
+      }
       const rows = orderedActive(await listDayAppointments(scoped, today));
       const current = rows.find((row) => row.status === "in_consultation");
       if (current) await this.setStatus(staff, current.id, "done");
@@ -712,6 +719,29 @@ export function createQueueService(
       await this.setStatus(staff, next.id, next.status === "booked" ? "arrived" : "in_consultation");
       if (next.status === "booked") await this.setStatus(staff, next.id, "in_consultation");
       return { ok: true as const, appointmentId: next.id };
+    },
+
+    /**
+     * Stops calling patients for today (rounds, a break) until the doctor resumes. Pausing can close
+     * the visit in the room first, so the room is empty while the doctor is away. Waiting patients
+     * keep their places; nobody is messaged, and no one is called in until resume.
+     */
+    async pauseQueue(staff: StaffRecord, doctorId: string, input: { paused: boolean; finishCurrent?: boolean; note?: string | null }) {
+      const scoped = await doctorForStaff(staff, doctorId);
+      const clinic = await findClinicById(clinicOf(staff));
+      const today = getClinicToday(clinic?.timezone || "Asia/Kolkata");
+      if (input.paused) {
+        if (input.finishCurrent) {
+          const current = orderedActive(await listDayAppointments(scoped, today)).find((row) => row.status === "in_consultation");
+          if (current) await this.setStatus(staff, current.id, "done");
+        }
+        const existing = await getPause(scoped, today);
+        await setPause(scoped, today, { since: existing?.since ?? new Date().toISOString(), note: input.note?.trim().slice(0, 80) || null });
+      } else {
+        await setPause(scoped, today, null);
+      }
+      publicSnapshots.clear();
+      return { ok: true as const, paused: input.paused };
     },
 
     async setPriority(staff: StaffRecord, appointmentId: string, priority: ApptPriority) {
@@ -1242,6 +1272,7 @@ export function createQueueService(
         doctorSpecialty: day.doctor.specialty ?? null,
         doctorPhotoUrl: day.doctor.photoUrl ?? null,
         roomNumber: day.doctor.roomNumber ?? null,
+        doctorAway: Boolean(day.paused),
         nowServing: day.serving?.tokenNo ?? null,
         // This endpoint has no login. Show initials only, and no age or gender, unless the
         // operator explicitly turned names on with PUBLIC_QUEUE_EXPOSE_NAMES.
