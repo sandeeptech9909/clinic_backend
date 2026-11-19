@@ -121,6 +121,7 @@ export const settingsResponseSchema = staffSchema.extend({
       needsPlanChoice: z.boolean().default(false),
       /** First-run setup still open: "clinic" (address and hours), then "doctor" (the first doctor). */
       setupStep: z.enum(["clinic", "doctor"]).nullable().default(null),
+      kind: z.enum(["clinic", "lab"]).default("clinic"),
       allowDedicatedWhatsApp: z.boolean().default(false),
       allowTvDisplay: z.boolean().default(false),
       allowGoogleReview: z.boolean().default(false),
@@ -132,6 +133,7 @@ export const settingsResponseSchema = staffSchema.extend({
       allowAdvancedAutomation: z.boolean().default(false),
       allowChooseAutomation: z.boolean().default(false),
       allowReports: z.boolean().default(false),
+      allowHomeCollection: z.boolean().default(false),
       allowStaffInbox: z.boolean().default(false),
       allowReceptionistLogins: z.boolean().default(false),
       monthlyPrice: z.number().default(2499),
@@ -169,6 +171,8 @@ export const changePasswordBodySchema = z.object({
 });
 
 export const registerClinicBodySchema = z.object({
+  /** A clinic with doctors, or a diagnostic lab. */
+  kind: z.enum(["clinic", "lab"]).optional(),
   clinicName: z.string().trim().min(2).max(120),
   slug: z.string().trim().max(40).optional(),
   ownerName: z.string().trim().min(2).max(120),

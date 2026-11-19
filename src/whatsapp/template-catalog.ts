@@ -393,6 +393,70 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
     group: "after_visit",
     usedIn: "Doctor console - Prescription",
   },
+  // --- Labs (diagnostic centres on ClinicTurn) ---
+  {
+    name: "lab_booked",
+    switchKey: "bookingConfirmation",
+    category: "UTILITY",
+    body: [
+      "*Lab booking confirmed*",
+      "",
+      "Patient: {{1}}",
+      "Lab: {{2}}",
+      "Tests: {{3}}",
+      "When: {{4}}",
+      "Where: {{5}}",
+      "Total: {{6}}",
+      "Queue number: {{7}}",
+      "",
+      "Before you come: {{8}}",
+      "",
+      "Reply CANCEL to cancel or CHANGE to pick another day.",
+    ].join("\n"),
+    examples: ["Asha Shah", "City Lab", "CBC, Thyroid profile", "Thu 19 Nov · 8:00 AM", "Home collection · 12 MG Road, 380009", "₹800", "4", "Fast for 10 hours: water is fine."],
+    buttons: [BTN_CANCEL, BTN_CHANGE],
+    outreach: false,
+    mustHave: true,
+    trigger: "A patient books tests at a lab",
+    group: "booking",
+    usedIn: "Lab booking page",
+  },
+  {
+    name: "lab_collector_on_way",
+    switchKey: "turnAlert",
+    category: "UTILITY",
+    body: "*Sample collector on the way*\n\nHello {{1}}, {{2}} from {{3}} is on the way to collect your sample.\nExpected around {{4}}.\n\nPlease keep the house number and gate open, and follow any fasting advice.",
+    examples: ["Asha", "Ravi", "City Lab", "9:00 AM"],
+    outreach: false,
+    mustHave: false,
+    trigger: "A collector sets out for a home collection",
+    group: "visit_ops",
+    usedIn: "Lab desk",
+  },
+  {
+    name: "lab_sample_collected",
+    switchKey: "yourTurn",
+    category: "UTILITY",
+    body: "*Sample received*\n\nHello {{1}}, {{2}} has received your sample for {{3}}.\nYour report is expected {{4}}.\n\nWe will send it here as soon as it is ready.",
+    examples: ["Asha", "City Lab", "CBC, Thyroid profile", "by 6 pm today"],
+    outreach: false,
+    mustHave: false,
+    trigger: "The lab marks the sample collected",
+    group: "visit_ops",
+    usedIn: "Lab desk",
+  },
+  {
+    name: "lab_report_ready",
+    switchKey: "prescriptionSummary",
+    category: "UTILITY",
+    body: "*Your report is ready*\n\nHello {{1}}, your {{2}} report from {{3}} is ready.\n\nOpen it here: {{4}}\n\nThe link is private to you and works for 90 days.",
+    examples: ["Asha", "CBC, Thyroid profile", "City Lab", "https://api.clinicturn.com/public/lab-report?t=example"],
+    outreach: false,
+    mustHave: true,
+    trigger: "The lab uploads the report",
+    group: "after_visit",
+    usedIn: "Lab desk",
+  },
   {
     name: "nps_feedback",
     switchKey: "npsFeedback",
@@ -719,4 +783,24 @@ export function templateLintErrors(
 
 export function outreachFlagOn() {
   return process.env.WHATSAPP_OUTREACH_TEMPLATES_APPROVED === "1";
+}
+
+/** Messages only a doctor's clinic sends (prescriptions, refills, the doctor's brief, the queue calls). */
+const CLINIC_ONLY_TEMPLATES = new Set([
+  "turn_alert",
+  "your_turn",
+  "chamber_refer",
+  "prescription_summary",
+  "follow_up_recall",
+  "refill_reminder",
+  "chronic_recall",
+  "doctor_brief",
+]);
+
+/** The templates a clinic or a lab uses: a lab gets its own lab_* set, a clinic never sees them. */
+export function templatesForKind(kind: "clinic" | "lab" | null | undefined) {
+  if (!kind) return TEMPLATE_CATALOG;
+  return TEMPLATE_CATALOG.filter((row) =>
+    kind === "lab" ? !CLINIC_ONLY_TEMPLATES.has(row.name) : !row.name.startsWith("lab_"),
+  );
 }

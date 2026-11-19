@@ -666,7 +666,8 @@ export function createAuthService(secret: string) {
       const clinic = await findClinicById(clinicOf(staff));
       if (!clinic) throw new AppError(404, "Clinic not found");
       const rawDoctors = await listDoctors(clinic.id);
-      const activeDoctorCount = rawDoctors.filter((d) => d.isActive).length;
+      // A lab's collection counters are not doctor seats.
+      const activeDoctorCount = rawDoctors.filter((d) => d.isActive && !d.labCounter).length;
       const limits = PLAN_LIMITS[clinic.plan || "starter"];
       const pricing = await currentPricing();
       const maxDoctors = limits.maxDoctors;
@@ -724,6 +725,7 @@ export function createAuthService(secret: string) {
           clinicWeeklyHours: clinic.clinicWeeklyHours ?? [],
           clinicHolidays: clinic.clinicHolidays ?? [],
           clinicHoursConfigured: clinic.clinicHoursConfigured ?? false,
+          kind: clinic.kind,
           facilities: clinic.facilities ?? null,
           emergencyPhone: clinic.emergencyPhone ?? null,
           country: clinic.country,
@@ -753,6 +755,7 @@ export function createAuthService(secret: string) {
           allowAdvancedAutomation: limits.allowAdvancedAutomation,
           allowChooseAutomation: limits.allowChooseAutomation,
           allowReports: limits.allowReports,
+          allowHomeCollection: limits.allowHomeCollection,
           allowStaffInbox: limits.allowStaffInbox,
           allowReceptionistLogins: limits.allowReceptionistLogins,
           monthlyPrice: pricing.plans[clinic.plan || "starter"].monthly,
@@ -782,6 +785,7 @@ export function createAuthService(secret: string) {
       };
     },
     async registerClinic(input: {
+      kind?: "clinic" | "lab";
       clinicName: string;
       /** A preferred booking code. Optional: it is made from the clinic name and kept unique. */
       slug?: string;
@@ -849,6 +853,7 @@ export function createAuthService(secret: string) {
       await transaction(async () => {
         await insertClinic({
           id: clinicId,
+          kind: input.kind === "lab" ? "lab" : "clinic",
           slug,
           name: input.clinicName.trim(),
           address: location?.address ?? null,

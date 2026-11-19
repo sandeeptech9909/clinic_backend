@@ -22,6 +22,10 @@ type Messages = {
   changeStopped: (date: string) => string;
   /** Under the first question of a booking. */
   stopHint: string;
+  /** The booking page, where a patient picks an exact time; the confirmation still comes here. */
+  pickTimeOnline: (link: string) => string;
+  /** A lab: tests, home or lab, and a time are picked on its booking page. */
+  labBookOnline: (lab: string, link: string) => string;
   askName: string;
   nameAgain: string;
   askGender: string;
@@ -117,6 +121,8 @@ const messages: Record<BotLanguage, Messages> = {
     bookingStopped: "OK, the booking is stopped. Nothing was saved.",
     changeStopped: (date) => `OK, nothing was changed. Your visit stays on *${date}*.`,
     stopHint: "_To stop booking, reply CANCEL._",
+    labBookOnline: (lab, link) => `*Book tests at ${lab}* 🧪\n\nChoose your tests, at the lab or *home sample collection*, and a time here:\n${link}\n\nYour confirmation, with the price and how to prepare, comes here on WhatsApp.`,
+    pickTimeOnline: (link) => `🕒 *Want a fixed time?* Pick one on the booking page, and the confirmation comes here on WhatsApp:\n${link}`,
     askName: "*Patient details*\n\nWhat is the patient's full name?\n\n_To stop booking, reply CANCEL._",
     nameAgain: "Please send the patient's full name.",
     askGender: "What is the patient's gender?",
@@ -217,6 +223,8 @@ const messages: Record<BotLanguage, Messages> = {
     bookingStopped: "ठीक है, बुकिंग रोक दी गई। कुछ भी सेव नहीं हुआ।",
     changeStopped: (date) => `ठीक है, कुछ नहीं बदला। आपकी विज़िट *${date}* को ही है।`,
     stopHint: "_बुकिंग रोकने के लिए CANCEL भेजें।_",
+    labBookOnline: (lab, link) => `*${lab} में टेस्ट बुक करें* 🧪\n\nटेस्ट, लैब पर या *घर से सैंपल*, और समय यहाँ चुनें:\n${link}\n\nकीमत और तैयारी के साथ पुष्टि यहीं WhatsApp पर आएगी।`,
+    pickTimeOnline: (link) => `🕒 *तय समय चाहिए?* बुकिंग पेज पर समय चुनें, पुष्टि यहीं WhatsApp पर आएगी:\n${link}`,
     askName: "*मरीज़ की जानकारी*\n\nमरीज़ का पूरा नाम क्या है?\n\n_बुकिंग रोकने के लिए CANCEL भेजें।_",
     nameAgain: "कृपया मरीज़ का पूरा नाम भेजें।",
     askGender: "मरीज़ का लिंग क्या है?",

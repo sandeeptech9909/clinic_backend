@@ -17,6 +17,13 @@ const bookBody = z.object({
   age: z.coerce.number().int().min(0, "Enter a valid age").max(120, "Enter a valid age"),
   gender: z.enum(["male", "female", "other"]).nullable().optional(),
   guardianName: z.string().trim().max(120).nullable().optional(),
+  timeSlot: z.string().trim().max(40).nullable().optional(),
+  tests: z.array(z.string().max(64)).max(30).nullable().optional(),
+  collection: z.enum(["lab", "home"]).nullable().optional(),
+  address: z
+    .object({ line: z.string().trim().max(200), pincode: z.string().trim().max(10), landmark: z.string().trim().max(80).nullable().optional() })
+    .nullable()
+    .optional(),
   consent: z.literal(true, { error: "Please agree to the clinic storing your details" }),
 });
 
@@ -26,6 +33,20 @@ export function registerPublicBookingRoutes(app: AppInstance, service: PublicBoo
     await assertRateLimit(`public:${clientIp(request)}`, 240, 60_000);
     return service.info(request.params.clinicSlug);
   });
+
+  app.get(
+    "/public/book/:clinicSlug/slots",
+    {
+      schema: {
+        params: slugParams,
+        querystring: z.object({ doctorId: z.string().min(1).max(64), date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/) }),
+      },
+    },
+    async (request) => {
+      await assertRateLimit(`public:${clientIp(request)}`, 240, 60_000);
+      return service.slots(request.params.clinicSlug, request.query.doctorId, request.query.date);
+    },
+  );
 
   app.post("/public/book/:clinicSlug", { schema: { params: slugParams, body: bookBody } }, async (request) => {
     // A phone at the clinic's front desk books for a family; a script booking strangers' numbers does not.

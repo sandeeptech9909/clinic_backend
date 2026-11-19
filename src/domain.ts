@@ -116,6 +116,8 @@ export type PlanLimits = {
   allowChooseAutomation: boolean;
   /** Enterprise: visit reports and CSV export. */
   allowReports: boolean;
+  /** Labs: sample collection at the patient's home, with collectors assigned to each visit. */
+  allowHomeCollection: boolean;
 };
 
 /** Default monthly prices. The live prices are in the pricing store (Admin → Pricing). */
@@ -143,6 +145,7 @@ export const PLAN_LIMITS: Record<ClinicPlan, PlanLimits> = {
     allowAdvancedAutomation: false,
     allowChooseAutomation: false,
     allowReports: false,
+    allowHomeCollection: false,
   },
   pro: {
     label: "Pro",
@@ -163,6 +166,7 @@ export const PLAN_LIMITS: Record<ClinicPlan, PlanLimits> = {
     allowAdvancedAutomation: true,
     allowChooseAutomation: true,
     allowReports: false,
+    allowHomeCollection: true,
   },
   enterprise: {
     label: "Enterprise",
@@ -181,6 +185,7 @@ export const PLAN_LIMITS: Record<ClinicPlan, PlanLimits> = {
     allowAdvancedAutomation: true,
     allowChooseAutomation: true,
     allowReports: true,
+    allowHomeCollection: true,
   },
 };
 

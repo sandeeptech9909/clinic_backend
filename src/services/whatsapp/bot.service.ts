@@ -543,15 +543,23 @@ function languageChoice(lang: BotLanguage): BotReply {
 
 async function bookingStart(clinic: ClinicRecord, phone: string, booking: BookingService, lang: BotLanguage): Promise<BotReply> {
   const t = botText(lang);
+  // A lab's patients choose tests, home or lab collection and a time, which fits the booking page.
+  if (clinic.kind === "lab") {
+    await saveConversation({ clinicId: clinic.id, phoneE164: phone, state: "START", context: {} });
+    return withActions(lang, t.labBookOnline(clinic.name, clinicBookingPageUrl(clinic)), ["status", "location", "help"]);
+  }
   const doctors = (await listDoctors(clinic.id)).filter((doctor) => doctor.isActive && doctor.onDuty);
   if (doctors.length === 0) return withActions(lang, t.noDoctors(contactSuffix(clinic)), ["help"]);
   const doctor = doctors[0];
+  // Booking can also happen on the web page, where the patient picks an exact time slot.
+  const page = clinicBookingPageUrl(clinic);
   if (doctors.length === 1 && doctor) {
-    return askForDay(booking, clinic, phone, { doctorId: doctor.id }, doctor.name, lang, t.dayPrompt(doctor.name));
+    const link = `${page}?doctor=${encodeURIComponent(doctor.id)}`;
+    return askForDay(booking, clinic, phone, { doctorId: doctor.id }, doctor.name, lang, `${t.dayPrompt(doctor.name)}\n\n${t.pickTimeOnline(link)}`);
   }
   await saveConversation({ clinicId: clinic.id, phoneE164: phone, state: "CHOOSE_DOCTOR", context: {} });
   return {
-    prompt: t.chooseDoctor,
+    prompt: `${t.chooseDoctor}\n\n${t.pickTimeOnline(page)}`,
     options: [...numbered(doctors.map((row) => row.name)).slice(0, 9), { id: "do:stop", title: t.stopBooking }],
     button: t.chooseButton,
     footer: t.footer,

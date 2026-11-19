@@ -5,6 +5,8 @@ export type DoctorRecord = {
   id: string;
   clinicId: string;
   staffId: string | null;
+  /** On a lab: this "doctor" is a collection counter, at the lab or at the patient's home. */
+  labCounter: "visit" | "home" | null;
   name: string;
   specialty: string | null;
   avgConsultMinutes: number;
@@ -36,6 +38,7 @@ type DoctorDoc = {
   _id: string;
   clinicId: string;
   staffId: string | null;
+  labCounter?: "visit" | "home" | null;
   name: string;
   specialty: string | null;
   avgConsultMinutes: number;
@@ -78,6 +81,7 @@ function mapDoctor(row: DoctorDoc): DoctorRecord {
     id: row._id,
     clinicId: row.clinicId,
     staffId: row.staffId,
+    labCounter: row.labCounter ?? null,
     name: row.name,
     specialty: row.specialty,
     avgConsultMinutes: row.avgConsultMinutes,
@@ -194,6 +198,7 @@ export async function insertDoctor(input: {
   roomNumber?: string | null;
   bio?: string | null;
   photoUrl?: string | null;
+  labCounter?: "visit" | "home" | null;
 }) {
   await collection<DoctorDoc>("doctors").insertOne(
     {
@@ -214,6 +219,7 @@ export async function insertDoctor(input: {
       roomNumber: input.roomNumber ?? null,
       bio: input.bio ?? null,
       photoUrl: input.photoUrl ?? null,
+      labCounter: input.labCounter ?? null,
     },
     mongoOptions(),
   );

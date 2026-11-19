@@ -28,6 +28,7 @@ import {
   outreachFlagOn,
   SUBMIT_LANGUAGE,
   TEMPLATE_CATALOG,
+  templatesForKind,
   TEMPLATE_LANGUAGES,
   templateLintErrors,
   versionDef,
@@ -164,7 +165,7 @@ export function createTemplateAdminService(env: Env) {
         return listMerged(env, "clinic", clinic.id);
       }
       // Shared line (or dedicated without a WABA yet): read-only view of ClinicTurn's shared catalog.
-      return listMerged(env, "shared", null);
+      return listMerged(env, "shared", null, clinic.kind);
     },
 
     async submitOneForClinic(staff: StaffRecord, input: { name: string }) {
@@ -202,6 +203,7 @@ async function resolveTarget(env: Env, scope: TemplateScope, clinicId?: string |
       wabaId,
       clinicId: null as string | null,
       clinicName: null as string | null,
+      kind: null as "clinic" | "lab" | null,
       error: wabaId ? null : "Set WHATSAPP_BUSINESS_ACCOUNT_ID on the API for the shared ClinicTurn account.",
     };
   }
@@ -216,6 +218,7 @@ async function resolveTarget(env: Env, scope: TemplateScope, clinicId?: string |
     wabaId,
     clinicId: clinic.id,
     clinicName: clinic.name,
+    kind: clinic.kind as "clinic" | "lab" | null,
     error: wabaId ? null : "This clinic has no WhatsApp Business Account ID. Save it on the clinic first.",
   };
 }
@@ -316,8 +319,15 @@ function needsResubmit(row: TemplateStatusRow) {
   return row.status === "REJECTED" || row.status === "PAUSED" || row.outdated;
 }
 
-async function listMerged(env: Env, scope: TemplateScope, clinicId?: string | null): Promise<TemplatesListResult> {
+async function listMerged(
+  env: Env,
+  scope: TemplateScope,
+  clinicId?: string | null,
+  /** Shared line seen by one clinic: show only what that clinic or lab sends. */
+  viewerKind?: "clinic" | "lab",
+): Promise<TemplatesListResult> {
   const target = await resolveTarget(env, scope, clinicId);
+  const catalog = templatesForKind(target.kind ?? viewerKind);
   const token = env.WHATSAPP_TOKEN?.trim();
   let meta: MetaTemplateRow[] = [];
   let connectionError = !token ? "WHATSAPP_TOKEN is not set on the API, so messages use the mock sender." : target.error;
@@ -345,7 +355,7 @@ async function listMerged(env: Env, scope: TemplateScope, clinicId?: string | nu
   }
   const connected = !connectionError;
   const activeMap = await readActiveTemplateVersions();
-  const templates = TEMPLATE_CATALOG.map((item) => {
+  const templates = catalog.map((item) => {
     const row = toRow(item, meta, activeMap);
     if (connected) return row;
     return {
@@ -396,6 +406,9 @@ async function submitOne(
   if (!def) throw new AppError(400, `${catalog.name} has no ${targetVersion} version`);
 
   const target = await requireConnection(env, scope, clinicId);
+  if (!templatesForKind(target.kind).some((row) => row.name === catalog.name)) {
+    throw new AppError(400, target.kind === "lab" ? "Labs do not send this message." : "Only labs send this message.");
+  }
   const hit = findOnMeta(await listMessageTemplates(target.wabaId, target.token), def.metaName);
   let action: SubmitAction = "unchanged";
   let status = hit?.status ?? "PENDING";
@@ -487,11 +500,14 @@ async function submitMissing(
   names?: string[],
   mustHaveOnly?: boolean,
 ) {
-  const wanted = names?.length ? names : mustHaveOnly ? MUST_HAVE_TEMPLATE_NAMES : TEMPLATE_CATALOG.map((row) => row.name);
-  const allowed = new Set(wanted.filter((name) => catalogByName(name)));
+  const target = await requireConnection(env, scope, clinicId);
+  // A lab's own number gets the lab set; a clinic's never gets lab_* (shared line: everything).
+  const catalog = templatesForKind(target.kind);
+  const wanted = names?.length ? names : mustHaveOnly ? MUST_HAVE_TEMPLATE_NAMES : catalog.map((row) => row.name);
+  const kindNames = new Set(catalog.map((row) => row.name));
+  const allowed = new Set(wanted.filter((name) => catalogByName(name) && kindNames.has(name)));
   if (allowed.size === 0) throw new AppError(400, "No valid template names to submit");
 
-  const target = await requireConnection(env, scope, clinicId);
   const existing = await listMessageTemplates(target.wabaId, target.token);
 
   const results: Array<{
@@ -503,7 +519,7 @@ async function submitMissing(
     error: string | null;
   }> = [];
 
-  for (const item of TEMPLATE_CATALOG) {
+  for (const item of catalog) {
     if (!allowed.has(item.name)) continue;
     // Ensure live exists first (keeps today's sends working). Then create next (*_pro) if missing.
     const versions = [liveVersion(item), ...(item.next ? [item.next] : [])];

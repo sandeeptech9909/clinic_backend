@@ -67,6 +67,8 @@ import { registerClinicRoutes } from "./clinic/index.ts";
 import { registerPublicQueueRoutes } from "./public/public-queue.route.ts";
 import { registerPublicBookingRoutes } from "./public/public-booking.route.ts";
 import { createPublicBookingService } from "../services/public/public-booking.service.ts";
+import { createLabService } from "../services/lab/lab.service.ts";
+import { registerLabRoutes } from "./clinic/lab.route.ts";
 import { registerWhatsAppRoutes } from "./whatsapp/whatsapp.route.ts";
 import { registerCronRoutes } from "./cron/cron.route.ts";
 import { registerHealthRoutes } from "./health/health.route.ts";
@@ -94,9 +96,12 @@ export function registerApiRoutes(app: AppInstance, services: Services) {
   const adminClinicCtrl = createAdminClinicController(adminClinicService, actor);
   const adminAccountCtrl = createAdminAccountController(adminAccountService, actor);
   const authCtrl = createAuthController(services.auth, actor);
-  const settingsCtrl = createSettingsController(services.auth, actor, (before, after) =>
-    noticeNewlyClosedDays(services.notifications, before, after),
-  );
+  const labService = createLabService(services.notifications, services.env.SESSION_SECRET, services.env.API_PUBLIC_URL);
+  const settingsCtrl = createSettingsController(services.auth, actor, async (before, after) => {
+    await noticeNewlyClosedDays(services.notifications, before, after);
+    // A lab's collection counters are made from its hours the first time they are saved.
+    await labService.ensureCounters(after.id);
+  });
   const doctorCtrl = createDoctorController(services.doctors, actor);
   const queueCtrl = createQueueController(services.queue, services.booking, actor);
   const patientCtrl = createPatientController(services.queue, actor, createPatientPrivacyService());
@@ -169,7 +174,8 @@ export function registerApiRoutes(app: AppInstance, services: Services) {
 
   // Public Queue
   registerPublicQueueRoutes(app, publicQueueCtrl);
-  registerPublicBookingRoutes(app, createPublicBookingService(services.booking, services.notifications));
+  registerPublicBookingRoutes(app, createPublicBookingService(services.booking, services.notifications, labService));
+  registerLabRoutes(app, labService, actor);
   registerPublicPricingRoutes(app, publicPricingCtrl);
 
   // WhatsApp

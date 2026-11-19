@@ -38,7 +38,8 @@ export async function applyPlanCompliance(clinicId: string): Promise<PlanComplia
 
   const plan = (clinic.plan || "starter") as ClinicPlan;
   const limits = PLAN_LIMITS[plan];
-  let doctors = await listDoctors(clinicId);
+  // A lab's collection counters are not doctor seats: they never count and are never switched off.
+  let doctors = (await listDoctors(clinicId)).filter((d) => !d.labCounter);
   let activeDoctors = doctors.filter((d) => d.isActive).length;
 
   let clearedDedicatedWhatsApp = false;
@@ -79,8 +80,9 @@ export async function applyPlanCompliance(clinicId: string): Promise<PlanComplia
       .sort((a, b) => a.name.localeCompare(b.name))
       .slice(0, limits.maxDoctors)
       .map((d) => d.id);
-    await enforceDoctorActiveSeats(clinicId, keepActiveIds);
-    doctors = await listDoctors(clinicId);
+    const counters = (await listDoctors(clinicId)).filter((d) => d.labCounter && d.isActive).map((d) => d.id);
+    await enforceDoctorActiveSeats(clinicId, [...keepActiveIds, ...counters]);
+    doctors = (await listDoctors(clinicId)).filter((d) => !d.labCounter);
     activeDoctors = doctors.filter((d) => d.isActive).length;
   }
 

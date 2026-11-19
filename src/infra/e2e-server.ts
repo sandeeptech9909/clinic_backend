@@ -25,7 +25,8 @@ Object.assign(process.env, {
   CRON_SECRET: randomBytes(16).toString("hex"),
   // Reminders would fire on their own clock and make runs differ.
   CRON_INTERVAL_MINUTES: "0",
-  WEB_ORIGIN: deskOrigin,
+  // E2E_EXTRA_ORIGINS lets a second app (the public booking site) call this API in a run.
+  WEB_ORIGIN: [deskOrigin, ...(process.env.E2E_EXTRA_ORIGINS ?? "").split(",").filter(Boolean)].join(","),
   APP_BASE_URL: "http://localhost:3000",
   CLINIC_APP_URL: deskOrigin,
   API_PUBLIC_URL: `http://localhost:${port}`,

@@ -32,6 +32,8 @@ export type PlanExpiryMail = {
 };
 
 export type ClinicRecord = {
+  /** A clinic with doctors, or a diagnostic lab with collection counters. */
+  kind: "clinic" | "lab";
   id: string;
   slug: string;
   name: string;
@@ -118,6 +120,7 @@ export type ClinicRecord = {
 };
 
 type ClinicDoc = {
+  kind?: "clinic" | "lab";
   _id: string;
   slug: string;
   name: string;
@@ -207,6 +210,7 @@ function mapClinic(row: ClinicDoc): ClinicRecord {
   return {
     id: row._id,
     slug: row.slug,
+    kind: row.kind === "lab" ? "lab" : "clinic",
     name: row.name,
     address: row.address,
     addressLine: row.addressLine ?? null,
@@ -391,6 +395,7 @@ export async function listClinics(): Promise<ClinicRecord[]> {
 }
 
 export async function insertClinic(input: {
+  kind?: "clinic" | "lab";
   id: string;
   slug: string;
   name: string;
@@ -454,6 +459,7 @@ export async function insertClinic(input: {
     {
       _id: input.id,
       slug: input.slug,
+      kind: input.kind === "lab" ? "lab" : "clinic",
       name: input.name,
       address: input.address,
       addressLine: input.addressLine ?? null,

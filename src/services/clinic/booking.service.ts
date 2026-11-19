@@ -377,6 +377,43 @@ async function bookInside(notifications: NotificationService, input: BookingInpu
 export function createBookingService(notifications: NotificationService) {
   return {
     /** `forPatients`: the WhatsApp bot and the QR page, which offer nothing while the doctor is off duty. */
+    /**
+     * The appointment times a patient can pick on a day: the doctor's shifts cut into slots of the
+     * doctor's usual visit length, kept inside the clinic's open hours. Times already booked are
+     * marked taken, and on today, times that have passed (or start within 10 minutes) are left out.
+     */
+    async freeSlots(clinicId: string, doctorId: string, visitDate: string) {
+      const doctor = await requireDoctor(clinicId, doctorId);
+      const clinic = await findClinicById(clinicId);
+      if (!clinic || !isValidIsoDate(visitDate)) return [];
+      if (await findLeave(doctor.id, visitDate)) return [];
+      const windows = clinicOpenWindowsForDate(clinic, visitDate);
+      if (windows === "closed") return [];
+      const shifts = (await listSchedules(doctor.id)).filter((row) => row.weekday === weekdayOf(visitDate));
+      // Round to 5-minute steps, at least 10 minutes, so patients see 10:00, 10:15, not 10:08.
+      const length = Math.max(10, Math.ceil((doctor.avgConsultMinutes || 15) / 5) * 5);
+      const now = getClinicTimeParts(clinic.timezone || "Asia/Kolkata");
+      const earliest = visitDate === now.date ? now.minutes + 10 : visitDate < now.date ? Number.POSITIVE_INFINITY : 0;
+      const taken = (await listDayAppointments(doctor.id, visitDate))
+        .filter((row) => row.timeSlot && row.status !== "cancelled" && row.status !== "no_show" && !row.rescheduledToDate)
+        .map((row) => parseSlotRange(row.timeSlot!))
+        .filter((range): range is [number, number] => Boolean(range));
+      const slots: Array<{ slot: string; start: string; free: boolean }> = [];
+      const seen = new Set<number>();
+      for (const shift of shifts.sort((a, b) => a.startTime.localeCompare(b.startTime))) {
+        const close = timeToMinutes(shift.endTime);
+        for (let start = timeToMinutes(shift.startTime); start + length <= close; start += length) {
+          const end = start + length;
+          if (start < earliest || seen.has(start)) continue;
+          if (windows !== "open24" && windows.length > 0 && !windows.some((w) => start >= w.open && end <= w.close)) continue;
+          seen.add(start);
+          const busy = taken.some(([a, b]) => Math.max(a, start) < Math.min(b, end));
+          slots.push({ slot: `${clockLabel(start)} - ${clockLabel(end)}`, start: clockLabel(start), free: !busy });
+        }
+      }
+      return slots;
+    },
+
     async getAvailableDays(clinicId: string, doctorId: string, from?: string, options?: { forPatients?: boolean }) {
       const doctor = await requireDoctor(clinicId, doctorId);
       if (options?.forPatients && !doctor.onDuty) return [];
@@ -711,6 +748,13 @@ export function clinicOpenWindowsForDate(
   return shifts
     .map((shift) => ({ open: timeToMinutes(shift.openTime), close: timeToMinutes(shift.closeTime) }))
     .filter((row) => row.close > row.open);
+}
+
+/** "10:30 AM" from minutes after midnight, the format time slots are saved in. */
+function clockLabel(total: number) {
+  const hours = Math.floor(total / 60) % 24;
+  const minutes = total % 60;
+  return `${hours % 12 || 12}:${String(minutes).padStart(2, "0")} ${hours < 12 ? "AM" : "PM"}`;
 }
 
 function parseTimeMinutes(str: string): number | null {

@@ -77,7 +77,8 @@ export function createDoctorService(notifications: NotificationService) {
       if (clinic?.status && clinic.status !== "active") {
         throw new AppError(403, `Clinic is currently ${clinic.status}. New doctor registration is blocked.`);
       }
-      const currentDoctors = await listDoctors(clinicId);
+      // A lab's collection counters are not doctor seats.
+      const currentDoctors = (await listDoctors(clinicId)).filter((row) => !row.labCounter);
       const plan = clinic?.plan || "starter";
       const limits = PLAN_LIMITS[plan];
 
