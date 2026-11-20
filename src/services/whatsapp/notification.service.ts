@@ -1,3 +1,4 @@
+import { collection, mongoOptions } from "../../db/database.ts";
 import type { InteractiveReply } from "../../whatsapp/provider.ts";
 import { UnrecoverableError } from "bullmq";
 import { findAppointment } from "../../repositories/appointment.repository.ts";
@@ -61,6 +62,14 @@ export function createNotificationService(
       const switchKey = catalog?.switchKey;
       if (clinic && switchKey && clinic.automation[switchKey] === false) {
         return { id: null, created: false, skipped: "off" };
+      }
+      // A walk-in who asked for no WhatsApp messages about this visit gets none.
+      if (input.appointmentId) {
+        const visit = await collection<{ _id: string; noWhatsApp?: boolean }>("appointments").findOne(
+          { _id: input.appointmentId },
+          { projection: { noWhatsApp: 1 }, ...mongoOptions() },
+        );
+        if (visit?.noWhatsApp) return { id: null, created: false, skipped: "off" };
       }
       if (clinic && !(await creditGate(clinic, logical))) {
         return { id: null, created: false, skipped: "credits" };
@@ -237,6 +246,22 @@ export function createNotificationService(
       }
     },
     /** Answers a sender we cannot tie to a clinic. There is no clinic to log the message against. */
+    /**
+     * A one-time code, sent at once and never kept: it does not go into the message log the desk
+     * reads. A clinic's own number is tried first, then the ClinicTurn number.
+     */
+    async sendOtp(clinicId: string, to: string, code: string) {
+      const clinic = await findClinicById(clinicId);
+      const message = { to, text: renderTemplate("booking_otp", [code]), templateName: "booking_otp", templateParams: [code], otpCode: code };
+      if (clinic?.whatsappChannelType === "dedicated" && clinic.whatsappPhoneNumberId) {
+        try {
+          return await provider.send({ ...message, fromPhoneNumberId: clinic.whatsappPhoneNumberId });
+        } catch (error) {
+          if (!isMissingTemplateError(error)) throw error;
+        }
+      }
+      return provider.send(message);
+    },
     async replyUnrouted(to: string, text: string) {
       try {
         await provider.send({ to, text });

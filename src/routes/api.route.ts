@@ -1,3 +1,4 @@
+import { AppError } from "../lib/errors.ts";
 import { registerClientErrorRoutes } from "./clinic/client-error.route.ts";
 import { registerSyncRoutes } from "./clinic/sync.route.ts";
 import { registerAdminClinicCareRoutes } from "./admin/admin-clinic-care.route.ts";
@@ -65,7 +66,9 @@ import type { StorageService } from "../services/storage/r2-storage.service.ts";
 import { registerAdminRoutes } from "./admin/index.ts";
 import { registerClinicRoutes } from "./clinic/index.ts";
 import { registerPublicQueueRoutes } from "./public/public-queue.route.ts";
-import { registerPublicBookingRoutes } from "./public/public-booking.route.ts";
+import { registerBookingOtpRoutes, registerPublicBookingRoutes, registerVisitChangeRoutes } from "./public/public-booking.route.ts";
+import { createBookingOtpService } from "../services/public/booking-otp.service.ts";
+import { createVisitChangeService } from "../services/public/visit-change.service.ts";
 import { createPublicBookingService } from "../services/public/public-booking.service.ts";
 import { createLabService } from "../services/lab/lab.service.ts";
 import { registerLabRoutes } from "./clinic/lab.route.ts";
@@ -89,13 +92,20 @@ type Services = {
 };
 
 export function registerApiRoutes(app: AppInstance, services: Services) {
-  const actor = (header: string | undefined) => services.auth.requireStaff(header);
+  // Every login except a lab's collector. A collector reaches only /auth/me, its password and the
+  // lab routes, where the service lets it see and update just the visits it is sent on.
+  const anyActor = (header: string | undefined) => services.auth.requireStaff(header);
+  const actor = async (header: string | undefined) => {
+    const staff = await anyActor(header);
+    if (staff.role === "collector") throw new AppError(403, "Collector logins open only the collections screen.");
+    return staff;
+  };
   const adminClinicService = createAdminClinicService(services.doctors);
   const adminAccountService = createAdminAccountService();
 
   const adminClinicCtrl = createAdminClinicController(adminClinicService, actor);
   const adminAccountCtrl = createAdminAccountController(adminAccountService, actor);
-  const authCtrl = createAuthController(services.auth, actor);
+  const authCtrl = createAuthController(services.auth, anyActor);
   const labService = createLabService(services.notifications, services.env.SESSION_SECRET, services.env.API_PUBLIC_URL);
   const settingsCtrl = createSettingsController(services.auth, actor, async (before, after) => {
     await noticeNewlyClosedDays(services.notifications, before, after);
@@ -169,13 +179,15 @@ export function registerApiRoutes(app: AppInstance, services: Services) {
   });
 
   registerReportRoutes(app, createReportService(), actor);
-  registerSyncRoutes(app, actor);
+  registerSyncRoutes(app, anyActor);
   registerClientErrorRoutes(app, actor);
 
   // Public Queue
   registerPublicQueueRoutes(app, publicQueueCtrl);
-  registerPublicBookingRoutes(app, createPublicBookingService(services.booking, services.notifications, labService));
-  registerLabRoutes(app, labService, actor);
+  registerPublicBookingRoutes(app, createPublicBookingService(services.booking, services.notifications, labService, { requirePhoneCheck: true }));
+  registerBookingOtpRoutes(app, createBookingOtpService(services.notifications, { production: services.env.NODE_ENV === "production" }));
+  registerVisitChangeRoutes(app, createVisitChangeService(services.booking, services.notifications));
+  registerLabRoutes(app, labService, anyActor);
   registerPublicPricingRoutes(app, publicPricingCtrl);
 
   // WhatsApp

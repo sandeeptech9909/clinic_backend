@@ -24,7 +24,7 @@ export function createStaffService() {
       assertOwner(staff);
       const clinicId = clinicOf(staff);
       const person = await findStaffById(staffId);
-      if (!person || person.clinicId !== clinicId || person.deletedAt || (person.role !== "doctor" && person.role !== "receptionist")) {
+      if (!person || person.clinicId !== clinicId || person.deletedAt || (person.role !== "doctor" && person.role !== "receptionist" && person.role !== "collector")) {
         throw new AppError(404, "Login not found");
       }
       const password = temporaryPassword();
@@ -46,16 +46,18 @@ export function createStaffService() {
       assertOwner(staff);
       const people = await listClinicStaff(clinicOf(staff));
       return people
-        .filter((person) => person.role === "receptionist")
+        .filter((person) => person.role === "receptionist" || person.role === "collector")
         .map((person) => ({
           id: person.id,
           name: person.name,
           email: person.email,
-          role: "receptionist" as const,
+          role: person.role as "receptionist" | "collector",
         }));
     },
 
-    async createReceptionist(staff: StaffRecord, input: { name: string; email: string; password: string }) {
+    /** A reception login, or for a lab on Pro, a collector who only sees the home visits it is sent on. */
+    async createReceptionist(staff: StaffRecord, input: { name: string; email: string; password: string; role?: "receptionist" | "collector" }) {
+      const role = input.role ?? "receptionist";
       assertOwner(staff);
       const clinicId = clinicOf(staff);
       const clinic = await findClinicById(clinicId);
@@ -64,6 +66,14 @@ export function createStaffService() {
         throw new AppError(403, `Clinic is currently ${clinic.status}. New reception logins are blocked.`);
       }
       const limits = PLAN_LIMITS[clinic.plan || "starter"];
+      if (role === "collector" && clinic.kind !== "lab") throw new AppError(400, "Collector logins are for labs.");
+      if (role === "collector" && !limits.allowHomeCollection) throw new AppError(400, "Collector logins come with home collection on Pro.");
+      if (role === "collector") {
+        const collectors = (await listClinicStaff(clinicId)).filter((person) => person.role === "collector").length;
+        if (collectors >= limits.maxCollectors) {
+          throw new AppError(400, `Your plan includes ${limits.maxCollectors} collector logins. Move to Enterprise for more.`);
+        }
+      }
       if (!limits.allowReceptionistLogins) {
         throw new AppError(
           400,
@@ -79,12 +89,12 @@ export function createStaffService() {
       await insertStaff({
         id,
         clinicId,
-        role: "receptionist",
+        role,
         name: input.name.trim(),
         email,
         passwordHash: hashPassword(input.password),
       });
-      return { id, name: input.name.trim(), email, role: "receptionist" as const };
+      return { id, name: input.name.trim(), email, role };
     },
   };
 }

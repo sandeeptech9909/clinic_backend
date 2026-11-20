@@ -14,6 +14,8 @@ const packRow = z.object({
 
 export const pricingUpdateSchema = z.object({
   plans: z.object({ starter: planRow, pro: planRow, enterprise: planRow }),
+  /** A diagnostic lab's prices for the same plans. Left out: they stay as they are. */
+  labPlans: z.object({ starter: planRow, pro: planRow, enterprise: planRow }).optional(),
   packs: z.array(packRow).length(3),
   marketingCredits: z.number().int().min(1).max(50),
 });
@@ -22,6 +24,7 @@ const publicPlan = planRow.extend({ annualMonthly: z.number(), save: z.number() 
 
 export const publicPricingSchema = z.object({
   plans: z.object({ starter: publicPlan, pro: publicPlan, enterprise: publicPlan }),
+  labPlans: z.object({ starter: publicPlan, pro: publicPlan, enterprise: publicPlan }),
   packs: z.array(packRow),
   marketingCredits: z.number(),
   updatedAt: z.string().nullable(),

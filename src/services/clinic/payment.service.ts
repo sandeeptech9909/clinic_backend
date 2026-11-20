@@ -24,7 +24,7 @@ export async function createPaymentLink(
   returnTo: "onboarding" | "login" = "login",
 ): Promise<string> {
   if (!onlinePaymentAvailable(clinic)) throw new AppError(400, "Online payment is not available for this clinic. Ask ClinicTurn to renew.");
-  const amountPaise = (await planPrice(plan, months)) * 100;
+  const amountPaise = (await planPrice(plan, months, clinic.kind)) * 100;
   const label = plan.charAt(0).toUpperCase() + plan.slice(1);
   return openRazorpayLink(clinic, customer, {
     amountPaise,

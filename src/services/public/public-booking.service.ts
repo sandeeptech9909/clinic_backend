@@ -7,7 +7,11 @@ import { listDoctors } from "../../repositories/doctor.repository.ts";
 import type { createBookingService } from "../clinic/booking.service.ts";
 import type { NotificationService } from "../whatsapp/notification.service.ts";
 import type { LabService } from "../lab/lab.service.ts";
-import { listLabTests } from "../../repositories/lab.repository.ts";
+import { getLabSettings, listLabTests, type LabTest } from "../../repositories/lab.repository.ts";
+import { findPatientsByPhone } from "../../repositories/patient.repository.ts";
+import { maskPhone } from "../../lib/phone.ts";
+import { readPhoneProof, readRebookToken } from "../../lib/rebook-link.ts";
+import { toE164 } from "../../lib/phone.ts";
 
 type BookingService = ReturnType<typeof createBookingService>;
 
@@ -16,7 +20,8 @@ export type PublicBookingInput = {
   visitDate: string;
   firstName: string;
   lastName?: string | null;
-  phone: string;
+  /** Not needed with `rebookToken`: the number comes from the signed link. */
+  phone?: string | null;
   age: number;
   gender?: "male" | "female" | "other" | null;
   guardianName?: string | null;
@@ -26,6 +31,14 @@ export type PublicBookingInput = {
   tests?: string[] | null;
   collection?: "lab" | "home" | null;
   address?: { line: string; pincode: string; landmark?: string | null } | null;
+  /** Labs only: the doctor who sent the patient, if the patient says. */
+  referredBy?: string | null;
+  /** From a "book your new day" link: the WhatsApp number (and family) the link was sent to. */
+  rebookToken?: string | null;
+  /** One of that number's patients; their saved details are used. */
+  patientId?: string | null;
+  /** From the code sent to the WhatsApp number (see the booking OTP service). */
+  phoneProof?: string | null;
   consent: true;
 };
 
@@ -34,7 +47,13 @@ export type PublicBookingInput = {
  * details, and the visit is booked at once, with the confirmation sent on WhatsApp. It works
  * even when the WhatsApp chat bot cannot, because nothing waits on an incoming message.
  */
-export function createPublicBookingService(booking: BookingService, notifications: NotificationService, lab?: LabService) {
+export function createPublicBookingService(
+  booking: BookingService,
+  notifications: NotificationService,
+  lab?: LabService,
+  /** The live API checks every web booking's WhatsApp number with a code (or a link sent to it). */
+  options: { requirePhoneCheck?: boolean } = {},
+) {
   async function openClinic(slug: string) {
     const clinic = await findClinicBySlug(slug.trim().toLowerCase());
     if (!clinic || clinic.deletedAt) throw new AppError(404, "We could not find this clinic. Please scan the QR again or ask the reception.");
@@ -86,18 +105,9 @@ export function createPublicBookingService(booking: BookingService, notification
             ? withDays.filter((row) => row.labCounter && (row.labCounter !== "home" || PLAN_LIMITS[clinic.plan || "starter"].allowHomeCollection))
             : withDays,
         // A lab's test menu: what each costs, how to prepare, and whether it can be done at home.
-        tests:
-          clinic.kind === "lab" && !reason
-            ? (await listLabTests(clinic.id, { activeOnly: true })).map((test) => ({
-                id: test.id,
-                name: test.name,
-                price: test.price,
-                sampleType: test.sampleType,
-                fastingHours: test.fastingHours,
-                reportTime: test.reportTime,
-                homeCollection: test.homeCollection,
-              }))
-            : [],
+        tests: clinic.kind === "lab" && !reason ? publicTests(await listLabTests(clinic.id)) : [],
+        // What home collection costs, so the page can show it before the patient books.
+        homeCollection: clinic.kind === "lab" ? await getLabSettings(clinic.id) : null,
         whatsappLink: clinicBookingLink(clinic),
         pageUrl: clinicBookingPageUrl(clinic),
       };
@@ -114,12 +124,63 @@ export function createPublicBookingService(booking: BookingService, notification
       return { slots: await booking.freeSlots(clinic.id, doctor.id, visitDate) };
     },
 
+    /**
+     * The people already booked from the WhatsApp number a link was sent to, so the page can show
+     * them by name. The number stays masked; a forged, expired or other clinic's link shows nothing.
+     */
+    async knownPatients(slug: string, token: string) {
+      const clinic = await openClinic(slug);
+      const key = readRebookToken(token);
+      if (!key || key.clinicId !== clinic.id) return { patients: [], phoneMasked: null, preferredId: null };
+      const patients = (await findPatientsByPhone(clinic.id, key.phone)).slice(0, 8);
+      return {
+        phoneMasked: maskPhone(key.phone, clinic.country),
+        preferredId: patients.some((row) => row.id === key.patientId) ? key.patientId : (patients[0]?.id ?? null),
+        patients: patients.map((row) => {
+          const [first = row.name, ...rest] = row.name.trim().split(/\s+/);
+          return {
+            id: row.id,
+            firstName: row.firstName?.trim() || first,
+            lastName: row.lastName?.trim() || rest.join(" ") || null,
+            age: row.age ?? null,
+            gender: row.gender ?? null,
+          };
+        }),
+      };
+    },
+
     async book(slug: string, input: PublicBookingInput) {
       const clinic = await openClinic(slug);
       const reason = closedReason(clinic);
       if (reason) throw new AppError(403, reason);
       if (input.consent !== true) throw new AppError(400, "Please agree to the clinic storing your details to book.");
-      const name = [input.firstName, input.lastName ?? ""].map((part) => part.trim()).filter(Boolean).join(" ");
+      // From a "book your new day" link: the number is the one the link went to, and a chosen
+      // family member keeps their saved details.
+      let phone = input.phone?.trim() ?? "";
+      let known: Awaited<ReturnType<typeof findPatientsByPhone>>[number] | undefined;
+      if (input.rebookToken) {
+        const key = readRebookToken(input.rebookToken);
+        if (!key || key.clinicId !== clinic.id) throw new AppError(400, "This link has expired. Please enter the patient's details to book.");
+        phone = key.phone;
+        if (input.patientId) {
+          known = (await findPatientsByPhone(clinic.id, key.phone)).find((row) => row.id === input.patientId);
+          if (!known) throw new AppError(400, "Please choose who the visit is for again.");
+        }
+      }
+      if (phone.replace(/\D/g, "").length < 8) throw new AppError(400, "Enter a WhatsApp number");
+      // A link sent to the number proves it already; otherwise the code sent to it must have been entered.
+      let phoneVerified: boolean | null = input.rebookToken ? true : null;
+      if (!input.rebookToken && (options.requirePhoneCheck || input.phoneProof)) {
+        const proof = readPhoneProof(input.phoneProof);
+        const e164 = toE164(phone.replace(/\D/g, "").replace(/^91(?=\d{10}$)/, ""), clinic.country || "IN");
+        if (!proof || proof.clinicId !== clinic.id || proof.phone !== e164) {
+          throw new AppError(403, "Please verify your WhatsApp number with the code we send, then book.");
+        }
+        phoneVerified = proof.verified;
+      }
+      const firstName = known ? known.firstName?.trim() || known.name.split(/\s+/)[0] || known.name : input.firstName.trim();
+      const lastName = known ? known.lastName?.trim() || known.name.split(/\s+/).slice(1).join(" ") || null : input.lastName?.trim() || null;
+      const name = known ? known.name : [firstName, lastName ?? ""].map((part) => part.trim()).filter(Boolean).join(" ");
       // The day must still be open: the page may have been left open while it filled up or the shift ended.
       const open = await booking.getAvailableDays(clinic.id, input.doctorId, undefined, { forPatients: true });
       if (!open.some((day) => day.date === input.visitDate)) {
@@ -135,7 +196,9 @@ export function createPublicBookingService(booking: BookingService, notification
         if (!counter || counter.labCounter !== (collectionPlace === "home" ? "home" : "visit")) {
           throw new AppError(400, collectionPlace === "home" ? "Choose a home collection time." : "Choose a lab visit time.");
         }
-        labVisit = await lab.buildVisit(clinic, { testIds: input.tests ?? [], collection: collectionPlace, address: input.address ?? null });
+        labVisit = await lab.buildVisit(clinic, { testIds: input.tests ?? [], collection: collectionPlace, address: input.address ?? null, referredBy: input.referredBy ?? null });
+        // The collector plans the route by time: a home collection always has one.
+        if (collectionPlace === "home" && !input.timeSlot) throw new AppError(400, "Choose a home collection time window.");
       }
       if (timeSlot) {
         const offered = await booking.freeSlots(clinic.id, input.doctorId, input.visitDate);
@@ -150,14 +213,16 @@ export function createPublicBookingService(booking: BookingService, notification
         doctorId: input.doctorId,
         visitDate: input.visitDate,
         name,
-        firstName: input.firstName.trim(),
-        lastName: input.lastName?.trim() || null,
-        gender: input.gender ?? null,
-        phone: input.phone,
-        age: input.age,
+        firstName,
+        lastName,
+        gender: known ? (known.gender ?? null) : (input.gender ?? null),
+        phone,
+        age: known ? (known.age ?? input.age) : input.age,
+        patientId: known?.id ?? null,
         guardianName: input.guardianName?.trim() || null,
         source: "web",
         selfBooked: true,
+        phoneVerified,
         consent: true,
         timeSlot,
         // A lab sends its own confirmation, with the tests, price and how to prepare.
@@ -176,7 +241,9 @@ export function createPublicBookingService(booking: BookingService, notification
         await lab.sendBooked(clinic, appointment, labVisit);
       }
       return {
-        lab: labVisit ? { total: labVisit.total, tests: labVisit.tests.map((row) => row.name), collection: labVisit.collection, fastingHours: labVisit.fastingHours } : null,
+        lab: labVisit
+          ? { total: labVisit.total, homeCharge: labVisit.homeCharge ?? 0, tests: labVisit.tests.map((row) => row.name), collection: labVisit.collection, fastingHours: labVisit.fastingHours }
+          : null,
         timeSlot: appointment.timeSlot ?? null,
         tokenNo: appointment.tokenNo,
         visitDate: appointment.visitDate,
@@ -186,4 +253,30 @@ export function createPublicBookingService(booking: BookingService, notification
       };
     },
   };
+}
+
+/**
+ * The lab's menu for patients: packages first, each with the tests inside and what it saves
+ * against booking them one by one. Hidden tests still count inside a package.
+ */
+function publicTests(all: LabTest[]) {
+  const byId = new Map(all.map((row) => [row.id, row]));
+  return all
+    .filter((test) => test.active)
+    .map((test) => {
+      const inside = test.includes.map((id) => byId.get(id)).filter((row): row is LabTest => Boolean(row));
+      const separate = inside.reduce((sum, row) => sum + row.price, 0);
+      return {
+        id: test.id,
+        name: test.name,
+        price: test.price,
+        sampleType: test.sampleType,
+        fastingHours: test.fastingHours,
+        reportTime: test.reportTime,
+        homeCollection: test.homeCollection,
+        includes: inside.map((row) => ({ id: row.id, name: row.name })),
+        saves: inside.length ? Math.max(0, separate - test.price) : 0,
+      };
+    })
+    .sort((a, b) => Number(b.includes.length > 0) - Number(a.includes.length > 0));
 }

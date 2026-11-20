@@ -40,6 +40,13 @@ export const DEFAULT_PRICING: PricingRecord = {
   updatedAt: null,
   updatedBy: null,
 };
+// Labs start on the clinic prices until Admin → Pricing sets their own.
+DEFAULT_PRICING.labPlans = Object.fromEntries(PLANS.map((plan) => [plan, { ...DEFAULT_PRICING.plans[plan] }])) as PricingRecord["plans"];
+
+/** The plans a clinic or a lab pays for. */
+export function plansFor(pricing: PricingRecord, kind: "clinic" | "lab" | null | undefined): PricingRecord["plans"] {
+  return kind === "lab" && pricing.labPlans ? pricing.labPlans : pricing.plans;
+}
 
 /** Prices change rarely; a short cache keeps every booking from reading them. */
 const TTL_MS = 30_000;
@@ -53,6 +60,10 @@ export async function currentPricing(): Promise<PricingRecord> {
   const value: PricingRecord = stored
     ? {
         plans: Object.fromEntries(PLANS.map((plan) => [plan, { ...DEFAULT_PRICING.plans[plan], ...stored.plans?.[plan] }])) as PricingRecord["plans"],
+        // A lab price not set yet follows the clinic price for that plan.
+        labPlans: Object.fromEntries(
+          PLANS.map((plan) => [plan, { ...DEFAULT_PRICING.plans[plan], ...stored.plans?.[plan], ...stored.labPlans?.[plan] }]),
+        ) as PricingRecord["plans"],
         packs: DEFAULT_PRICING.packs.map((pack) => ({ ...pack, ...stored.packs?.find((row) => row.id === pack.id), id: pack.id })),
         marketingCredits: stored.marketingCredits ?? DEFAULT_PRICING.marketingCredits,
         updatedAt: stored.updatedAt,
@@ -68,13 +79,13 @@ export function clearPricingCache() {
   categories = null;
 }
 
-export async function planPrice(plan: ClinicPlan, months: BillingPeriodMonths) {
-  const pricing = await currentPricing();
-  return months === 12 ? pricing.plans[plan].annual : pricing.plans[plan].monthly;
+export async function planPrice(plan: ClinicPlan, months: BillingPeriodMonths, kind: "clinic" | "lab" = "clinic") {
+  const plans = plansFor(await currentPricing(), kind);
+  return months === 12 ? plans[plan].annual : plans[plan].monthly;
 }
 
-export async function monthlyMessages(plan: ClinicPlan) {
-  return (await currentPricing()).plans[plan].messages;
+export async function monthlyMessages(plan: ClinicPlan, kind: "clinic" | "lab" = "clinic") {
+  return plansFor(await currentPricing(), kind)[plan].messages;
 }
 
 export async function creditPack(id: CreditPackId) {
@@ -127,10 +138,10 @@ export async function templateCreditCost(template: string) {
 /** The public price list: what the landing page and the clinic app show. */
 export async function publicPricing() {
   const pricing = await currentPricing();
-  return {
-    plans: Object.fromEntries(
+  const shown = (plans: PricingRecord["plans"]) =>
+    Object.fromEntries(
       PLANS.map((plan) => {
-        const row = pricing.plans[plan];
+        const row = plans[plan];
         return [
           plan,
           {
@@ -140,7 +151,10 @@ export async function publicPricing() {
           },
         ];
       }),
-    ) as Record<ClinicPlan, PricingRecord["plans"][ClinicPlan] & { annualMonthly: number; save: number }>,
+    ) as Record<ClinicPlan, PricingRecord["plans"][ClinicPlan] & { annualMonthly: number; save: number }>;
+  return {
+    plans: shown(pricing.plans),
+    labPlans: shown(plansFor(pricing, "lab")),
     packs: pricing.packs,
     marketingCredits: pricing.marketingCredits,
     updatedAt: pricing.updatedAt,
@@ -158,17 +172,21 @@ export function createPricingService() {
 
     async update(
       staff: StaffRecord,
-      input: { plans: PricingRecord["plans"]; packs: PricingRecord["packs"]; marketingCredits: number },
+      input: { plans: PricingRecord["plans"]; labPlans?: PricingRecord["plans"]; packs: PricingRecord["packs"]; marketingCredits: number },
     ) {
       requireSuperadmin(staff);
-      for (const plan of PLANS) {
-        const row = input.plans[plan];
-        if (!row) throw new AppError(400, `Missing ${plan} prices`);
-        if (row.annual > row.monthly * 12) throw new AppError(400, `The yearly ${plan} price is more than 12 months`);
+      for (const [who, list] of [["clinic", input.plans], ["lab", input.labPlans]] as const) {
+        if (!list) continue;
+        for (const plan of PLANS) {
+          const row = list[plan];
+          if (!row) throw new AppError(400, `Missing ${who} ${plan} prices`);
+          if (row.annual > row.monthly * 12) throw new AppError(400, `The yearly ${who} ${plan} price is more than 12 months`);
+        }
+        if (list.starter.monthly > list.pro.monthly || list.pro.monthly > list.enterprise.monthly) {
+          throw new AppError(400, `${who === "lab" ? "Lab plans" : "Plans"} must cost more as they grow: Starter ≤ Pro ≤ Enterprise`);
+        }
       }
-      if (input.plans.starter.monthly > input.plans.pro.monthly || input.plans.pro.monthly > input.plans.enterprise.monthly) {
-        throw new AppError(400, "Plans must cost more as they grow: Starter ≤ Pro ≤ Enterprise");
-      }
+      if (!input.labPlans) input = { ...input, labPlans: (await currentPricing()).labPlans };
       for (const pack of input.packs) {
         if (!CREDIT_PACKS.some((row) => row.id === pack.id)) throw new AppError(400, "Unknown credit pack");
         // Never sell a credit for less than the Meta Utility message it pays for.

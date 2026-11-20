@@ -1,7 +1,7 @@
 import { isSharedWhatsAppPhone } from "../../lib/whatsapp-line.ts";
 import { createHmac, randomUUID } from "node:crypto";
 import { safeEqual } from "../../lib/crypto.ts";
-import { currentPricing } from "../pricing/pricing.service.ts";
+import { currentPricing, plansFor } from "../pricing/pricing.service.ts";
 import {
   PLAN_LIMITS,
   TRIAL_DAYS,
@@ -143,6 +143,9 @@ export function createAuthService(secret: string) {
         if (staff.role === "receptionist" && !PLAN_LIMITS[clinic?.plan || "starter"].allowReceptionistLogins) {
           throw new AppError(403, "Reception logins need Pro or Enterprise. This clinic is on Starter.");
         }
+        if (staff.role === "collector" && (clinic?.kind !== "lab" || !PLAN_LIMITS[clinic.plan || "starter"].allowHomeCollection)) {
+          throw new AppError(403, "Collector logins need a lab on Pro or Enterprise.");
+        }
         if (await hasDeliveredPendingVerification(staff.id)) {
           throw new AppError(403, "Verify the clinic email before signing in. Open the link we sent, or send a new one from registration.");
         }
@@ -187,13 +190,16 @@ export function createAuthService(secret: string) {
         if (staff.role === "receptionist" && !PLAN_LIMITS[clinic.plan || "starter"].allowReceptionistLogins) {
           throw new AppError(403, "Reception logins need Pro or Enterprise. This clinic is on Starter.");
         }
+        if (staff.role === "collector" && (clinic.kind !== "lab" || !PLAN_LIMITS[clinic.plan || "starter"].allowHomeCollection)) {
+          throw new AppError(403, "Collector logins need a lab on Pro or Enterprise.");
+        }
       }
       return staff;
     },
     publicStaff,
     async changePassword(staff: StaffRecord, currentPassword: string, nextPassword: string) {
       // Reception cannot self-serve passwords — the owner resets from Team and shares the new one.
-      if (staff.role === "receptionist") {
+      if (staff.role === "receptionist" || staff.role === "collector") {
         throw new AppError(403, "Reception cannot change password. Ask the clinic owner to reset your login from Team.");
       }
       if (currentPassword === nextPassword) {
@@ -215,7 +221,7 @@ export function createAuthService(secret: string) {
         return { ok: true as const };
       }
       // Owner and doctor may email-reset. Reception must ask the owner (Team → Reset login).
-      if (staff.role === "receptionist") {
+      if (staff.role === "receptionist" || staff.role === "collector") {
         throw new AppError(
           403,
           "Reception logins cannot reset password by email. Ask the clinic owner to reset your login from Team.",
@@ -240,7 +246,7 @@ export function createAuthService(secret: string) {
       if (!staffId) throw new AppError(400, "This reset link is invalid or has expired");
       const staff = await findStaffById(staffId);
       if (!staff) throw new AppError(400, "This reset link is invalid or has expired");
-      if (staff.role === "receptionist") {
+      if (staff.role === "receptionist" || staff.role === "collector") {
         throw new AppError(
           403,
           "Reception logins cannot reset password by email. Ask the clinic owner to reset your login from Team.",
@@ -756,23 +762,24 @@ export function createAuthService(secret: string) {
           allowChooseAutomation: limits.allowChooseAutomation,
           allowReports: limits.allowReports,
           allowHomeCollection: limits.allowHomeCollection,
+          maxCollectors: limits.maxCollectors,
           allowStaffInbox: limits.allowStaffInbox,
           allowReceptionistLogins: limits.allowReceptionistLogins,
-          monthlyPrice: pricing.plans[clinic.plan || "starter"].monthly,
+          monthlyPrice: plansFor(pricing, clinic.kind)[clinic.plan || "starter"].monthly,
           planPrices: {
-            starter: pricing.plans.starter.monthly,
-            pro: pricing.plans.pro.monthly,
-            enterprise: pricing.plans.enterprise.monthly,
+            starter: plansFor(pricing, clinic.kind).starter.monthly,
+            pro: plansFor(pricing, clinic.kind).pro.monthly,
+            enterprise: plansFor(pricing, clinic.kind).enterprise.monthly,
           },
           planAnnualPrices: {
-            starter: pricing.plans.starter.annual,
-            pro: pricing.plans.pro.annual,
-            enterprise: pricing.plans.enterprise.annual,
+            starter: plansFor(pricing, clinic.kind).starter.annual,
+            pro: plansFor(pricing, clinic.kind).pro.annual,
+            enterprise: plansFor(pricing, clinic.kind).enterprise.annual,
           },
           planMessages: {
-            starter: pricing.plans.starter.messages,
-            pro: pricing.plans.pro.messages,
-            enterprise: pricing.plans.enterprise.messages,
+            starter: plansFor(pricing, clinic.kind).starter.messages,
+            pro: plansFor(pricing, clinic.kind).pro.messages,
+            enterprise: plansFor(pricing, clinic.kind).enterprise.messages,
           },
           lastPaymentAt: clinic.lastPaymentAt,
           lastPaymentPlan: clinic.lastPaymentPlan,

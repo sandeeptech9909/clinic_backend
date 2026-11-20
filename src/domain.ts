@@ -1,4 +1,5 @@
-export type Role = "owner" | "receptionist" | "doctor" | "superadmin";
+/** A collector is a lab login that only sees and updates the home collections it is sent on. */
+export type Role = "owner" | "receptionist" | "doctor" | "collector" | "superadmin";
 export type ApptStatus = "booked" | "arrived" | "in_consultation" | "done" | "no_show" | "cancelled";
 export type ApptSource = "whatsapp" | "walkin" | "web";
 
@@ -118,6 +119,8 @@ export type PlanLimits = {
   allowReports: boolean;
   /** Labs: sample collection at the patient's home, with collectors assigned to each visit. */
   allowHomeCollection: boolean;
+  /** Lab collector logins (home sample collection staff). */
+  maxCollectors: number;
 };
 
 /** Default monthly prices. The live prices are in the pricing store (Admin → Pricing). */
@@ -146,6 +149,7 @@ export const PLAN_LIMITS: Record<ClinicPlan, PlanLimits> = {
     allowChooseAutomation: false,
     allowReports: false,
     allowHomeCollection: false,
+    maxCollectors: 0,
   },
   pro: {
     label: "Pro",
@@ -167,6 +171,7 @@ export const PLAN_LIMITS: Record<ClinicPlan, PlanLimits> = {
     allowChooseAutomation: true,
     allowReports: false,
     allowHomeCollection: true,
+    maxCollectors: 3,
   },
   enterprise: {
     label: "Enterprise",
@@ -186,6 +191,7 @@ export const PLAN_LIMITS: Record<ClinicPlan, PlanLimits> = {
     allowChooseAutomation: true,
     allowReports: true,
     allowHomeCollection: true,
+    maxCollectors: 25,
   },
 };
 

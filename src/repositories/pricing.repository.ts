@@ -5,6 +5,8 @@ export type PlanPrice = { monthly: number; annual: number; messages: number };
 
 export type PricingRecord = {
   plans: Record<ClinicPlan, PlanPrice>;
+  /** A diagnostic lab's own prices for the same three plans. Missing: the clinic prices. */
+  labPlans?: Record<ClinicPlan, PlanPrice>;
   packs: Array<{ id: CreditPackId; credits: number; priceInr: number }>;
   marketingCredits: number;
   updatedAt: string | null;

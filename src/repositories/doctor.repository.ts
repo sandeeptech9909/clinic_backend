@@ -167,8 +167,9 @@ export async function insertDoctorForStaff(input: {
       specialty: input.specialty,
       avgConsultMinutes: input.avgConsultMinutes ?? 8,
       isActive: input.isActive ?? true,
-      // A new doctor starts off duty: patients book them once they go on duty from their own login.
-      onDuty: false,
+      // A new doctor starts on duty, so a clinic can take bookings as soon as the doctor has hours.
+      // Their hours still limit when patients can book; off duty is for leave or rounds.
+      onDuty: true,
       whatsappPhone: input.whatsappPhone ?? null,
       qualification: input.qualification ?? null,
       experienceYears: input.experienceYears ?? null,
@@ -209,7 +210,8 @@ export async function insertDoctor(input: {
       specialty: input.specialty,
       avgConsultMinutes: input.avgConsultMinutes,
       isActive: true,
-      onDuty: false,
+      // Lab counters and doctors added by admin start on duty too; only the hours limit booking.
+      onDuty: true,
       whatsappPhone: input.whatsappPhone ?? null,
       qualification: input.qualification ?? null,
       experienceYears: input.experienceYears ?? null,

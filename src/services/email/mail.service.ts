@@ -501,14 +501,14 @@ export async function sendLoginResetEmail(input: {
   clinicName: string;
   password: string;
   loginUrl: string;
-  role?: "doctor" | "receptionist";
+  role?: "doctor" | "receptionist" | "collector";
 }): Promise<boolean> {
   const name = singleLine(input.name);
   const clinicName = singleLine(input.clinicName);
   const subject = `Your ${clinicName} login was reset`;
   // Reception cannot self-serve a new password — they keep using what the owner issued.
   const afterSignIn =
-    input.role === "receptionist"
+    input.role === "receptionist" || input.role === "collector"
       ? "Use this password to sign in. If you need a new one later, ask the clinic owner."
       : "Sign in, then set your own password from My profile.";
   const html = `

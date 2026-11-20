@@ -9,7 +9,7 @@ const receptionistSchema = z.object({
   id: z.string(),
   name: z.string(),
   email: z.string(),
-  role: z.literal("receptionist"),
+  role: z.enum(["receptionist", "collector"]),
 });
 
 export function registerStaffRoutes(app: AppInstance, controller: StaffController) {
@@ -27,6 +27,7 @@ export function registerStaffRoutes(app: AppInstance, controller: StaffControlle
           name: z.string().trim().min(2).max(120),
           email: emailField,
           password: z.string().min(8).max(128),
+          role: z.enum(["receptionist", "collector"]).optional(),
         }),
         response: { 200: receptionistSchema },
       },

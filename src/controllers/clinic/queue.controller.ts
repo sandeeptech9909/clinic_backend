@@ -42,6 +42,7 @@ export function createQueueController(queue: QueueService, booking: BookingServi
         vitals?: PatientVitals | null;
       },
     ) => queue.walkIn(await actor(header), body),
+    remindNext: async (header: string | undefined, appointmentId: string) => queue.remindNext(await actor(header), appointmentId),
     setStatus: async (header: string | undefined, appointmentId: string, status: ApptStatus) =>
       queue.setStatus(await actor(header), appointmentId, status),
     cancelVisit: async (header: string | undefined, appointmentId: string) => {
@@ -74,7 +75,7 @@ export function createQueueController(queue: QueueService, booking: BookingServi
       queue.delay(await actor(header), doctorId, minutes),
     nextPatient: async (header: string | undefined, doctorId: string) =>
       queue.nextPatient(await actor(header), doctorId),
-    pauseQueue: async (header: string | undefined, doctorId: string, body: { paused: boolean; finishCurrent?: boolean; note?: string | null }) =>
+    pauseQueue: async (header: string | undefined, doctorId: string, body: { paused: boolean; finishCurrent?: boolean; note?: string | null; backInMinutes?: number | null }) =>
       queue.pauseQueue(await actor(header), doctorId, body),
     finishWithFollowUp: async (
       header: string | undefined,

@@ -27,7 +27,7 @@ import { requireSuperadmin } from "../admin/admin-clinic.service.ts";
 /** Below this share of the monthly allowance, with no bought credits, the owner hears once. */
 const LOW_SHARE = 0.2;
 
-type CreditClinic = Pick<ClinicRecord, "id" | "plan" | "timezone">;
+type CreditClinic = Pick<ClinicRecord, "id" | "plan" | "timezone"> & { kind?: ClinicRecord["kind"] };
 
 function monthOf(clinic: CreditClinic) {
   return getClinicToday(clinic.timezone || "Asia/Kolkata").slice(0, 7);
@@ -35,7 +35,7 @@ function monthOf(clinic: CreditClinic) {
 
 async function balance(clinic: CreditClinic) {
   const month = monthOf(clinic);
-  const allowance = await monthlyMessages(clinic.plan || "starter");
+  const allowance = await monthlyMessages(clinic.plan || "starter", clinic.kind);
   const state = creditsForMonth(await readCredits(clinic.id), month);
   const planLeft = Math.max(0, allowance - state.used);
   return { month, allowance, state, planLeft, available: planLeft + state.extra };

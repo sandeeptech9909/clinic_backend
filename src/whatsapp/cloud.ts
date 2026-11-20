@@ -1,4 +1,5 @@
 import {
+  fallbackParams,
   TEMPLATE_SEND_FALLBACKS,
   logicalTemplateName,
   resolveTemplateName,
@@ -28,12 +29,13 @@ export class WhatsAppSendError extends Error {
 }
 
 function templateCandidates(name: string): string[] {
-  // Queued rows already store the Meta name (live or *_pro). Only live names get legacy fallbacks.
+  // Queued rows already store the Meta name (live or *_pro). Live names get their legacy fallbacks;
+  // a redesigned *_pro name falls back to the previous approved *_pro (same values).
   const primary = name.trim();
   const logical = logicalTemplateName(primary);
-  const extras = primary === logical || primary === resolveTemplateName(logical)
+  const extras = TEMPLATE_SEND_FALLBACKS[primary] ?? (primary === logical || primary === resolveTemplateName(logical)
     ? TEMPLATE_SEND_FALLBACKS[logical] ?? []
-    : [];
+    : []);
   return [primary, ...extras.filter((item) => item !== primary)];
 }
 
@@ -42,29 +44,35 @@ export function createCloudProvider(input: { token: string; phoneNumberId: strin
     async send(message: OutboundMessage) {
       const senderPhoneId = message.fromPhoneNumberId || input.phoneNumberId;
       if (message.templateName && message.upgrade) {
-        for (const language of TEMPLATE_LANGUAGES) {
-          try {
-            const sent = await post(
-              input.token,
-              senderPhoneId,
-              templateBody({ ...message, templateName: message.upgrade.templateName, templateParams: message.upgrade.templateParams }, language),
-            );
-            return { ...sent, templateUsed: message.upgrade.templateName };
-          } catch (error) {
-            // Not approved yet (or refused for this language): the live template below still goes out.
-            if (!(error instanceof WhatsAppSendError) || error.status >= 500 || error.status === 0) throw error;
+        // The professional version, then the previous approved one while a redesign waits for Meta.
+        for (const upgradeName of templateCandidates(message.upgrade.templateName)) {
+          for (const language of TEMPLATE_LANGUAGES) {
+            try {
+              const sent = await post(
+                input.token,
+                senderPhoneId,
+                templateBody({ ...message, templateName: upgradeName, templateParams: message.upgrade.templateParams }, language),
+              );
+              return { ...sent, templateUsed: upgradeName };
+            } catch (error) {
+              // Not approved yet (or refused for this language): the live template below still goes out.
+              if (!(error instanceof WhatsAppSendError) || error.status >= 500 || error.status === 0) throw error;
+            }
           }
         }
       }
       if (message.templateName) {
         let lastMissing: WhatsAppSendError | undefined;
         for (const templateName of templateCandidates(message.templateName)) {
+          const templateParams = templateName === message.templateName ? (message.templateParams ?? []) : fallbackParams(message.templateName, templateName, message.templateParams ?? []);
+          // A fallback that cannot say the same thing truthfully is skipped.
+          if (!templateParams) continue;
           for (const language of TEMPLATE_LANGUAGES) {
             try {
               return await post(
                 input.token,
                 senderPhoneId,
-                templateBody({ ...message, templateName }, language),
+                templateBody({ ...message, templateName, templateParams }, language),
               );
             } catch (error) {
               if (error instanceof WhatsAppSendError && error.metaCode && MISSING_TEMPLATE.has(error.metaCode)) {
@@ -117,7 +125,13 @@ export function templateBody(message: OutboundMessage, language: string) {
       name: message.templateName,
       language: { code: language },
       ...(parameters.length > 0
-        ? { components: [{ type: "body", parameters }] }
+        ? {
+            components: [
+              { type: "body", parameters },
+              // A one-time code also goes on the template's Copy code button.
+              ...(message.otpCode ? [{ type: "button", sub_type: "url", index: "0", parameters: [{ type: "text", text: message.otpCode }] }] : []),
+            ],
+          }
         : {}),
     },
   };

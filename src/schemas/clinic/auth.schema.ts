@@ -13,7 +13,7 @@ export const staffSchema = z.object({
   id: z.string(),
   name: z.string(),
   email: z.string().email(),
-  role: z.enum(["owner", "receptionist", "doctor", "superadmin"]),
+  role: z.enum(["owner", "receptionist", "doctor", "collector", "superadmin"]),
   clinicId: z.string().nullable(),
   doctorId: z.string().nullable(),
 });
@@ -134,6 +134,7 @@ export const settingsResponseSchema = staffSchema.extend({
       allowChooseAutomation: z.boolean().default(false),
       allowReports: z.boolean().default(false),
       allowHomeCollection: z.boolean().default(false),
+      maxCollectors: z.number().default(0),
       allowStaffInbox: z.boolean().default(false),
       allowReceptionistLogins: z.boolean().default(false),
       monthlyPrice: z.number().default(2499),

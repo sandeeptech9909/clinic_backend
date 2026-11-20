@@ -103,6 +103,22 @@ type Messages = {
   /** The whole visit in one message, sent in the chat instead of a separate template. */
   bookedCard: (visit: ChatVisit) => string;
   movedCard: (visit: ChatVisit) => string;
+  /** Change date or time: what to change, then the free times. */
+  rescheduleAsk: (visit: string, time: string | null) => string;
+  sameDayTime: string;
+  anotherDay: string;
+  anyTimeQueue: string;
+  timePrompt: (day: string, current: string | null) => string;
+  dayTimePrompt: (day: string) => string;
+  timeHint: string;
+  noOtherTime: (day: string) => string;
+  timeChanged: (visit: ChatVisit) => string;
+  checkedInTime: string;
+  pickFromList: string;
+  slotTakenNow: string;
+  slotNotOffered: string;
+  changeLink: (visit: string, time: string | null, link: string) => string;
+  futureOnly: string;
 };
 
 export type ChatVisit = { patient: string; doctor: string; date: string; time: string | null; queueNo: number; link: string; was?: string | null };
@@ -153,8 +169,8 @@ const messages: Record<BotLanguage, Messages> = {
     cancelOption: (queueNo) => `Cancel queue no. ${queueNo}`,
     cancelKeep: "Keep my visit",
     cancelKept: "OK, nothing was cancelled. Your visit stays booked.",
-    changePrompt: (visit) => `*Change date*\n\nMoving: ${visit}\n\nChoose the new day. Tap a day below.`,
-    changePick: (visits) => `*Change date*\n\nWhich visit would you like to move?\n\n${visits}`,
+    changePrompt: (visit) => `*Choose a new day*\n\nMoving: ${visit}\n\nTap a day below. You choose the time next.`,
+    changePick: (visits) => `*Change date or time*\n\nWhich visit would you like to change?\n\n${visits}`,
     changeConfirm: (visit) =>
       `*Change date*\n\n${visit}\n\nTo change the date, this visit is cancelled first so its place is free. Then you book your new day and time from a link we send you.\n\nGo ahead?`,
     changeYes: "Yes, change date",
@@ -177,7 +193,7 @@ const messages: Record<BotLanguage, Messages> = {
     actions: {
       book: "Book a visit",
       status: "My visit",
-      change: "Change date",
+      change: "Change date or time",
       cancel: "Cancel visit",
       location: "Clinic location",
       timings: "Clinic timings",
@@ -188,7 +204,7 @@ const messages: Record<BotLanguage, Messages> = {
     actionHints: {
       book: "A new visit for anyone in the family",
       status: "Queue number and status",
-      change: "Move a visit to another day",
+      change: "Another day or time for a visit",
       cancel: "Cancel a booked visit",
       location: "Address and map",
       timings: "When the clinic is open",
@@ -210,6 +226,24 @@ const messages: Record<BotLanguage, Messages> = {
     alreadyThatDay: "This patient already has a visit with this doctor on that day. Please choose a different day.",
     slotDropped: "Your earlier time is taken on the new day, so you will be seen in queue order.",
     confirmedComing: "*Thank you for confirming* ✅\n\nWe will see you at your visit. Please show your queue number at the desk.",
+    rescheduleAsk: (visit, time) =>
+      `*Change date or time*\n\n${visit}\nTime: ${time ?? "in queue order"}\n\nWhat would you like to change? Your visit stays booked until you pick the new one.`,
+    sameDayTime: "Other time, same day",
+    anotherDay: "Another day",
+    anyTimeQueue: "Any time (join queue)",
+    timePrompt: (day, current) => `*Choose a new time*\n\n${day} · now ${current ?? "in queue order"}\n\nThese times are free. Your queue number stays the same.`,
+    dayTimePrompt: (day) => `*Choose a time on ${day}*\n\nThese times are free. Or join the queue and come any time.`,
+    timeHint: "Or type a time, like *11:30* or *5 pm*.",
+    noOtherTime: (day) => `No other time is free on ${day}. You can pick another day, or keep your visit as it is.`,
+    timeChanged: (v) =>
+      `*Time changed* ✅\n\nPatient: ${v.patient}\nDoctor: ${v.doctor}\nDate: ${v.date}\nNew time: ${v.time ?? "in queue order"}${v.was ? `\nEarlier time: ${v.was}` : ""}\nQueue number: ${v.queueNo} (same as before)\n\nLive queue:\n${v.link}`,
+    checkedInTime: "You are already checked in at the clinic, so the time cannot be changed here. Please ask the desk.",
+    pickFromList: "Please tap one of the choices above, or type a time like 11:30.",
+    slotTakenNow: "That time was just taken by someone else. Please choose another time.",
+    slotNotOffered: "That time is not free. Please choose one of the times above.",
+    changeLink: (visit, time, link) =>
+      `*Change date or time*\n\n${visit}\nTime: ${time ?? "in queue order"}\n\nPick your new day and a free time here. Your visit stays booked until you confirm the new one:\n${link}`,
+    futureOnly: "Please choose a day after today.",
   },
   hi: {
     chooseDoctor: "*विज़िट बुक करें*\n\nआप किस डॉक्टर से मिलना चाहते हैं?",
@@ -254,8 +288,8 @@ const messages: Record<BotLanguage, Messages> = {
     cancelOption: (queueNo) => `कतार नं. ${queueNo} रद्द करें`,
     cancelKeep: "विज़िट रहने दें",
     cancelKept: "ठीक है, कुछ रद्द नहीं हुआ। आपकी विज़िट बुक है।",
-    changePrompt: (visit) => `*तारीख बदलें*\n\nबदल रहे हैं: ${visit}\n\nनया दिन चुनें। नीचे दिन पर टैप करें।`,
-    changePick: (visits) => `*तारीख बदलें*\n\nकौन-सी विज़िट बदलनी है?\n\n${visits}`,
+    changePrompt: (visit) => `*नया दिन चुनें*\n\nबदल रहे हैं: ${visit}\n\nनीचे दिन पर टैप करें। समय अगले कदम में चुनें।`,
+    changePick: (visits) => `*तारीख या समय बदलें*\n\nकौन-सी विज़िट बदलनी है?\n\n${visits}`,
     changeConfirm: (visit) =>
       `*तारीख बदलें*\n\n${visit}\n\nतारीख बदलने के लिए पहले यह विज़िट रद्द होगी ताकि जगह खाली हो जाए। फिर हम जो लिंक भेजेंगे, उससे नया दिन और समय बुक करें।\n\nआगे बढ़ें?`,
     changeYes: "हाँ, तारीख बदलें",
@@ -276,7 +310,7 @@ const messages: Record<BotLanguage, Messages> = {
     actions: {
       book: "विज़िट बुक करें",
       status: "मेरी विज़िट",
-      change: "तारीख बदलें",
+      change: "तारीख या समय बदलें",
       cancel: "विज़िट रद्द करें",
       location: "क्लिनिक का पता",
       timings: "क्लिनिक का समय",
@@ -287,7 +321,7 @@ const messages: Record<BotLanguage, Messages> = {
     actionHints: {
       book: "परिवार में किसी के लिए नई विज़िट",
       status: "कतार नंबर और स्थिति",
-      change: "विज़िट दूसरे दिन करें",
+      change: "विज़िट का दिन या समय बदलें",
       cancel: "बुक की गई विज़िट रद्द करें",
       location: "पता और मैप",
       timings: "क्लिनिक कब खुला है",
@@ -309,6 +343,24 @@ const messages: Record<BotLanguage, Messages> = {
     alreadyThatDay: "इस मरीज़ की उस दिन इसी डॉक्टर के साथ पहले से विज़िट है। कृपया दूसरा दिन चुनें।",
     slotDropped: "नए दिन पर आपका पुराना समय खाली नहीं है, इसलिए आपको कतार के क्रम में देखा जाएगा।",
     confirmedComing: "*पुष्टि के लिए धन्यवाद* ✅\n\nविज़िट पर मिलते हैं। डेस्क पर अपना कतार नंबर बताएँ।",
+    rescheduleAsk: (visit, time) =>
+      `*तारीख या समय बदलें*\n\n${visit}\nसमय: ${time ?? "कतार के क्रम में"}\n\nक्या बदलना है? नई चुनने तक आपकी विज़िट बुक रहेगी।`,
+    sameDayTime: "उसी दिन दूसरा समय",
+    anotherDay: "दूसरा दिन",
+    anyTimeQueue: "कोई भी समय (कतार)",
+    timePrompt: (day, current) => `*नया समय चुनें*\n\n${day} · अभी ${current ?? "कतार के क्रम में"}\n\nये समय खाली हैं। आपका कतार नंबर वही रहेगा।`,
+    dayTimePrompt: (day) => `*${day} का समय चुनें*\n\nये समय खाली हैं। या कतार में जुड़ें और कभी भी आएँ।`,
+    timeHint: "या समय लिखें, जैसे *11:30* या *5 pm*।",
+    noOtherTime: (day) => `${day} को कोई और समय खाली नहीं है। आप दूसरा दिन चुन सकते हैं, या विज़िट जैसी है वैसी रहने दें।`,
+    timeChanged: (v) =>
+      `*समय बदल गया* ✅\n\nमरीज़: ${v.patient}\nडॉक्टर: ${v.doctor}\nतारीख: ${v.date}\nनया समय: ${v.time ?? "कतार के क्रम में"}${v.was ? `\nपहले का समय: ${v.was}` : ""}\nकतार नंबर: ${v.queueNo} (पहले जैसा)\n\nलाइव कतार:\n${v.link}`,
+    checkedInTime: "आप क्लिनिक में चेक-इन कर चुके हैं, इसलिए समय यहाँ नहीं बदल सकता। कृपया डेस्क से कहें।",
+    pickFromList: "कृपया ऊपर दिए विकल्प पर टैप करें, या समय लिखें जैसे 11:30।",
+    slotTakenNow: "वह समय अभी किसी और ने ले लिया। कृपया दूसरा समय चुनें।",
+    slotNotOffered: "वह समय खाली नहीं है। कृपया ऊपर दिए समय में से चुनें।",
+    changeLink: (visit, time, link) =>
+      `*तारीख या समय बदलें*\n\n${visit}\nसमय: ${time ?? "कतार के क्रम में"}\n\nयहाँ नया दिन और खाली समय चुनें। नया पक्का होने तक आपकी विज़िट बुक रहेगी:\n${link}`,
+    futureOnly: "कृपया आज के बाद का दिन चुनें।",
   },
 };
 
@@ -375,6 +427,11 @@ const KEYWORDS: Record<string, BotKeyword> = {
   "રદ": "cancel",
   change: "change",
   "change date": "change",
+  "change time": "change",
+  "change date or time": "change",
+  "change date/time": "change",
+  reschedule: "change",
+  "समय बदलें": "change",
   "बदलें": "change",
   "બદલો": "change",
   rebook: "rebook",

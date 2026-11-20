@@ -120,6 +120,13 @@ export function registerQueueRoutes(app: AppInstance, controller: QueueControlle
     async (request) => controller.setStatus(request.headers.authorization, request.params.appointmentId, request.body.status),
   );
 
+  // "You are next": asks a waiting patient on WhatsApp to come in now. Once per visit.
+  app.post(
+    "/appointments/:appointmentId/remind",
+    { schema: { params: z.object({ appointmentId: z.string().max(64) }), response: { 200: z.object({ ok: z.literal(true), alreadySent: z.boolean() }) } } },
+    async (request) => controller.remindNext(request.headers.authorization, request.params.appointmentId),
+  );
+
   app.post(
     "/appointments/:appointmentId/cancel",
     { schema: { params: z.object({ appointmentId: z.string() }), response: { 200: okResponseSchema } } },
@@ -159,8 +166,14 @@ export function registerQueueRoutes(app: AppInstance, controller: QueueControlle
     {
       schema: {
         params: z.object({ doctorId: z.string() }),
-        body: z.object({ paused: z.boolean(), finishCurrent: z.boolean().optional(), note: z.string().max(80).nullable().optional() }),
-        response: { 200: z.object({ ok: z.literal(true), paused: z.boolean() }) },
+        body: z.object({
+          paused: z.boolean(),
+          finishCurrent: z.boolean().optional(),
+          note: z.string().max(80).nullable().optional(),
+          /** How long until the doctor is back, told to the waiting patients; null: not sure. */
+          backInMinutes: z.number().int().min(5).max(240).nullable().optional(),
+        }),
+        response: { 200: z.object({ ok: z.literal(true), paused: z.boolean(), told: z.number() }) },
       },
     },
     async (request) => controller.pauseQueue(request.headers.authorization, request.params.doctorId, request.body),

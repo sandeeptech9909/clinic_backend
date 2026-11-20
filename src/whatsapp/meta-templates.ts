@@ -64,7 +64,17 @@ function templateComponents(input: {
   body: string;
   examples: string[];
   buttons?: CatalogButton[];
+  category?: TemplateCategory;
 }) {
+  // A one-time code: Meta's own wording with the safety line, an expiry, and a Copy code button.
+  if (input.category === "AUTHENTICATION") {
+    const otp = input.buttons?.find((button) => button.type === "OTP");
+    return [
+      { type: "BODY", add_security_recommendation: true },
+      { type: "FOOTER", code_expiration_minutes: 10 },
+      { type: "BUTTONS", buttons: [{ type: "OTP", otp_type: "COPY_CODE", text: (otp?.text ?? "Copy code").slice(0, 25) }] },
+    ];
+  }
   const components: Array<Record<string, unknown>> = [
     {
       type: "BODY",
@@ -76,9 +86,9 @@ function templateComponents(input: {
     components.push({
       type: "BUTTONS",
       buttons: input.buttons.map((button) =>
-        button.type === "QUICK_REPLY"
-          ? { type: "QUICK_REPLY", text: button.text.slice(0, 25) }
-          : { type: "URL", text: button.text.slice(0, 25), url: button.url },
+        button.type === "URL"
+          ? { type: "URL", text: button.text.slice(0, 25), url: button.url }
+          : { type: "QUICK_REPLY", text: button.text.slice(0, 25) },
       ),
     });
   }

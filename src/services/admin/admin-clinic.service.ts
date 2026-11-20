@@ -88,7 +88,11 @@ export function createAdminClinicService(doctors?: ReturnType<typeof createDocto
     },
     async doctors(staff: StaffRecord) {
       requireSuperadmin(staff);
-      const [allDoctors, clinics] = await Promise.all([listAllDoctors({ includeArchived: true }), listClinics()]);
+      // A lab's collection counters are not doctors: they stay out of the doctor directory.
+      const [allDoctors, clinics] = await Promise.all([
+        listAllDoctors({ includeArchived: true }).then((rows) => rows.filter((row) => !row.labCounter)),
+        listClinics(),
+      ]);
       const clinicMap = new Map(clinics.map((c) => [c.id, c]));
       const hours = await schedulesAndLeavesFor(allDoctors.map((doc) => doc.id));
       const enrichedDoctors = await Promise.all(
@@ -328,7 +332,7 @@ export function createAdminClinicService(doctors?: ReturnType<typeof createDocto
             id: row.id,
             name: row.name,
             email: row.email,
-            role: row.role as "owner" | "receptionist" | "doctor",
+            role: row.role as "owner" | "receptionist" | "doctor" | "collector",
             deletedAt: row.deletedAt,
             passwordSet: row.passwordSet,
           })),
@@ -985,7 +989,9 @@ export async function clinicRows(onlyClinicId?: string) {
         ownerName: owner?.name ?? null,
         ownerEmail: owner?.email ?? null,
         staffCount: livePeople.length,
-        doctorCount: doctors.length,
+        // A lab's collection counters are not doctors.
+        doctorCount: doctors.filter((row) => !row.labCounter).length,
+        kind: clinic.kind,
         country: clinic.country || "IN",
         currency: clinic.currency || "INR",
         currencySymbol: clinic.currencySymbol || "₹",

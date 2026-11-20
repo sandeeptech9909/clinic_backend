@@ -13,6 +13,8 @@ export type OutboundMessage = {
    * back to `templateName`, so a message is never lost waiting for review.
    */
   upgrade?: { templateName: string; templateParams: string[] };
+  /** An authentication template: the code also fills its Copy code button. */
+  otpCode?: string;
 };
 
 /**

@@ -1,4 +1,6 @@
-import { clinicOpenWindowsForDate } from "../clinic/booking.service.ts";
+import { clinicOpenWindowsForDate, slotStartMinutes } from "../clinic/booking.service.ts";
+import { findLabVisit } from "../../repositories/lab.repository.ts";
+import { preparationLine, testNames, timeLine, whenLine, whereLine } from "../lab/lab-messages.ts";
 import { doctorNameWithoutTitle, type ClinicAutomation } from "../../domain.ts";
 import { clinicBookingLink } from "../../lib/booking-link.ts";
 import { addDays, addMonths, formatClinicDate, getClinicTimeParts, timeToMinutes, weekdayOf } from "../../lib/dates.ts";
@@ -49,6 +51,74 @@ function dueForReminder(appointment: AppointmentRecord, now: Date) {
   return now.getTime() - new Date(appointment.createdAt).getTime() >= REMINDER_MIN_LEAD_MS;
 }
 
+/** A booked time gets its reminder this long before it starts. */
+const REMINDER_BEFORE_SLOT_MIN = 60;
+/** Booked closer to the time than this, the confirmation was the reminder. */
+const SAME_DAY_MIN_LEAD_MIN = 90;
+
+/**
+ * Today's reminder follows the booked time: about an hour before it, never after it starts, and
+ * not at all when the booking was made less than 90 minutes before. A visit in queue order gets
+ * the reminder before opening, only when it was booked on an earlier day; a same-day queue
+ * booking already has its confirmation and the turn alert.
+ */
+export function todayReminderDue(clinic: Pick<ClinicRecord, "timezone">, appointment: AppointmentRecord, local: { date: string; minutes: number }) {
+  if (appointment.status !== "booked") return false;
+  const created = getClinicTimeParts(clinic.timezone, new Date(appointment.createdAt));
+  const bookedEarlier = created.date < appointment.visitDate;
+  const start = slotStartMinutes(appointment.timeSlot);
+  if (start === null) return bookedEarlier;
+  if (local.minutes >= start || local.minutes < start - REMINDER_BEFORE_SLOT_MIN) return false;
+  return bookedEarlier || start - created.minutes >= SAME_DAY_MIN_LEAD_MIN;
+}
+
+/** The day-before or same-day reminder, in a lab's own words for a lab's patient. */
+async function sendReminder(
+  notifications: NotificationService,
+  clinic: ClinicRecord,
+  doctorName: string,
+  appointment: AppointmentRecord,
+  when: "today" | "tomorrow",
+) {
+  const base = { clinicId: clinic.id, appointmentId: appointment.id, to: appointment.patientPhone };
+  const queue = String(appointment.tokenNo);
+  if (clinic.kind === "lab") {
+    const lab = await findLabVisit(clinic.id, appointment.id);
+    const tests = lab ? testNames(lab) : "Your booked tests";
+    const where = lab ? whereLine(clinic, lab) : `At the lab · ${clinic.address ?? clinic.name}`;
+    const prep = lab ? preparationLine(lab.fastingHours) : "As the lab advised when you booked.";
+    if (when === "tomorrow") {
+      await notifications.queueTemplate({
+        ...base,
+        template: "lab_reminder_tomorrow",
+        params: [appointment.patientName, clinic.name, tests, whenLine(clinic, appointment.visitDate, appointment.timeSlot), where, queue, prep],
+      });
+      return;
+    }
+    const time = lab ? timeLine(lab, appointment.timeSlot) : appointment.timeSlot?.split(" - ")[0] || "Any time, in queue order";
+    const link = notifications.queueLink(clinic.slug, appointment.doctorId, appointment.tokenNo);
+    await notifications.queueTemplate({
+      ...base,
+      template: "lab_reminder_today",
+      params: [appointment.patientName, clinic.name, tests, time, where, queue, prep, link],
+    });
+    return;
+  }
+  if (when === "tomorrow") {
+    await notifications.queueTemplate({
+      ...base,
+      template: "visit_reminder_tomorrow",
+      params: [formatClinicDate(appointment.visitDate, clinic.dateFormat, { monthStyle: "short" }), doctorName, queue],
+    });
+    return;
+  }
+  await notifications.queueTemplate({
+    ...base,
+    template: "visit_reminder_today",
+    params: [appointment.patientName, doctorName, queue, notifications.queueLink(clinic.slug, appointment.doctorId, appointment.tokenNo)],
+  });
+}
+
 async function runClinic(notifications: NotificationService, clinicId: string, now: Date) {
   const clinic = await findClinicById(clinicId);
   // Suspended or deactivated clinics must not send anything.
@@ -82,17 +152,7 @@ async function sendClinicMessages(
       if (clinicOpenWindowsForDate(clinic, tomorrow) !== "closed" && !(await findLeave(doctor.id, tomorrow))) {
         for (const appointment of await listDayAppointments(doctor.id, tomorrow)) {
           if (!dueForReminder(appointment, now)) continue;
-          await notifications.queueTemplate({
-            clinicId: clinic.id,
-            appointmentId: appointment.id,
-            template: "visit_reminder_tomorrow",
-            to: appointment.patientPhone,
-            params: [
-              formatClinicDate(tomorrow, clinic.dateFormat, { monthStyle: "short" }),
-              doctor.name,
-              String(appointment.tokenNo),
-            ],
-          });
+          await sendReminder(notifications, clinic, doctor.name, appointment, "tomorrow");
         }
       }
     }
@@ -106,19 +166,8 @@ async function sendClinicMessages(
     if (await findLeave(doctor.id, local.date)) continue;
     for (const appointment of await listDayAppointments(doctor.id, local.date)) {
       // Walk-ins are standing at the desk.
-      if (appointment.source === "walkin" || !dueForReminder(appointment, now)) continue;
-      await notifications.queueTemplate({
-        clinicId: clinic.id,
-        appointmentId: appointment.id,
-        template: "visit_reminder_today",
-        to: appointment.patientPhone,
-        params: [
-          appointment.patientName,
-          doctor.name,
-          String(appointment.tokenNo),
-          notifications.queueLink(clinic.slug, doctor.id, appointment.tokenNo),
-        ],
-      });
+      if (appointment.source === "walkin" || !todayReminderDue(clinic, appointment, local)) continue;
+      await sendReminder(notifications, clinic, doctor.name, appointment, "today");
     }
   }
 
@@ -182,16 +231,24 @@ async function sendOutreach(
     for (const visit of await findRecentNoShows(clinic.id, addDays(local.date, -1), local.date)) {
       if (!visit.patientPhone || (await hasMessagingOptOut(clinic.id, visit.patientPhone))) continue;
       if (await hasUpcomingVisit(visit.patientId, visit.doctorId, local.date)) continue;
+      const day = formatClinicDate(visit.visitDate, clinic.dateFormat, { monthStyle: "short" });
+      if (clinic.kind === "lab") {
+        const lab = await findLabVisit(clinic.id, visit.id);
+        await notifications.queueTemplate({
+          clinicId: clinic.id,
+          appointmentId: visit.id,
+          template: "lab_missed",
+          to: visit.patientPhone,
+          params: [visit.patientName.split(" ")[0] ?? visit.patientName, clinic.name, day, lab ? testNames(lab) : "your tests"],
+        });
+        continue;
+      }
       await notifications.queueTemplate({
         clinicId: clinic.id,
         appointmentId: visit.id,
         template: "no_show_rebook",
         to: visit.patientPhone,
-        params: [
-          visit.patientName,
-          doctorNameWithoutTitle(visit.doctorName),
-          formatClinicDate(visit.visitDate, clinic.dateFormat, { monthStyle: "short" }),
-        ],
+        params: [visit.patientName, doctorNameWithoutTitle(visit.doctorName), day],
       });
     }
   }

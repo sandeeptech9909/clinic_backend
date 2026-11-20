@@ -65,6 +65,10 @@ import {
   type PatientSort,
 } from "../../repositories/patient.repository.ts";
 import { chatPhones, listMessages, recentInboundPhones } from "../../repositories/message.repository.ts";
+import { collection, mongoOptions } from "../../db/database.ts";
+import { logicalTemplateName, templateNameFamily } from "../../whatsapp/template-catalog.ts";
+import type { AppointmentRecord } from "../../repositories/appointment.repository.ts";
+import type { ClinicRecord } from "../../repositories/clinic.repository.ts";
 import { renderPrescriptionPdf } from "./rx-pdf.service.ts";
 import { describeDay, orderedActive, queueTurnAlerts, type createBookingService } from "./booking.service.ts";
 import type { NotificationService } from "../whatsapp/notification.service.ts";
@@ -171,14 +175,20 @@ export function createQueueService(
       return cachedRead(clinicId, ["queue", "doctors"], `queue:${scopedDoctor}:${visitDate}`, CACHE_TTL_MS, async () => {
       const day = await describeDay(clinicId, scopedDoctor, visitDate);
       const active = orderedActive(day.rows);
+      const waitingRows = active.filter((row) => row.status === "booked" || row.status === "arrived");
+      // When each waiting patient was told their turn is close, and asked to come in now.
+      const alerts = await turnMessagesFor(clinicId, waitingRows.map((row) => row.id));
       return {
         doctor: { id: day.doctor.id, name: day.doctor.name },
         delayMinutes: day.delay,
         paused: day.paused,
         nowServing: day.serving ? toCard(day.serving, active, day.delay) : null,
-        waiting: active
-          .filter((row) => row.status === "booked" || row.status === "arrived")
-          .map((row) => toCard(row, active, day.delay)),
+        waiting: waitingRows.map((row) => ({
+          ...toCard(row, active, day.delay),
+          hasWhatsApp: Boolean(row.patientPhone) && !row.noWhatsApp,
+          alertedAt: alerts.get(row.id)?.alertedAt ?? null,
+          remindedAt: alerts.get(row.id)?.remindedAt ?? null,
+        })),
         done: day.rows
           .filter((row) => row.status === "done" || row.status === "no_show" || row.status === "cancelled")
           .map((row) => toCard(row, active, day.delay)),
@@ -339,7 +349,9 @@ export function createQueueService(
         age: input.age ?? null,
         guardianName: input.guardianName ?? null,
         source: "walkin",
-        consent: input.consent,
+        // The desk registers the walk-in either way; the switch decides only WhatsApp messages.
+        consent: true,
+        noWhatsApp: input.consent === false,
         priority: input.priority,
         consultationFee: input.consultationFee,
         paymentStatus: input.paymentStatus,
@@ -456,6 +468,8 @@ export function createQueueService(
           holdReason: r.holdReason ?? null,
           patientReply: r.patientReply ?? null,
           patientReplyAt: r.patientReplyAt ?? null,
+          online: r.online === true,
+          phoneVerified: r.phoneVerified ?? null,
           consultationFee: r.consultationFee ?? null,
           paymentStatus: r.paymentStatus ?? "pending",
           paymentMode: r.paymentMode ?? null,
@@ -470,6 +484,49 @@ export function createQueueService(
       assertClinicStaff(staff);
       const scopedDoctor = await doctorForStaff(staff, doctorId);
       return booking.getAvailableDays(clinicOf(staff), scopedDoctor);
+    },
+
+    /**
+     * "You are next": the doctor or desk asks a waiting patient to come in now. Once per visit; a
+     * patient already at the clinic, or one with no WhatsApp number, is not messaged.
+     */
+    async remindNext(staff: StaffRecord, appointmentId: string) {
+      const clinic = await findClinicById(clinicOf(staff));
+      if (clinic) assertActiveSubscription(clinic);
+      const appointment = await findAppointment(clinicOf(staff), appointmentId);
+      if (!appointment) throw new AppError(404, "Visit not found");
+      await doctorForStaff(staff, appointment.doctorId);
+      if (appointment.status === "arrived") throw new AppError(409, "This patient is already at the clinic.");
+      if (appointment.status !== "booked") throw new AppError(409, "Only a patient still waiting can be reminded.");
+      if (appointment.visitDate !== getClinicToday(clinic?.timezone || "Asia/Kolkata")) throw new AppError(409, "This visit is not today.");
+      if (!appointment.patientPhone) throw new AppError(400, "This patient has no WhatsApp number. Please call them.");
+      if (appointment.noWhatsApp) throw new AppError(400, "This patient asked for no WhatsApp messages. Please call them.");
+      // Queued or sent already (a quick second tap): once is enough.
+      if ((await turnMessagesFor(clinicOf(staff), [appointment.id])).get(appointment.id)?.remindedAt) return { ok: true as const, alreadySent: true };
+      const doctor = await findDoctor(clinicOf(staff), appointment.doctorId);
+      let queued: Awaited<ReturnType<typeof notifications.queueTemplate>>;
+      try {
+        queued = await notifications.queueTemplate({
+        clinicId: clinicOf(staff),
+        appointmentId: appointment.id,
+        template: "turn_reminder",
+        to: appointment.patientPhone,
+        params: [
+          appointment.patientName,
+          doctor?.name ?? appointment.doctorName,
+          String(appointment.tokenNo),
+          notifications.queueLink(clinic?.slug ?? "", appointment.doctorId, appointment.tokenNo),
+        ],
+        });
+      } catch (error) {
+        // Two taps at once: the other one already queued it.
+        if (error instanceof Error && /E11000|duplicate key/i.test(error.message)) return { ok: true as const, alreadySent: true };
+        throw error;
+      }
+      if (queued.skipped === "off") throw new AppError(409, "Turn messages are switched off in Settings → Messages.");
+      if (queued.skipped === "credits") throw new AppError(409, "No WhatsApp credits left this month. Add credits in Settings.");
+      await notifications.deliverQueued(clinicOf(staff));
+      return { ok: true as const, alreadySent: false };
     },
 
     async setStatus(staff: StaffRecord, appointmentId: string, status: ApptStatus) {
@@ -726,22 +783,32 @@ export function createQueueService(
      * the visit in the room first, so the room is empty while the doctor is away. Waiting patients
      * keep their places; nobody is messaged, and no one is called in until resume.
      */
-    async pauseQueue(staff: StaffRecord, doctorId: string, input: { paused: boolean; finishCurrent?: boolean; note?: string | null }) {
+    async pauseQueue(
+      staff: StaffRecord,
+      doctorId: string,
+      input: { paused: boolean; finishCurrent?: boolean; note?: string | null; backInMinutes?: number | null },
+    ) {
       const scoped = await doctorForStaff(staff, doctorId);
       const clinic = await findClinicById(clinicOf(staff));
       const today = getClinicToday(clinic?.timezone || "Asia/Kolkata");
+      const existing = await getPause(scoped, today);
+      let told = 0;
       if (input.paused) {
         if (input.finishCurrent) {
           const current = orderedActive(await listDayAppointments(scoped, today)).find((row) => row.status === "in_consultation");
           if (current) await this.setStatus(staff, current.id, "done");
         }
-        const existing = await getPause(scoped, today);
-        await setPause(scoped, today, { since: existing?.since ?? new Date().toISOString(), note: input.note?.trim().slice(0, 80) || null });
+        const since = existing?.since ?? new Date().toISOString();
+        await setPause(scoped, today, { since, note: input.note?.trim().slice(0, 80) || null });
+        // A new pause: everyone still waiting away from the clinic hears that the doctor stepped out.
+        if (!existing && clinic) told = await tellPaused(notifications, clinic, scoped, today, input.backInMinutes ?? null);
       } else {
         await setPause(scoped, today, null);
+        // Back: the patients near the front who were told about the pause are asked to come in now.
+        if (existing && clinic) told = await tellResumed(notifications, clinic, scoped, today, existing.since);
       }
       publicSnapshots.clear();
-      return { ok: true as const, paused: input.paused };
+      return { ok: true as const, paused: input.paused, told };
     },
 
     async setPriority(staff: StaffRecord, appointmentId: string, priority: ApptPriority) {
@@ -1335,6 +1402,8 @@ function toCard(row: ReturnType<typeof orderedActive>[number], active: ReturnTyp
     holdReason: row.holdReason ?? null,
     patientReply: row.patientReply ?? null,
     patientReplyAt: row.patientReplyAt ?? null,
+    online: row.online === true,
+    phoneVerified: row.phoneVerified ?? null,
     consultationFee: row.consultationFee ?? null,
     paymentStatus: row.paymentStatus ?? "pending",
     paymentMode: row.paymentMode ?? null,
@@ -1391,4 +1460,94 @@ async function findClinicBySlugSafe(slug: string) {
 /** A stable id for one patient's chat, so the desk can group and answer it without the phone number. */
 function chatThread(clinicId: string, phone: string) {
   return createHash("sha256").update(`${clinicId}:${phone}`).digest("hex").slice(0, 16);
+}
+
+/** The turn alert and "you are next" sent to each visit, by when they went out. */
+async function turnMessagesFor(clinicId: string, appointmentIds: string[]) {
+  const out = new Map<string, { alertedAt: string | null; remindedAt: string | null }>();
+  if (appointmentIds.length === 0) return out;
+  const rows = await collection<{ appointmentId: string; template: string | null; createdAt: string; status: string }>("messages")
+    .find({ clinicId, appointmentId: { $in: appointmentIds }, direction: "out", status: { $ne: "failed" }, template: { $ne: null } } as never, mongoOptions())
+    .project<{ appointmentId: string; template: string; createdAt: string }>({ appointmentId: 1, template: 1, createdAt: 1 })
+    .toArray();
+  for (const row of rows) {
+    const logical = logicalTemplateName(row.template);
+    if (logical !== "turn_alert" && logical !== "turn_reminder") continue;
+    const entry = out.get(row.appointmentId) ?? { alertedAt: null, remindedAt: null };
+    if (logical === "turn_alert") entry.alertedAt = row.createdAt;
+    else entry.remindedAt = row.createdAt;
+    out.set(row.appointmentId, entry);
+  }
+  return out;
+}
+
+/** "Back in about 30 minutes", or "soon" when the doctor did not say. */
+function backInLabel(minutes: number | null) {
+  if (!minutes || minutes <= 0) return "soon";
+  if (minutes % 60 === 0) return `about ${minutes / 60} ${minutes === 60 ? "hour" : "hours"}`;
+  return `about ${minutes} minutes`;
+}
+
+/** Waiting patients who are not at the clinic yet and can get WhatsApp. */
+function reachable(row: AppointmentRecord) {
+  return row.status === "booked" && Boolean(row.patientPhone) && !row.noWhatsApp;
+}
+
+async function tellPaused(notifications: NotificationService, clinic: ClinicRecord, doctorId: string, today: string, backInMinutes: number | null) {
+  const doctor = await findDoctor(clinic.id, doctorId);
+  const waiting = orderedActive(await listDayAppointments(doctorId, today)).filter(reachable);
+  let count = 0;
+  for (const row of waiting) {
+    const queued = await notifications.queueTemplate({
+      clinicId: clinic.id,
+      appointmentId: row.id,
+      template: "queue_paused",
+      to: row.patientPhone,
+      params: [
+        row.patientName.split(" ")[0] ?? row.patientName,
+        doctor?.name ?? row.doctorName,
+        String(row.tokenNo),
+        backInLabel(backInMinutes),
+        notifications.queueLink(clinic.slug, doctorId, row.tokenNo),
+      ],
+    });
+    if (queued.created) count += 1;
+  }
+  await notifications.deliverQueued(clinic.id);
+  return count;
+}
+
+async function tellResumed(notifications: NotificationService, clinic: ClinicRecord, doctorId: string, today: string, pausedSince: string) {
+  const doctor = await findDoctor(clinic.id, doctorId);
+  const active = orderedActive(await listDayAppointments(doctorId, today));
+  // The next few in line (as many as the turn alert covers) who heard about the pause.
+  const front = active
+    .filter((row) => row.status === "booked" || row.status === "arrived")
+    .slice(0, Math.max(1, clinic.turnAlertAhead))
+    .filter(reachable);
+  if (front.length === 0) return 0;
+  const told = await collection<{ appointmentId: string }>("messages")
+    .find({ clinicId: clinic.id, appointmentId: { $in: front.map((row) => row.id) }, template: { $in: templateNameFamily("queue_paused") }, createdAt: { $gte: pausedSince } } as never, mongoOptions())
+    .project<{ appointmentId: string }>({ appointmentId: 1 })
+    .toArray();
+  const toldIds = new Set(told.map((row) => row.appointmentId));
+  const already = await turnMessagesFor(clinic.id, front.map((row) => row.id));
+  let count = 0;
+  for (const row of front) {
+    if (!toldIds.has(row.id) || already.get(row.id)?.remindedAt) continue;
+    try {
+      const queued = await notifications.queueTemplate({
+        clinicId: clinic.id,
+        appointmentId: row.id,
+        template: "turn_reminder",
+        to: row.patientPhone,
+        params: [row.patientName, doctor?.name ?? row.doctorName, String(row.tokenNo), notifications.queueLink(clinic.slug, doctorId, row.tokenNo)],
+      });
+      if (queued.created) count += 1;
+    } catch (error) {
+      if (!(error instanceof Error && /E11000|duplicate key/i.test(error.message))) throw error;
+    }
+  }
+  await notifications.deliverQueued(clinic.id);
+  return count;
 }

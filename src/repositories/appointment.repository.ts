@@ -47,6 +47,12 @@ export type AppointmentRecord = {
   /** The patient's last tap on WhatsApp about this visit, for the desk. */
   patientReply?: PatientReply | null;
   patientReplyAt?: string | null;
+  /** The patient booked it themselves on the booking page (not the desk). */
+  online?: boolean;
+  /** Online bookings: whether the WhatsApp number was checked with a code. null for older rows. */
+  phoneVerified?: boolean | null;
+  /** A walk-in who asked for no WhatsApp messages about this visit. */
+  noWhatsApp?: boolean;
 };
 
 type AppointmentDoc = {
@@ -82,6 +88,11 @@ type AppointmentDoc = {
   refillStatus?: "pending" | "sent" | null;
   patientReply?: PatientReply | null;
   patientReplyAt?: string | null;
+  /** The patient booked it themselves on the booking page (not the desk). */
+  online?: boolean;
+  /** Online bookings: whether the WhatsApp number was checked with a code. null for older rows. */
+  phoneVerified?: boolean | null;
+  noWhatsApp?: boolean;
 };
 
 /** What a patient told the clinic with one tap: coming (confirmed), on the way, or running late. */
@@ -153,6 +164,9 @@ async function hydrate(rows: AppointmentDoc[]): Promise<AppointmentRecord[]> {
         rescheduledToToken: row.rescheduledToToken ?? null,
         patientReply: row.patientReply ?? null,
         patientReplyAt: row.patientReplyAt ?? null,
+        online: row.online === true,
+        phoneVerified: row.phoneVerified ?? null,
+        noWhatsApp: row.noWhatsApp === true,
       },
     ];
   });
@@ -366,9 +380,14 @@ export async function insertAppointment(input: {
   paymentStatus?: PaymentStatus;
   paymentMode?: PaymentMode | null;
   vitals?: PatientVitals | null;
+  online?: boolean;
+  phoneVerified?: boolean | null;
+  noWhatsApp?: boolean;
 }) {
   await collection<AppointmentDoc>("appointments").insertOne(
     {
+      ...(input.online ? { online: true, phoneVerified: input.phoneVerified ?? null } : {}),
+      ...(input.noWhatsApp ? { noWhatsApp: true } : {}),
       _id: input.id,
       clinicId: input.clinicId,
       doctorId: input.doctorId,
@@ -396,6 +415,11 @@ export async function insertAppointment(input: {
     },
     mongoOptions(),
   );
+}
+
+/** A new time on the same day; the queue number stays. */
+export async function updateTimeSlot(appointmentId: string, timeSlot: string | null) {
+  await collection<AppointmentDoc>("appointments").updateOne({ _id: appointmentId }, { $set: { timeSlot } }, mongoOptions());
 }
 
 export async function updatePriority(appointmentId: string, priority: ApptPriority) {

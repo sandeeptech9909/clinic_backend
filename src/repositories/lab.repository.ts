@@ -18,6 +18,8 @@ export type LabTest = {
   /** The lab can collect this sample at the patient's home. */
   homeCollection: boolean;
   active: boolean;
+  /** A package (health checkup): the tests it bundles, at its own lower price. Empty for a single test. */
+  includes: string[];
   createdAt: string;
 };
 
@@ -27,8 +29,18 @@ export type SampleStatus = "booked" | "collected" | "processing" | "ready";
 
 /** The lab part of a visit (stored on the appointment). */
 export type LabVisit = {
-  tests: Array<{ id: string; name: string; price: number }>;
+  /** What was booked. A package carries the names of the tests inside it. */
+  tests: Array<{ id: string; name: string; price: number; includes?: string[] }>;
+  /** What the patient pays: tests + home collection charge - discount. */
   total: number;
+  /** The tests' prices added up, before the charge and the discount. Older visits: same as total. */
+  subtotal?: number;
+  homeCharge?: number;
+  discount?: { amount: number; reason: string; by: string } | null;
+  /** The doctor who sent the patient, as the patient or the desk wrote it. */
+  referredBy?: { name: string; phone: string | null } | null;
+  /** Who took the money, so the desk knows what cash each collector carries. */
+  paidTo?: { staffId: string; name: string } | null;
   collection: "lab" | "home";
   /** Where to collect the sample, for home collection only. */
   address: { line: string; pincode: string; landmark: string | null } | null;
@@ -40,6 +52,12 @@ export type LabVisit = {
   /** Home collection: the staff member who goes, and when they set out. */
   assignedTo?: { staffId: string; name: string } | null;
   onTheWayAt?: string | null;
+  /** The collector reached the patient's home. */
+  reachedAt?: string | null;
+  /** The sample reached the lab from the collector. */
+  handedOverAt?: string | null;
+  /** The cash the collector took for this visit was handed in at the lab. */
+  cashHandedOverAt?: string | null;
 };
 
 const toTest = (row: LabTestDoc): LabTest => ({
@@ -52,6 +70,7 @@ const toTest = (row: LabTestDoc): LabTest => ({
   reportTime: row.reportTime ?? "",
   homeCollection: row.homeCollection !== false,
   active: row.active !== false,
+  includes: row.includes ?? [],
   createdAt: row.createdAt,
 });
 
@@ -95,7 +114,9 @@ export async function findLabVisit(clinicId: string, appointmentId: string) {
 }
 
 export async function updateLabVisit(appointmentId: string, patch: Partial<LabVisit>) {
-  const set = Object.fromEntries(Object.entries(patch).map(([key, value]) => [`lab.${key}`, value]));
+  const set: Record<string, unknown> = Object.fromEntries(Object.entries(patch).map(([key, value]) => [`lab.${key}`, value]));
+  // The total is also the visit fee, so payments and reports stay in step.
+  if (typeof patch.total === "number") set.consultationFee = patch.total;
   await collection<VisitLabDoc>("appointments").updateOne({ _id: appointmentId }, { $set: set }, mongoOptions());
 }
 
@@ -143,4 +164,25 @@ export async function findLabReport(id: string) {
   const row = await collection<ReportDoc>("lab_reports").findOne({ _id: id }, mongoOptions());
   if (!row) return null;
   return { id: row._id, clinicId: row.clinicId, appointmentId: row.appointmentId, fileName: row.fileName, data: Buffer.from(row.data.buffer) };
+}
+
+/** A lab's home collection charge: a flat fee, waived on bookings of at least `freeAbove` rupees. */
+export type LabSettings = { homeCharge: number; freeAbove: number | null };
+
+type ClinicLabDoc = { _id: string; labSettings?: LabSettings | null };
+
+export async function getLabSettings(clinicId: string): Promise<LabSettings> {
+  const row = await collection<ClinicLabDoc>("clinics").findOne({ _id: clinicId }, { projection: { labSettings: 1 }, ...mongoOptions() });
+  return { homeCharge: row?.labSettings?.homeCharge ?? 0, freeAbove: row?.labSettings?.freeAbove ?? null };
+}
+
+export async function saveLabSettings(clinicId: string, settings: LabSettings) {
+  await collection<ClinicLabDoc>("clinics").updateOne({ _id: clinicId }, { $set: { labSettings: settings } }, mongoOptions());
+}
+
+/** The home collection charge on a booking of `subtotal` rupees. */
+export function homeChargeFor(settings: LabSettings, subtotal: number) {
+  if (settings.homeCharge <= 0) return 0;
+  if (settings.freeAbove !== null && subtotal >= settings.freeAbove) return 0;
+  return settings.homeCharge;
 }

@@ -2,13 +2,15 @@
 
 import type { ClinicAutomation } from "../domain.ts";
 
-export type TemplateCategory = "UTILITY" | "MARKETING";
+/** AUTHENTICATION: Meta's one-time-code template (fixed wording, a Copy code button, an expiry). */
+export type TemplateCategory = "UTILITY" | "MARKETING" | "AUTHENTICATION";
 
 export type TemplateGroup = "booking" | "queue" | "reminders" | "visit_ops" | "after_visit" | "outreach";
 
 export type CatalogButton =
   | { type: "QUICK_REPLY"; text: string }
-  | { type: "URL"; text: string; url: string };
+  | { type: "URL"; text: string; url: string }
+  | { type: "OTP"; text: string };
 
 export type TemplateVersionDef = {
   /** Exact Meta template name. */
@@ -45,7 +47,8 @@ export type CatalogTemplate = {
   trigger: string;
   group: TemplateGroup;
   usedIn: string;
-  switchKey: keyof ClinicAutomation;
+  /** The automation switch that turns it off. None: it always goes (a one-time code). */
+  switchKey?: keyof ClinicAutomation;
 };
 
 export const TEMPLATE_LANGUAGES = ["en", "en_US"] as const;
@@ -58,6 +61,8 @@ const RX_LINK = "https://api.clinicturn.com/public/rx?n=example";
 
 const BTN_CANCEL = { type: "QUICK_REPLY" as const, text: "Cancel visit" };
 const BTN_CHANGE = { type: "QUICK_REPLY" as const, text: "Change date" };
+/** One button for both: the chat then asks "another time that day, or another day?". */
+const BTN_RESCHEDULE = { type: "QUICK_REPLY" as const, text: "Change date or time" };
 const BTN_REBOOK = { type: "QUICK_REPLY" as const, text: "Book again" };
 const BTN_STOP = { type: "QUICK_REPLY" as const, text: "Stop reminders" };
 const BTN_LOCATION = { type: "QUICK_REPLY" as const, text: "Clinic location" };
@@ -80,6 +85,7 @@ const BTN_RATE_BAD = { type: "QUICK_REPLY" as const, text: "Not happy" };
 export const TEMPLATE_BUTTON_KEYWORDS: Record<string, string> = {
   "cancel visit": "cancel",
   "change date": "change",
+  "change date or time": "change",
   "book again": "rebook",
   "stop reminders": "stop",
   "clinic location": "location",
@@ -98,6 +104,19 @@ export const TEMPLATE_BUTTON_KEYWORDS: Record<string, string> = {
 
 export const TEMPLATE_CATALOG: CatalogTemplate[] = [
   {
+    name: "booking_otp",
+    // Meta writes the body of an authentication template itself; this is what it sends.
+    category: "AUTHENTICATION",
+    body: "{{1}} is your verification code. For your security, do not share this code.",
+    examples: ["482913"],
+    buttons: [{ type: "OTP", text: "Copy code" }],
+    outreach: false,
+    mustHave: true,
+    trigger: "A patient books on the booking page: the code checks the WhatsApp number is theirs",
+    group: "booking",
+    usedIn: "Booking page (web) - verify the WhatsApp number",
+  },
+  {
     name: "visit_booked",
     switchKey: "bookingConfirmation",
     category: "UTILITY",
@@ -105,7 +124,9 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
     body: "Appointment update for {{1}}: your appointment with {{2}} on {{3}} is confirmed. Queue number: {{4}}. Reply CANCEL to cancel or CHANGE to reschedule.",
     examples: ["Asha Shah", "Dr Mehta", "12 Nov 2026 · 10:00 AM - 10:30 AM", "12"],
     next: {
-      metaName: "visit_booked_pro",
+      // v2: "Change date or time" in place of "Change date". Until Meta approves it, the approved
+      // visit_booked_pro (same values, see TEMPLATE_SEND_FALLBACKS) still goes out.
+      metaName: "visit_booked_pro_v2",
       category: "UTILITY",
       body: [
         "*Appointment confirmed*",
@@ -116,10 +137,10 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
         "Time: {{4}}",
         "Queue number: {{5}}",
         "",
-        "Please arrive 10 minutes early. Use the buttons below to cancel, change the date, or get directions.",
+        "Please arrive 10 minutes early. Use the buttons below to cancel, to change the date or time, or to get directions.",
       ].join("\n"),
       examples: ["Asha Shah", "Dr Mehta", "12 Nov 2026", "10:00 AM - 10:30 AM", "12"],
-      buttons: [BTN_CANCEL, BTN_CHANGE, BTN_LOCATION],
+      buttons: [BTN_CANCEL, BTN_RESCHEDULE, BTN_LOCATION],
     },
     // Sender passes [name, doctor, date, time, queue]. Live Meta still has 4 vars.
     toLiveParams: (p) => {
@@ -163,6 +184,53 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
     trigger: "Queue moves to within the clinic's alert distance",
     group: "queue",
     usedIn: "Live queue (queue page alerts)",
+  },
+  {
+    name: "turn_reminder",
+    switchKey: "turnAlert",
+    category: "UTILITY",
+    body: [
+      "*You are next*",
+      "",
+      "Patient: {{1}}",
+      "Doctor: {{2}}",
+      "Queue number: {{3}}",
+      "",
+      "Please come to the clinic now so you do not miss your turn. Live queue: {{4}}",
+      "",
+      "Tap a button below to let the clinic know.",
+    ].join("\n"),
+    examples: ["Asha", "Dr Mehta", "12", QUEUE_LINK],
+    buttons: [BTN_ON_WAY, BTN_LATE],
+    outreach: false,
+    mustHave: false,
+    trigger: "The doctor or desk taps Remind on the next patient",
+    group: "queue",
+    usedIn: "Doctor desk / Queue - Remind",
+  },
+  {
+    name: "queue_paused",
+    switchKey: "delayNotice",
+    category: "UTILITY",
+    body: [
+      "*The doctor has stepped out*",
+      "",
+      "Patient: {{1}}",
+      "Doctor: {{2}}",
+      "Queue number: {{3}}",
+      "Back in: {{4}}",
+      "",
+      "Your place in line is kept, and you will get a message when it is nearly your turn. Live queue: {{5}}",
+      "",
+      "Tap a button below if your plans change.",
+    ].join("\n"),
+    examples: ["Asha", "Dr Mehta", "12", "about 30 minutes", QUEUE_LINK],
+    buttons: [BTN_RESCHEDULE, BTN_CANCEL],
+    outreach: false,
+    mustHave: false,
+    trigger: "The doctor pauses the queue (rounds, an emergency, a break)",
+    group: "visit_ops",
+    usedIn: "Doctor desk - Pause queue",
   },
   {
     name: "reminder_today",
@@ -411,15 +479,106 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
       "",
       "Before you come: {{8}}",
       "",
-      "Reply CANCEL to cancel or CHANGE to pick another day.",
+      "Use the buttons below to cancel, or to change the date or time.",
     ].join("\n"),
     examples: ["Asha Shah", "City Lab", "CBC, Thyroid profile", "Thu 19 Nov · 8:00 AM", "Home collection · 12 MG Road, 380009", "₹800", "4", "Fast for 10 hours: water is fine."],
-    buttons: [BTN_CANCEL, BTN_CHANGE],
+    buttons: [BTN_CANCEL, BTN_RESCHEDULE],
     outreach: false,
     mustHave: true,
     trigger: "A patient books tests at a lab",
     group: "booking",
     usedIn: "Lab booking page",
+  },
+  {
+    name: "lab_reminder_tomorrow",
+    switchKey: "reminderEvening",
+    category: "UTILITY",
+    body: [
+      "*Lab visit tomorrow*",
+      "",
+      "Patient: {{1}}",
+      "Lab: {{2}}",
+      "Tests: {{3}}",
+      "When: {{4}}",
+      "Where: {{5}}",
+      "Queue number: {{6}}",
+      "",
+      "Before you come: {{7}}",
+      "",
+      "Use the buttons below to change the date or time, or to cancel.",
+    ].join("\n"),
+    examples: ["Asha Shah", "City Lab", "CBC, Fasting sugar", "Fri 20 Nov · 9:00 AM", "Home collection · 12 MG Road, 380009", "4", "Fast for 10 hours before the sample. Water is fine."],
+    buttons: [BTN_RESCHEDULE, BTN_CANCEL],
+    outreach: false,
+    mustHave: true,
+    trigger: "6 pm the day before a lab visit",
+    group: "reminders",
+    usedIn: "Evening reminder cron (labs)",
+  },
+  {
+    name: "lab_reminder_today",
+    switchKey: "reminderMorning",
+    category: "UTILITY",
+    body: [
+      "*Lab visit today*",
+      "",
+      "Patient: {{1}}",
+      "Lab: {{2}}",
+      "Tests: {{3}}",
+      "Time: {{4}}",
+      "Where: {{5}}",
+      "Queue number: {{6}}",
+      "",
+      "Before you come: {{7}}",
+      "Live queue: {{8}}",
+      "",
+      "Use the buttons below to change the time, or to cancel.",
+    ].join("\n"),
+    examples: ["Asha Shah", "City Lab", "CBC, Fasting sugar", "9:00 AM", "At the lab · CG Road", "4", "Fast for 10 hours before the sample. Water is fine.", QUEUE_LINK],
+    buttons: [BTN_RESCHEDULE, BTN_CANCEL],
+    outreach: false,
+    mustHave: true,
+    trigger: "About an hour before the booked time (or before opening, for the queue)",
+    group: "reminders",
+    usedIn: "Morning reminder cron (labs)",
+  },
+  {
+    name: "lab_cancelled",
+    switchKey: "bookingCancelled",
+    category: "UTILITY",
+    body: "Hello {{1}}, your lab booking at {{2}} on {{3}} has been cancelled by the lab. Tap below to book a new day.",
+    examples: ["Asha", "City Lab", "20 Nov 2026"],
+    buttons: [BTN_REBOOK],
+    outreach: false,
+    mustHave: false,
+    trigger: "The lab cancels a booking",
+    group: "booking",
+    usedIn: "Lab desk - Cancel",
+  },
+  {
+    name: "lab_missed",
+    switchKey: "noShowRebook",
+    category: "MARKETING",
+    body: "Hello {{1}}, we missed you for your tests at {{2}} on {{3}} ({{4}}). Tap below to book a new day, or reply STOP to end these reminders.",
+    examples: ["Asha", "City Lab", "19 Nov 2026", "CBC, Thyroid profile"],
+    buttons: [BTN_REBOOK, BTN_STOP],
+    outreach: true,
+    mustHave: false,
+    trigger: "A lab booking was missed",
+    group: "outreach",
+    usedIn: "No-show outreach cron (labs)",
+  },
+  {
+    name: "lab_review",
+    switchKey: "npsFeedback",
+    category: "UTILITY",
+    body: "Namaste {{1}}, how was your sample collection and report from {{2}}? Please rate us here: {{3}}\nThank you for your feedback.",
+    examples: ["Asha", "City Lab", "https://g.page/r/example/review"],
+    outreach: false,
+    mustHave: false,
+    trigger: "After the report is sent",
+    group: "after_visit",
+    usedIn: "Lab desk - report sent",
   },
   {
     name: "lab_collector_on_way",
@@ -629,13 +788,31 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
   },
 ];
 
-export const templateBodies: Record<string, string> = Object.fromEntries(
-  TEMPLATE_CATALOG.flatMap((row) => {
-    const entries: Array<[string, string]> = [[row.name, row.body]];
-    if (row.next) entries.push([row.next.metaName, row.next.body]);
-    return entries;
-  }),
-);
+/** Earlier *_pro versions still approved on Meta, kept so their messages read right in Messages. */
+const PREVIOUS_PRO_BODIES: Record<string, string> = {
+  visit_booked_pro: [
+    "*Appointment confirmed*",
+    "",
+    "Patient: {{1}}",
+    "Doctor: {{2}}",
+    "Date: {{3}}",
+    "Time: {{4}}",
+    "Queue number: {{5}}",
+    "",
+    "Please arrive 10 minutes early. Use the buttons below to cancel, change the date, or get directions.",
+  ].join("\n"),
+};
+
+export const templateBodies: Record<string, string> = {
+  ...PREVIOUS_PRO_BODIES,
+  ...Object.fromEntries(
+    TEMPLATE_CATALOG.flatMap((row) => {
+      const entries: Array<[string, string]> = [[row.name, row.body]];
+      if (row.next) entries.push([row.next.metaName, row.next.body]);
+      return entries;
+    }),
+  ),
+};
 
 export const TEMPLATE_NAME_ALIASES: Record<string, string> = {
   booking_confirmation: "visit_booked",
@@ -657,11 +834,48 @@ export const TEMPLATE_NAME_ALIASES: Record<string, string> = {
 /** Live Meta aliases still APPROVED on some accounts — try after the primary live name. */
 export const TEMPLATE_SEND_FALLBACKS: Record<string, string[]> = {
   visit_booked: ["visit_confirmed"],
+  // A redesigned *_pro version not approved yet: the previous approved one, with the same values.
+  visit_booked_pro_v2: ["visit_booked_pro"],
+  // A new lab's first bookings, before Meta approves lab_booked: the clinic booking confirmation.
+  lab_booked: ["visit_booked_pro_v2", "visit_booked_pro", "visit_booked"],
+  // A new lab's reminders and cancellations, before Meta approves the lab versions.
+  lab_reminder_tomorrow: ["reminder_tomorrow_pro", "reminder_tomorrow", "visit_reminder_tomorrow"],
+  lab_reminder_today: ["reminder_today_pro", "reminder_today", "visit_reminder_today"],
+  lab_cancelled: ["booking_cancelled_pro", "booking_cancelled"],
+  // "You are next" before Meta approves it: the approved turn alert, "1 patient ahead".
+  turn_reminder: ["turn_alert_pro", "turn_alert"],
+  // A pause with a "back in" time, before Meta approves queue_paused: the running-late message.
+  queue_paused: ["delay_update_pro", "delay_update"],
   reminder_today: ["visit_reminder_today"],
   reminder_tomorrow: ["visit_reminder_tomorrow"],
   delay_update: ["delay_notice_v2"],
   chamber_refer: ["chamber_handoff_v2"],
 };
+
+/**
+ * Values for a fallback template that has a different shape. lab_booked sends
+ * [patient, lab, tests, "Thu 19 Nov · 8:00 AM", where, total, queue no., preparation].
+ */
+export function fallbackParams(primary: string, fallback: string, params: string[]): string[] | null {
+  // queue_paused: [patient, doctor, queue no., "about 30 minutes", link] → delay_update: [doctor, minutes, queue no.].
+  // With no time given ("soon"), a "minutes late" message would say something untrue: skip it.
+  if (primary === "queue_paused") {
+    const back = params[3] ?? "";
+    const minutes = /hour/i.test(back) ? String(60 * Number(back.match(/(\d+)/)?.[1] ?? 1)) : back.match(/(\d+)/)?.[1];
+    return minutes ? [params[1] ?? "-", minutes, params[2] ?? "-"] : null;
+  }
+  // turn_reminder: [patient, doctor, queue no., link] → turn_alert: [patient, "1" ahead, doctor, link]
+  if (primary === "turn_reminder") return [params[0] ?? "-", "1", params[1] ?? "-", params[3] ?? "-"];
+  // lab_reminder_tomorrow: [patient, lab, tests, "Fri 20 Nov · 9:00 AM", where, queue, preparation] → [date, lab, queue]
+  if (primary === "lab_reminder_tomorrow") return [(params[3] ?? "-").split(" · ")[0] ?? "-", params[1] ?? "-", params[5] ?? "-"];
+  // lab_reminder_today: [patient, lab, tests, time, where, queue, preparation, link] → [patient, lab, queue, link]
+  if (primary === "lab_reminder_today") return [params[0] ?? "-", params[1] ?? "-", params[5] ?? "-", params[7] ?? "-"];
+  if (primary !== "lab_booked") return params;
+  const [day = "-", time = ""] = (params[3] ?? "-").split(" · ");
+  const queueTime = !time || /queue order/i.test(time) ? "As per queue" : time;
+  if (fallback === "visit_booked") return [params[0] ?? "-", params[1] ?? "-", params[3] ?? "-", params[6] ?? "-"];
+  return [params[0] ?? "-", params[1] ?? "-", day, queueTime, params[6] ?? "-"];
+}
 
 /** Legacy Meta / code names → logical catalog name. Does not rewrite `*_pro` Meta names. */
 export function resolveTemplateName(name: string): string {
@@ -672,7 +886,9 @@ export function catalogByName(name: string): CatalogTemplate | undefined {
   const resolved = resolveTemplateName(name);
   return (
     TEMPLATE_CATALOG.find((row) => row.name === resolved) ??
-    TEMPLATE_CATALOG.find((row) => row.next?.metaName === resolved)
+    TEMPLATE_CATALOG.find((row) => row.next?.metaName === resolved) ??
+    // An earlier *_pro version (the fallback of the current one) belongs to the same template.
+    TEMPLATE_CATALOG.find((row) => row.next && (TEMPLATE_SEND_FALLBACKS[row.next.metaName] ?? []).includes(resolved))
   );
 }
 
@@ -744,6 +960,12 @@ const IDEMPOTENT_LOGICAL_NAMES = new Set([
   "refill_reminder",
   "your_turn",
   "booking_cancelled",
+  "lab_reminder_tomorrow",
+  "lab_reminder_today",
+  "lab_cancelled",
+  "lab_missed",
+  "lab_review",
+  "turn_reminder",
 ]);
 
 /** Meta names that must stay once-per-appointment in the messages unique index. */
@@ -761,6 +983,8 @@ export function templateLintErrors(
   template: Pick<TemplateVersionDef, "body" | "examples" | "buttons">,
 ): string[] {
   const errors: string[] = [];
+  // Meta writes an authentication template's wording itself: only its button is ours.
+  if ((template.buttons ?? []).some((button) => button.type === "OTP")) return errors;
   const body = template.body;
   const numbers = [...body.matchAll(/\{\{(\d+)\}\}/g)].map((match) => Number(match[1]));
   if (/^\s*\{\{\d+\}\}/.test(body)) errors.push("starts with a variable");
@@ -773,6 +997,7 @@ export function templateLintErrors(
   if (body.length > 1024) errors.push("longer than 1024 characters");
   if (/\btoken\b/i.test(body)) errors.push('says "token"; write "queue number"');
   for (const button of template.buttons ?? []) {
+    if (button.type === "OTP") continue;
     if (!button.text.trim()) errors.push("a button has an empty label");
     if (button.text.length > 25) errors.push(`button "${button.text}" is longer than 25 characters`);
     if (button.type === "URL" && !button.url.trim()) errors.push(`URL button "${button.text}" has no url`);
@@ -787,6 +1012,14 @@ export function outreachFlagOn() {
 
 /** Messages only a doctor's clinic sends (prescriptions, refills, the doctor's brief, the queue calls). */
 const CLINIC_ONLY_TEMPLATES = new Set([
+  "queue_paused",
+  "turn_reminder",
+  // A lab sends its own lab_* versions of these.
+  "reminder_today",
+  "reminder_tomorrow",
+  "booking_cancelled",
+  "no_show_rebook",
+  "nps_feedback",
   "turn_alert",
   "your_turn",
   "chamber_refer",

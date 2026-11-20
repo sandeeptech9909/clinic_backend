@@ -24,9 +24,11 @@ import {
   listDayAppointments,
   nextToken,
   updateStatus,
+  updateTimeSlot,
   type AppointmentRecord,
 } from "../../repositories/appointment.repository.ts";
 import { findClinicById } from "../../repositories/clinic.repository.ts";
+import { findLabVisit, setLabVisit } from "../../repositories/lab.repository.ts";
 import {
   findDoctor,
   findLeave,
@@ -74,6 +76,12 @@ export type BookingInput = {
   source: "whatsapp" | "walkin" | "web";
   /** The patient booked themselves on the public booking page (from the clinic's QR). */
   selfBooked?: boolean;
+  /** Booking page: the WhatsApp number was checked with a code (false: the code could not be sent). */
+  phoneVerified?: boolean | null;
+  /** A moved visit keeps where it was first booked. */
+  online?: boolean;
+  /** A walk-in who does not want WhatsApp messages: no ticket, no alerts. */
+  noWhatsApp?: boolean;
   /**
    * The patient booked inside an open WhatsApp chat, and the bot answers with the full visit card.
    * The confirmation template would only repeat it, and cost a credit.
@@ -217,6 +225,13 @@ async function bookInside(notifications: NotificationService, input: BookingInpu
       throw new AppError(400, "Choose a valid appointment time slot.");
     }
     const [slotStart, slotEnd] = slotRange;
+    // A time earlier today has passed: it cannot be booked (a walk-in joins the queue instead).
+    if (input.source !== "walkin") {
+      const clock = getClinicTimeParts(clinic?.timezone || "Asia/Kolkata");
+      if (input.visitDate === clock.date && slotStart <= clock.minutes) {
+        throw new AppError(400, "That time has already passed today. Please choose a later time.");
+      }
+    }
     const insideDoctorShift = daySchedules.some((row) => {
       const open = timeToMinutes(row.startTime);
       const close = timeToMinutes(row.endTime);
@@ -343,13 +358,16 @@ async function bookInside(notifications: NotificationService, input: BookingInpu
     paymentStatus: input.paymentStatus ?? "pending",
     paymentMode: input.paymentMode ?? null,
     vitals: input.vitals ?? null,
+    online: input.online ?? input.selfBooked === true,
+    phoneVerified: input.phoneVerified ?? null,
+    noWhatsApp: input.noWhatsApp === true,
   });
   // Re-check after insert so concurrent bookings inside a transaction cannot both overfill the day.
   if ((await countActive(doctor.id, input.visitDate)) > totalMaxTokens) {
     throw new AppError(409, "That day is full");
   }
   await queueTurnAlerts(notifications, input.clinicId, doctor.id, input.visitDate);
-  if (!input.confirmInChat) await queueConfirmation(notifications, input.clinicId, appointmentId);
+  if (!input.confirmInChat && !input.noWhatsApp) await queueConfirmation(notifications, input.clinicId, appointmentId);
   // Walk-in already lands on the doctor desktop / queue — no inbox noise for desk tokens.
   if (input.source !== "walkin") {
     const { pushClinicInbox } = await import("../inbox.notify.ts");
@@ -412,6 +430,35 @@ export function createBookingService(notifications: NotificationService) {
         }
       }
       return slots;
+    },
+
+    /**
+     * A new time on the same day, picked by the patient. Only a free time inside the doctor's hours
+     * (and still ahead on today) can be picked; the queue number and everything else stay as they are.
+     */
+    async changeTime(clinicId: string, appointmentId: string, startMinutes: number) {
+      return transaction(async () => {
+        const appointment = await findAppointment(clinicId, appointmentId);
+        if (!appointment) throw new AppError(404, "Visit not found");
+        if (appointment.status !== "booked") {
+          throw new AppError(409, appointment.status === "arrived" ? "You are already checked in at the clinic. Please ask the desk to change the time." : "This visit can no longer be changed.");
+        }
+        if (appointment.rescheduledToDate) throw new AppError(409, "This visit was already moved to another day.");
+        const slots = await this.freeSlots(clinicId, appointment.doctorId, appointment.visitDate);
+        const target = slots.find((row) => parseSlotRange(row.slot)?.[0] === startMinutes);
+        if (!target) throw new AppError(409, "That time is not open any more. Please choose another time.");
+        const current = appointment.timeSlot ? parseSlotRange(appointment.timeSlot) : null;
+        if (current?.[0] === startMinutes) return { timeSlot: appointment.timeSlot!, changed: false, previous: appointment.timeSlot };
+        // "Taken" may only be this visit's own time overlapping the new one.
+        if (!target.free) {
+          const others = (await listDayAppointments(appointment.doctorId, appointment.visitDate)).filter(
+            (row) => row.id !== appointment.id && row.timeSlot && row.status !== "cancelled" && row.status !== "no_show" && !row.rescheduledToDate && isSlotConflict(target.slot, row.timeSlot),
+          );
+          if (others.length) throw new AppError(409, "That time was just taken. Please choose another time.");
+        }
+        await updateTimeSlot(appointment.id, target.slot);
+        return { timeSlot: target.slot, changed: true, previous: appointment.timeSlot ?? null };
+      });
     },
 
     async getAvailableDays(clinicId: string, doctorId: string, from?: string, options?: { forPatients?: boolean }) {
@@ -501,17 +548,13 @@ export function createBookingService(notifications: NotificationService) {
           appointment.patientPhone &&
           appointment.visitDate >= getClinicToday(clinic.timezone)
         ) {
-          await notifications.queueTemplate({
-            clinicId,
-            appointmentId: appointment.id,
-            template: "booking_cancelled",
-            to: appointment.patientPhone,
-            params: [
-              appointment.patientName,
-              appointment.doctorName,
-              formatClinicDate(appointment.visitDate, clinic.dateFormat, { monthStyle: "short" }),
-            ],
-          });
+          const day = formatClinicDate(appointment.visitDate, clinic.dateFormat, { monthStyle: "short" });
+          // A lab's patient hears it from the lab, not "your visit with Lab visit".
+          await notifications.queueTemplate(
+            clinic.kind === "lab"
+              ? { clinicId, appointmentId: appointment.id, template: "lab_cancelled", to: appointment.patientPhone, params: [appointment.patientName.split(" ")[0] ?? appointment.patientName, clinic.name, day] }
+              : { clinicId, appointmentId: appointment.id, template: "booking_cancelled", to: appointment.patientPhone, params: [appointment.patientName, appointment.doctorName, day] },
+          );
         }
         return queueTurnAlerts(notifications, clinicId, appointment.doctorId, appointment.visitDate);
       });
@@ -551,8 +594,9 @@ export function createBookingService(notifications: NotificationService) {
           phone: appointment.patientPhone,
           patientId: appointment.patientId,
           age: appointment.patientAge,
-          // Desk can pick a new slot for the moved visit; otherwise keep the previous one.
-          timeSlot: timeSlot !== undefined ? timeSlot : (appointment.timeSlot ?? null),
+          // Desk can pick a new slot for the moved visit; otherwise keep the previous one, unless
+          // that time has already passed on the new day (then queue order).
+          timeSlot: timeSlot !== undefined ? timeSlot : keptSlot(appointment.timeSlot ?? null, visitDate, clinic?.timezone || "Asia/Kolkata"),
           priority: appointment.priority,
           guardianName: null,
           // A moved walk-in is a desk booking on the new day — must respect clinic closed/holiday hours.
@@ -563,7 +607,12 @@ export function createBookingService(notifications: NotificationService) {
           paymentStatus: appointment.paymentStatus,
           paymentMode: appointment.paymentMode ?? null,
           vitals: appointment.vitals ?? null,
+          online: appointment.online === true,
+          phoneVerified: appointment.phoneVerified ?? null,
         });
+        // A lab visit keeps its tests, address and price on the new day; the collector is chosen again.
+        const lab = await findLabVisit(clinicId, appointment.id);
+        if (lab) await setLabVisit(newId, { ...lab, assignedTo: null, onTheWayAt: null, reachedAt: null });
         const created = await findAppointment(clinicId, newId);
         if (created) {
           await linkReschedule({
@@ -790,3 +839,16 @@ function isSlotConflict(slotA: string, slotB: string): boolean {
   return Math.max(rangeA[0], rangeB[0]) < Math.min(rangeA[1], rangeB[1]);
 }
 
+
+/** Minutes after midnight a saved time slot starts at ("10:30 AM - 10:45 AM" → 630). */
+export function slotStartMinutes(slot: string | null | undefined) {
+  return slot ? (parseSlotRange(slot)?.[0] ?? null) : null;
+}
+
+/** A visit's own time kept on a moved day, or null when that time is already past today. */
+function keptSlot(slot: string | null, visitDate: string, timeZone: string) {
+  if (!slot) return null;
+  const clock = getClinicTimeParts(timeZone);
+  const start = parseSlotRange(slot)?.[0];
+  return visitDate === clock.date && start !== undefined && start <= clock.minutes ? null : slot;
+}
