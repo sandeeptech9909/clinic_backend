@@ -67,8 +67,9 @@ export async function softDeleteClinic(clinicId: string, reason: string) {
       ],
       mongoOptions(),
     );
+    // Keep the org owner login alive — they may still need to switch to a sibling branch.
     await db("staff").updateMany(
-      { clinicId, ...notDeleted() },
+      { clinicId, role: { $ne: "owner" }, ...notDeleted() },
       { $set: { deletedAt: now, archivedWithClinic: now }, $inc: { tokenVersion: 1 } },
       mongoOptions(),
     );
@@ -80,6 +81,13 @@ export async function softDeleteClinic(clinicId: string, reason: string) {
     );
     await stampClinicRows(clinicId, now);
   });
+  // If this was the org primary, promote another live sibling so plan/billing still have a home.
+  try {
+    const { promoteOrgPrimaryAfterArchive } = await import("../lib/org-branches.ts");
+    await promoteOrgPrimaryAfterArchive(clinicId);
+  } catch {
+    // Archive already committed; promotion is best-effort.
+  }
 }
 
 export async function restoreClinic(clinicId: string) {

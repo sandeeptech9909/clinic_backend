@@ -167,13 +167,22 @@ export async function findLabReport(id: string) {
 }
 
 /** A lab's home collection charge: a flat fee, waived on bookings of at least `freeAbove` rupees. */
-export type LabSettings = { homeCharge: number; freeAbove: number | null };
+export type LabSettings = {
+  homeCharge: number;
+  freeAbove: number | null;
+  /** When true, the patient report link opens only after the visit is Paid / Free. */
+  blockReportUntilPaid?: boolean;
+};
 
-type ClinicLabDoc = { _id: string; labSettings?: LabSettings | null };
+type ClinicLabDoc = { _id: string; labSettings?: Partial<LabSettings> | null };
 
 export async function getLabSettings(clinicId: string): Promise<LabSettings> {
   const row = await collection<ClinicLabDoc>("clinics").findOne({ _id: clinicId }, { projection: { labSettings: 1 }, ...mongoOptions() });
-  return { homeCharge: row?.labSettings?.homeCharge ?? 0, freeAbove: row?.labSettings?.freeAbove ?? null };
+  return {
+    homeCharge: row?.labSettings?.homeCharge ?? 0,
+    freeAbove: row?.labSettings?.freeAbove ?? null,
+    blockReportUntilPaid: row?.labSettings?.blockReportUntilPaid === true,
+  };
 }
 
 export async function saveLabSettings(clinicId: string, settings: LabSettings) {

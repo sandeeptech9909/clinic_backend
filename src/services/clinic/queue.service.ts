@@ -5,6 +5,7 @@ import { transaction } from "../../db/database.ts";
 import { recordConsent, recordPatientView } from "./patient-privacy.service.ts";
 import {
   PLAN_LIMITS,
+  effectiveAutomation,
   isDeskModeAllowed,
   type ApptPriority,
   type ApptStatus,
@@ -21,11 +22,13 @@ import {
 import { clinicOf } from "../../lib/access.ts";
 import { AppError } from "../../lib/errors.ts";
 import { assertActiveSubscription } from "../../lib/subscription.ts";
-import { addDays, addMonths, getClinicToday, isValidIsoDate, weekdayOf } from "../../lib/dates.ts";
+import { addDays, addMonths, formatClinicDate, getClinicToday, isValidIsoDate, weekdayOf } from "../../lib/dates.ts";
+import { outreachFlagOn } from "../../whatsapp/template-catalog.ts";
 import { assertRateLimit } from "../../lib/rate-limit.ts";
 import { createTtlCache } from "../../lib/ttl-cache.ts";
 import { maskPhone, toE164 } from "../../lib/phone.ts";
 import { longestCourseDays, readRxToken } from "../../lib/rx-link.ts";
+import { readInvoiceToken } from "../../lib/invoice-link.ts";
 import {
   autoClosePastAppointments,
   countActive,
@@ -34,6 +37,7 @@ import {
   findAppointmentById,
   insertAppointment,
   listClinicAppointments,
+  listClinicPendingPaymentAppointments,
   markFollowUpBooked,
   listDayAppointments,
   listPatientVisits,
@@ -42,10 +46,15 @@ import {
   savePrescription,
   scheduleRefill,
   updateHold,
+  markRefundOutside,
+  markOverpayCleared,
+  updateBillingLines,
+  setCreditNoteDocumentId,
   updatePayment,
   updatePriority,
   updateStatus,
   updateVitals,
+  type BillingLine,
 } from "../../repositories/appointment.repository.ts";
 import { writeAudit } from "../../repositories/audit.repository.ts";
 import { findClinicById, findClinicBySlug } from "../../repositories/clinic.repository.ts";
@@ -64,7 +73,12 @@ import {
   type PatientGenderFilter,
   type PatientSort,
 } from "../../repositories/patient.repository.ts";
-import { chatPhones, listMessages, recentInboundPhones } from "../../repositories/message.repository.ts";
+import {
+  chatPhones,
+  clearAdvancePaymentReceipt,
+  listMessages,
+  recentInboundPhones,
+} from "../../repositories/message.repository.ts";
 import { collection, mongoOptions } from "../../db/database.ts";
 import { logicalTemplateName, templateNameFamily } from "../../whatsapp/template-catalog.ts";
 import type { AppointmentRecord } from "../../repositories/appointment.repository.ts";
@@ -150,6 +164,8 @@ export type QueueServiceOptions = {
   publicQueueExposeNames?: boolean;
   /** Patient-facing link to the prescription PDF. Without it the WhatsApp summary has no link. */
   rxLink?: (appointmentId: string) => string;
+  /** Patient-facing link to the payment receipt / GST invoice PDF. */
+  invoiceLink?: (appointmentId: string) => string;
 };
 
 /** Only courses this long get a refill reminder. A 5-day antibiotic course simply ends. */
@@ -473,6 +489,9 @@ export function createQueueService(
           consultationFee: r.consultationFee ?? null,
           paymentStatus: r.paymentStatus ?? "pending",
           paymentMode: r.paymentMode ?? null,
+          advancePaidInr: r.advancePaidInr ?? null,
+          paymentSource: r.paymentSource ?? null,
+          paidOnline: r.paymentSource === "razorpay",
           vitals: r.vitals ?? null,
           digitalRx: r.digitalRx ?? null,
         };
@@ -527,6 +546,103 @@ export function createQueueService(
       if (queued.skipped === "credits") throw new AppError(409, "No WhatsApp credits left this month. Add credits in Settings.");
       await notifications.deliverQueued(clinicOf(staff));
       return { ok: true as const, alreadySent: false };
+    },
+
+    /**
+     * Due fee: desk asks the patient on WhatsApp to pay (Razorpay link, UPI id, or pay at desk).
+     * Once per visit. Amount is remaining after any online advance.
+     */
+    async remindPayment(staff: StaffRecord, appointmentId: string) {
+      assertDesk(staff);
+      const clinic = await findClinicById(clinicOf(staff));
+      if (clinic) assertActiveSubscription(clinic);
+      const appointment = await findAppointment(clinicOf(staff), appointmentId);
+      if (!appointment) throw new AppError(404, "Visit not found");
+      await doctorForStaff(staff, appointment.doctorId);
+      const today = getClinicToday(clinic?.timezone || "Asia/Kolkata");
+      // Today or past Due (aging list). Future visits wait until the day.
+      if (appointment.visitDate > today) {
+        throw new AppError(409, "Payment reminders are for today’s or past Due visits.");
+      }
+      if (appointment.status === "cancelled" || appointment.status === "no_show") {
+        throw new AppError(409, "This visit is closed. Open a new booking if they still need to pay.");
+      }
+      if (!["booked", "arrived", "in_consultation", "done"].includes(appointment.status)) {
+        throw new AppError(409, "This visit cannot take a payment reminder right now.");
+      }
+      if (appointment.paymentStatus === "paid" || appointment.paymentStatus === "free") {
+        throw new AppError(409, "This visit is already paid.");
+      }
+      const fee = appointment.consultationFee ?? 0;
+      const advance = appointment.advancePaidInr ?? 0;
+      const amount = Math.max(0, Math.round((fee - advance) * 100) / 100);
+      if (fee <= 0) throw new AppError(400, "No fee is set on this visit.");
+      if (amount <= 0) throw new AppError(409, "Nothing left to collect — advance already covers the fee.");
+      if (!appointment.patientPhone) throw new AppError(400, "This patient has no WhatsApp number. Please call them.");
+      if (appointment.noWhatsApp) throw new AppError(400, "This patient asked for no WhatsApp messages. Please call them.");
+      if ((await paymentReminderSent(clinicOf(staff), appointment.id))) {
+        const prior = await latestOutboundDelivery(clinicOf(staff), appointment.id, "visit_payment_due");
+        return { ok: true as const, alreadySent: true, delivery: prior.status, failReason: prior.failReason };
+      }
+      if (clinic && !effectiveAutomation(clinic.plan, clinic.automation).paymentReminder) {
+        throw new AppError(409, "Payment reminders are switched off in Settings → Messages.");
+      }
+
+      let payHint = "at the desk (cash or UPI)";
+      if (clinic && PLAN_LIMITS[clinic.plan || "starter"].allowDeskUpi) {
+        const { createVisitPaymentLink, clinicHasRazorpay } = await import("./clinic-razorpay.service.ts");
+        if (clinicHasRazorpay(clinic)) {
+          const link = await createVisitPaymentLink({
+            clinic,
+            appointmentId: appointment.id,
+            amountInr: amount,
+            patientName: appointment.patientName,
+            patientPhone: appointment.patientPhone,
+            description: `${clinic.name} · token ${appointment.tokenNo}`,
+          });
+          if (link) payHint = link;
+        }
+        if (payHint === "at the desk (cash or UPI)" && clinic.deskUpiVpa) {
+          payHint = `UPI ${clinic.deskUpiVpa} (₹${amount.toLocaleString("en-IN")})`;
+        }
+      }
+
+      let queued: Awaited<ReturnType<typeof notifications.queueTemplate>>;
+      try {
+        queued = await notifications.queueTemplate({
+          clinicId: clinicOf(staff),
+          appointmentId: appointment.id,
+          template: "visit_payment_due",
+          to: appointment.patientPhone,
+          params: [
+            appointment.patientName,
+            `₹${amount.toLocaleString("en-IN")}`,
+            clinic?.name ?? "Clinic",
+            String(appointment.tokenNo),
+            payHint,
+          ],
+        });
+      } catch (error) {
+        if (error instanceof Error && /E11000|duplicate key/i.test(error.message)) {
+          const prior = await latestOutboundDelivery(clinicOf(staff), appointment.id, "visit_payment_due");
+          return { ok: true as const, alreadySent: true, delivery: prior.status, failReason: prior.failReason };
+        }
+        throw error;
+      }
+      if (queued.skipped === "off") throw new AppError(409, "Payment reminders are switched off in Settings → Messages.");
+      if (queued.skipped === "credits") throw new AppError(409, "No WhatsApp credits left this month. Add credits in Settings.");
+      // Desk action: send this message now (do not only enqueue — toast would always say "queued").
+      if (queued.id) {
+        try {
+          await notifications.sendOne(queued.id);
+        } catch {
+          // Failure is stored on the message row; delivery status below tells the desk.
+        }
+      } else {
+        await notifications.deliverQueued(clinicOf(staff));
+      }
+      const delivery = await latestOutboundDelivery(clinicOf(staff), appointment.id, "visit_payment_due");
+      return { ok: true as const, alreadySent: false, delivery: delivery.status, failReason: delivery.failReason };
     },
 
     async setStatus(staff: StaffRecord, appointmentId: string, status: ApptStatus) {
@@ -598,16 +714,33 @@ export function createQueueService(
         if (status === "done" && appointment.patientPhone) {
           const doctor = await findDoctor(clinicOf(staff), appointment.doctorId);
           const docName = doctor?.name ?? "Doctor";
-          const clinic = await findClinicById(clinicOf(staff));
-          const planLimits = PLAN_LIMITS[clinic?.plan || "starter"];
+          const clinicRow = clinic ?? (await findClinicById(clinicOf(staff)));
+          const planLimits = PLAN_LIMITS[clinicRow?.plan || "starter"];
           // Review / CSAT ping is Pro+ (allowGoogleReview).
-          if (planLimits.allowGoogleReview && clinic?.googleReviewUrl) {
+          if (planLimits.allowGoogleReview && clinicRow?.googleReviewUrl) {
             await notifications.queueTemplate({
               clinicId: clinicOf(staff),
               appointmentId: appointment.id,
               template: "nps_feedback",
               to: appointment.patientPhone,
-              params: [appointment.patientName, doctorNameWithoutTitle(docName), clinic.googleReviewUrl],
+              params: [appointment.patientName, doctorNameWithoutTitle(docName), clinicRow.googleReviewUrl],
+            });
+          }
+        }
+        // Desk marked missed → rebook WhatsApp now (cron still catches auto-closed no-shows).
+        if (status === "no_show" && appointment.patientPhone) {
+          const clinicRow = clinic ?? (await findClinicById(clinicOf(staff)));
+          if (clinicRow?.automation?.noShowRebook && (outreachFlagOn() || !process.env.WHATSAPP_TOKEN)) {
+            const day = formatClinicDate(appointment.visitDate, clinicRow.dateFormat, { monthStyle: "short" });
+            await notifications.queueTemplate({
+              clinicId: clinicOf(staff),
+              appointmentId: appointment.id,
+              template: clinicRow.kind === "lab" ? "lab_missed" : "no_show_rebook",
+              to: appointment.patientPhone,
+              params:
+                clinicRow.kind === "lab"
+                  ? [appointment.patientName.split(" ")[0] ?? appointment.patientName, clinicRow.name, day, "your tests"]
+                  : [appointment.patientName, doctorNameWithoutTitle(appointment.doctorName), day],
             });
           }
         }
@@ -740,6 +873,21 @@ export function createQueueService(
           vitals: sourceAppt.vitals ?? null,
           followUpNotes: input.notes ? `Referred from Dr. ${doctorNameWithoutTitle(sourceAppt.doctorName)}: ${input.notes}` : null,
         });
+        // Move money with the patient — otherwise the cancelled source looks like a refund owed.
+        await updatePayment(newId, {
+          consultationFee: sourceAppt.consultationFee ?? null,
+          paymentStatus: sourceAppt.paymentStatus ?? "pending",
+          paymentMode: sourceAppt.paymentMode ?? null,
+          advancePaidInr: sourceAppt.advancePaidInr ?? null,
+          paymentSource: sourceAppt.paymentSource ?? null,
+        });
+        await updatePayment(sourceAppt.id, {
+          consultationFee: null,
+          paymentStatus: "pending",
+          paymentMode: null,
+          advancePaidInr: null,
+          paymentSource: null,
+        });
         if ((await countActive(targetDoctor.id, today)) > totalMaxTokens) {
           throw new AppError(409, "The destination doctor's day is full");
         }
@@ -847,8 +995,767 @@ export function createQueueService(
       await doctorForStaff(staff, appointment.doctorId);
       const payClinic = await findClinicById(clinicOf(staff));
       assertDeskPaymentMode(payClinic?.plan, payClinic?.country, payment.paymentStatus, payment.paymentMode);
-      await updatePayment(appointment.id, payment);
+      // Closing a Due visit that already took an online advance: keep advance on the row for the
+      // collection strip (Online + desk remainder), mark source desk only when there was no advance.
+      const priorAdvance = appointment.advancePaidInr ?? 0;
+      const hadOnline = appointment.paymentSource === "razorpay" || priorAdvance > 0;
+      await updatePayment(appointment.id, {
+        ...payment,
+        ...(payment.paymentStatus === "paid"
+          ? {
+              paymentSource: hadOnline ? ("razorpay" as const) : ("desk" as const),
+              // Keep advance amount so dashboard can split Online vs desk; clear only when none.
+              advancePaidInr: hadOnline && priorAdvance > 0 ? priorAdvance : null,
+            }
+          : {}),
+      });
+      // Snapshot tax invoice / receipt for the GST register (Enterprise CSV).
+      if (payClinic && (payment.paymentStatus === "paid" || payment.paymentStatus === "free")) {
+        try {
+          const refreshed = (await findAppointment(clinicOf(staff), appointmentId)) ?? appointment;
+          const fee = payment.consultationFee ?? refreshed.consultationFee ?? 0;
+          const { findLabVisit } = await import("../../repositories/lab.repository.ts");
+          const lab = await findLabVisit(payClinic.id, refreshed.id);
+          const lines = lab?.tests?.length
+            ? [
+                ...lab.tests.map((test) => ({ description: test.name, amountInr: test.price })),
+                ...(lab.homeCharge ? [{ description: "Home collection", amountInr: lab.homeCharge }] : []),
+                ...(lab.discount?.amount
+                  ? [
+                      {
+                        description: `Discount${lab.discount.reason ? ` (${lab.discount.reason})` : ""}`,
+                        amountInr: -lab.discount.amount,
+                      },
+                    ]
+                  : []),
+              ]
+            : refreshed.billingLines?.length
+              ? refreshed.billingLines.map((row) => ({ description: row.description, amountInr: row.amountInr }))
+              : [{ description: "Consultation fee", amountInr: fee }];
+          const totalInr = lab?.total ?? fee;
+          const {
+            deriveInvoiceNo,
+            ensureSaleDocument,
+          } = await import("../../repositories/tax-document.repository.ts");
+          await ensureSaleDocument({
+            clinicId: payClinic.id,
+            appointmentId: refreshed.id,
+            documentNo: deriveInvoiceNo(payClinic.invoicePrefix, refreshed.visitDate, refreshed.tokenNo),
+            kind: payClinic.gstin && payClinic.gstRatePercent > 0 ? "tax_invoice" : "receipt",
+            visitDate: refreshed.visitDate,
+            patientName: refreshed.patientName,
+            doctorName: refreshed.doctorName,
+            lines,
+            totalInr,
+            gstRatePercent: payClinic.gstRatePercent,
+            gstin: payClinic.gstin,
+            paymentMode: payment.paymentMode ?? refreshed.paymentMode ?? null,
+          });
+        } catch {
+          // Payment is saved; register snapshot must not undo the desk action.
+        }
+      }
+      // Auto WhatsApp receipt when the desk marks Paid/Free (idempotent once per visit).
+      // If an online advance already sent a receipt, clear it so the final amount goes out.
+      if (
+        (payment.paymentStatus === "paid" || payment.paymentStatus === "free") &&
+        payClinic &&
+        effectiveAutomation(payClinic.plan, payClinic.automation).paymentReceipt &&
+        appointment.patientPhone &&
+        !appointment.noWhatsApp &&
+        options.invoiceLink
+      ) {
+        try {
+          await clearAdvancePaymentReceipt(appointment.id);
+          const fee = payment.consultationFee ?? appointment.consultationFee ?? 0;
+          await notifications.queueTemplate({
+            clinicId: payClinic.id,
+            appointmentId: appointment.id,
+            template: "payment_receipt",
+            to: appointment.patientPhone,
+            params: [
+              appointment.patientName.split(" ")[0] ?? appointment.patientName,
+              fee > 0 ? `₹${Math.round(fee).toLocaleString("en-IN")}` : "Free",
+              payClinic.name,
+              String(appointment.tokenNo),
+              options.invoiceLink(appointment.id),
+            ],
+          });
+          await notifications.deliverQueued(payClinic.id);
+        } catch {
+          // Payment is saved; WhatsApp failure must not undo the desk action.
+        }
+      }
       return { ok: true as const, appointmentId, payment };
+    },
+
+    /** Desk tap: send (or re-check) the receipt WhatsApp with a private PDF link. */
+    async sendReceipt(staff: StaffRecord, appointmentId: string) {
+      assertDesk(staff);
+      const clinic = await findClinicById(clinicOf(staff));
+      if (clinic) assertActiveSubscription(clinic);
+      const appointment = await findAppointment(clinicOf(staff), appointmentId);
+      if (!appointment) throw new AppError(404, "Visit not found");
+      await doctorForStaff(staff, appointment.doctorId);
+      if (appointment.paymentStatus !== "paid" && appointment.paymentStatus !== "free") {
+        throw new AppError(409, "Record payment first, then send the receipt.");
+      }
+      if (!appointment.patientPhone) throw new AppError(400, "This patient has no WhatsApp number.");
+      if (appointment.noWhatsApp) throw new AppError(400, "This patient asked for no WhatsApp messages.");
+      if (!options.invoiceLink) throw new AppError(500, "Receipt links are not configured.");
+      if (clinic && !effectiveAutomation(clinic.plan, clinic.automation).paymentReceipt) {
+        throw new AppError(409, "Payment receipts are switched off in Settings → Messages.");
+      }
+      // Full settle after online advance: drop the advance-only receipt so the final amount can send.
+      await clearAdvancePaymentReceipt(appointment.id);
+      if (await receiptSent(clinicOf(staff), appointment.id)) {
+        const prior = await latestOutboundDelivery(clinicOf(staff), appointment.id, "payment_receipt");
+        return { ok: true as const, alreadySent: true, delivery: prior.status, failReason: prior.failReason };
+      }
+      const fee = appointment.consultationFee ?? 0;
+      let queued: Awaited<ReturnType<typeof notifications.queueTemplate>>;
+      try {
+        queued = await notifications.queueTemplate({
+          clinicId: clinicOf(staff),
+          appointmentId: appointment.id,
+          template: "payment_receipt",
+          to: appointment.patientPhone,
+          params: [
+            appointment.patientName.split(" ")[0] ?? appointment.patientName,
+            fee > 0 ? `₹${Math.round(fee).toLocaleString("en-IN")}` : "Free",
+            clinic?.name ?? "Clinic",
+            String(appointment.tokenNo),
+            options.invoiceLink(appointment.id),
+          ],
+        });
+      } catch (error) {
+        if (error instanceof Error && /E11000|duplicate key/i.test(error.message)) {
+          const prior = await latestOutboundDelivery(clinicOf(staff), appointment.id, "payment_receipt");
+          return { ok: true as const, alreadySent: true, delivery: prior.status, failReason: prior.failReason };
+        }
+        throw error;
+      }
+      if (queued.skipped === "off") throw new AppError(409, "Payment receipts are switched off in Settings → Messages.");
+      if (queued.skipped === "credits") throw new AppError(409, "No WhatsApp credits left this month. Add credits in Settings.");
+      if (queued.id) {
+        try {
+          await notifications.sendOne(queued.id);
+        } catch {
+          // Delivery status below.
+        }
+      } else {
+        await notifications.deliverQueued(clinicOf(staff));
+      }
+      const delivery = await latestOutboundDelivery(clinicOf(staff), appointment.id, "payment_receipt");
+      return { ok: true as const, alreadySent: false, delivery: delivery.status, failReason: delivery.failReason };
+    },
+
+    /** Tax invoice / receipt PDF for a paid visit (GSTIN from clinic settings when set). */
+    /** Pro+: itemized consultation + procedure / add-on lines. Total syncs to consultationFee. */
+    async setBillingLines(
+      staff: StaffRecord,
+      appointmentId: string,
+      lines: Array<{ kind?: BillingLine["kind"]; description: string; amountInr: number }>,
+    ) {
+      assertDesk(staff);
+      const clinic = await findClinicById(clinicOf(staff));
+      if (!clinic) throw new AppError(404, "Clinic not found");
+      if (!PLAN_LIMITS[clinic.plan || "starter"].allowReports) {
+        throw new AppError(403, "Itemized billing needs Pro or Enterprise.");
+      }
+      if (clinic.kind === "lab") {
+        throw new AppError(409, "Lab bills use the test catalogue — edit tests on the sample desk.");
+      }
+      const appointment = await findAppointment(clinic.id, appointmentId);
+      if (!appointment) throw new AppError(404, "Visit not found");
+      await doctorForStaff(staff, appointment.doctorId);
+      if (lines.length > 20) throw new AppError(400, "Keep the bill to 20 lines or fewer.");
+      // Empty list clears itemized lines (desk switched back to a single fee).
+      if (lines.length === 0) {
+        await updateBillingLines(appointment.id, null);
+        await writeAudit({
+          clinicId: clinic.id,
+          actor: staff.id,
+          action: "billing_lines_clear",
+          entity: "appointment",
+          entityId: appointment.id,
+        });
+        return {
+          ok: true as const,
+          appointmentId,
+          billingLines: [] as BillingLine[],
+          consultationFee: appointment.consultationFee ?? 0,
+        };
+      }
+      const normalized: BillingLine[] = lines.map((row, index) => ({
+        id: crypto.randomUUID(),
+        kind: row.kind === "procedure" || row.kind === "addon" || row.kind === "other" ? row.kind : "consultation",
+        description: row.description.trim().slice(0, 80) || (index === 0 ? "Consultation fee" : `Item ${index + 1}`),
+        amountInr: Math.max(0, Math.round(Number(row.amountInr) || 0)),
+      }));
+      if (normalized.every((row) => row.amountInr <= 0)) throw new AppError(400, "Enter at least one amount.");
+      await updateBillingLines(appointment.id, normalized);
+      const total = normalized.reduce((sum, row) => sum + row.amountInr, 0);
+      await writeAudit({
+        clinicId: clinic.id,
+        actor: staff.id,
+        action: "billing_lines",
+        entity: "appointment",
+        entityId: appointment.id,
+      });
+      return { ok: true as const, appointmentId, billingLines: normalized, consultationFee: total };
+    },
+
+    async invoicePdf(staff: StaffRecord, appointmentId: string) {
+      const clinic = await findClinicById(clinicOf(staff));
+      if (!clinic) throw new AppError(404, "Clinic not found");
+      const appointment = await findAppointment(clinic.id, appointmentId);
+      if (!appointment) throw new AppError(404, "Visit not found");
+      await doctorForStaff(staff, appointment.doctorId);
+      if (appointment.paymentStatus !== "paid" && appointment.paymentStatus !== "free") {
+        throw new AppError(409, "Record payment first, then download the invoice.");
+      }
+      return buildInvoicePdf(clinic, appointment, "full");
+    },
+
+    /** Public receipt link (full paid, or online advance only). */
+    async publicInvoicePdf(token: string, secret: string) {
+      const appointmentId = readInvoiceToken(token, secret);
+      if (!appointmentId) return null;
+      const appointment = await findAppointmentById(appointmentId);
+      // Token is the credential — phone not required (walk-in / online pay both).
+      if (!appointment) return null;
+      const clinic = await findClinicById(appointment.clinicId);
+      if (!clinic || clinic.deletedAt) return null;
+      const advance = appointment.advancePaidInr ?? 0;
+      const full = appointment.paymentStatus === "paid" || appointment.paymentStatus === "free";
+      if (!full && advance <= 0) return null;
+      return buildInvoicePdf(clinic, appointment, full ? "full" : "advance");
+    },
+
+    /** Desk vs Online vs Due for one clinic day — evening cash tally. */
+    async dayCloseSummary(staff: StaffRecord, date?: string) {
+      assertDesk(staff);
+      const clinic = await findClinicById(clinicOf(staff));
+      if (!clinic) throw new AppError(404, "Clinic not found");
+      const day = date && isValidIsoDate(date) ? date : getClinicToday(clinic.timezone || "Asia/Kolkata");
+      const rows = await listClinicAppointments(clinic.id, { visitDate: day });
+      const moneyOpts = { includeBookedPending: clinic.kind === "lab" };
+      const totals = tallyDayMoney(rows, moneyOpts);
+      const { findDayClose } = await import("../../repositories/day-close.repository.ts");
+      const dayRow = await findDayClose(clinic.id, day);
+      const expenses = dayRow?.expenses ?? [];
+      const expensesTotalInr = dayRow?.expensesTotalInr ?? 0;
+      const cashExpenses = expenses.filter((row) => row.mode === "cash").reduce((sum, row) => sum + row.amountInr, 0);
+      const overpayOpen = rows
+        .filter((row) => (row.overpayOpenInr ?? 0) > 0 && !row.overpayClearedAt)
+        .reduce((sum, row) => sum + (row.overpayOpenInr ?? 0), 0);
+      const closed = dayRow?.closedAt
+        ? {
+            id: dayRow.id,
+            note: dayRow.note,
+            cashCountedInr: dayRow.cashCountedInr,
+            expectedCash: dayRow.expectedCash,
+            deskTotal: dayRow.deskTotal,
+            onlineTotal: dayRow.onlineTotal,
+            pendingAmount: dayRow.pendingAmount,
+            closedAt: dayRow.closedAt,
+          }
+        : null;
+      return {
+        date: day,
+        ...totals,
+        expenses,
+        expensesTotalInr,
+        netExpectedCash: Math.max(0, totals.expectedCash - cashExpenses),
+        overpayOpen,
+        closed,
+      };
+    },
+
+    async closeDay(
+      staff: StaffRecord,
+      input: { date?: string; note?: string | null; cashCountedInr?: number | null },
+    ) {
+      assertDesk(staff);
+      if (staff.role !== "owner" && staff.role !== "receptionist") {
+        throw new AppError(403, "Only the desk can close the day.");
+      }
+      const clinic = await findClinicById(clinicOf(staff));
+      if (!clinic) throw new AppError(404, "Clinic not found");
+      const day =
+        input.date && isValidIsoDate(input.date) ? input.date : getClinicToday(clinic.timezone || "Asia/Kolkata");
+      const rows = await listClinicAppointments(clinic.id, { visitDate: day });
+      const totals = tallyDayMoney(rows, { includeBookedPending: clinic.kind === "lab" });
+      const cashCounted =
+        input.cashCountedInr == null || input.cashCountedInr === undefined
+          ? null
+          : Math.round(Number(input.cashCountedInr));
+      if (cashCounted !== null && (!Number.isFinite(cashCounted) || cashCounted < 0 || cashCounted > 10_000_000)) {
+        throw new AppError(400, "Enter the cash counted in rupees.");
+      }
+      const { findDayClose, upsertDayClose } = await import("../../repositories/day-close.repository.ts");
+      const prior = await findDayClose(clinic.id, day);
+      const cashExpenses = (prior?.expenses ?? [])
+        .filter((row) => row.mode === "cash")
+        .reduce((sum, row) => sum + row.amountInr, 0);
+      // Snapshot what should be in the drawer after petty-cash spends — matches the desk count field.
+      const expectedCashInDrawer = Math.max(0, totals.expectedCash - cashExpenses);
+      await upsertDayClose({
+        clinicId: clinic.id,
+        date: day,
+        note: input.note?.trim().slice(0, 500) || null,
+        cashCountedInr: cashCounted,
+        expectedCash: expectedCashInDrawer,
+        deskTotal: totals.deskTotal,
+        onlineTotal: totals.onlineTotal,
+        pendingAmount: totals.pending.amount,
+        closedBy: staff.id,
+      });
+      await writeAudit({
+        clinicId: clinic.id,
+        actor: staff.id,
+        action: "day_close",
+        entity: "clinic",
+        entityId: clinic.id,
+      });
+      return this.dayCloseSummary(staff, day);
+    },
+
+    /** Cancelled / no-show visits that still have money — for the refund tracker. */
+    async refundRiskList(staff: StaffRecord, date?: string) {
+      assertDesk(staff);
+      const clinic = await findClinicById(clinicOf(staff));
+      if (!clinic) throw new AppError(404, "Clinic not found");
+      const day = date && isValidIsoDate(date) ? date : getClinicToday(clinic.timezone || "Asia/Kolkata");
+      const rows = await listClinicAppointments(clinic.id, { visitDate: day });
+      const items = rows
+        .filter((row) => row.status === "cancelled" || row.status === "no_show")
+        .map((row) => {
+          const money = refundMoneyOnVisit(row);
+          const amount = money.online + money.desk;
+          return {
+            id: row.id,
+            tokenNo: row.tokenNo,
+            patientName: row.patientName,
+            doctorName: row.doctorName,
+            status: row.status as "cancelled" | "no_show",
+            onlineInr: money.online,
+            deskInr: money.desk,
+            amountInr: amount,
+            refundOutsideAt: row.refundOutsideAt ?? null,
+            refundOutsideNote: row.refundOutsideNote ?? null,
+            creditNoteDocumentId: row.creditNoteDocumentId ?? null,
+          };
+        })
+        .filter((row) => row.amountInr > 0)
+        .sort((a, b) => Number(Boolean(a.refundOutsideAt)) - Number(Boolean(b.refundOutsideAt)) || b.amountInr - a.amountInr);
+      const open = items.filter((row) => !row.refundOutsideAt);
+      return {
+        date: day,
+        items,
+        openOnline: open.reduce((sum, row) => sum + row.onlineInr, 0),
+        openDesk: open.reduce((sum, row) => sum + row.deskInr, 0),
+      };
+    },
+
+    async setRefundOutside(
+      staff: StaffRecord,
+      appointmentId: string,
+      input: { done: boolean; note?: string | null },
+    ) {
+      assertDesk(staff);
+      if (staff.role !== "owner" && staff.role !== "receptionist") {
+        throw new AppError(403, "Only the desk can mark refunds.");
+      }
+      const clinic = await findClinicById(clinicOf(staff));
+      if (!clinic) throw new AppError(404, "Clinic not found");
+      const appointment = await findAppointment(clinic.id, appointmentId);
+      if (!appointment) throw new AppError(404, "Visit not found");
+      if (appointment.status !== "cancelled" && appointment.status !== "no_show") {
+        throw new AppError(409, "Mark refunds only on cancelled or missed visits.");
+      }
+      const money = refundMoneyOnVisit(appointment);
+      const amountInr = money.online + money.desk;
+      if (amountInr <= 0) throw new AppError(409, "This visit has no money to refund.");
+      const note = input.note?.trim().slice(0, 200) || null;
+      await markRefundOutside(appointment.id, input.done ? { by: staff.id, note } : null);
+
+      let creditNoteDocumentId: string | null = appointment.creditNoteDocumentId ?? null;
+      let creditNoteNo: string | null = null;
+      if (input.done && PLAN_LIMITS[clinic.plan || "starter"].allowReports) {
+        const issued = await issueCreditNoteForRefund(clinic, appointment, amountInr, note);
+        creditNoteDocumentId = issued?.id ?? creditNoteDocumentId;
+        creditNoteNo = issued?.documentNo ?? null;
+        if (issued) await setCreditNoteDocumentId(appointment.id, issued.id);
+      } else if (!input.done && PLAN_LIMITS[clinic.plan || "starter"].allowReports) {
+        const { voidCreditNote } = await import("../../repositories/tax-document.repository.ts");
+        await voidCreditNote(clinic.id, appointment.id);
+        await setCreditNoteDocumentId(appointment.id, null);
+        creditNoteDocumentId = null;
+      }
+
+      await writeAudit({
+        clinicId: clinic.id,
+        actor: staff.id,
+        action: input.done ? "refund_outside" : "refund_outside_clear",
+        entity: "appointment",
+        entityId: appointment.id,
+      });
+      return {
+        ok: true as const,
+        appointmentId,
+        refundOutsideAt: input.done ? new Date().toISOString() : null,
+        refundOutsideNote: input.done ? note : null,
+        creditNoteDocumentId,
+        creditNoteNo,
+      };
+    },
+
+    async creditNotePdf(staff: StaffRecord, appointmentId: string) {
+      assertDesk(staff);
+      const clinic = await findClinicById(clinicOf(staff));
+      if (!clinic) throw new AppError(404, "Clinic not found");
+      if (!PLAN_LIMITS[clinic.plan || "starter"].allowReports) {
+        throw new AppError(403, "Credit notes need Pro or Enterprise.");
+      }
+      const appointment = await findAppointment(clinic.id, appointmentId);
+      if (!appointment) throw new AppError(404, "Visit not found");
+      const { findCreditNote, findSaleDocument } = await import("../../repositories/tax-document.repository.ts");
+      let note = await findCreditNote(clinic.id, appointmentId);
+      if (!note) {
+        const money = refundMoneyOnVisit(appointment);
+        const amount = money.online + money.desk;
+        if (amount <= 0 || !appointment.refundOutsideAt) {
+          throw new AppError(404, "No credit note for this visit yet. Mark refunded outside first.");
+        }
+        note = await issueCreditNoteForRefund(clinic, appointment, amount, appointment.refundOutsideNote ?? null);
+        if (note) await setCreditNoteDocumentId(appointment.id, note.id);
+      }
+      if (!note) throw new AppError(404, "Credit note not found.");
+      const sale = await findSaleDocument(clinic.id, appointmentId);
+      const { renderInvoicePdf } = await import("./invoice-pdf.service.ts");
+      const pdf = await renderInvoicePdf({
+        clinic,
+        appointment,
+        lines: note.lines.map((line) => ({ description: line.description, amountInr: Math.abs(line.amountInr) })),
+        totalInr: Math.abs(note.totalInr),
+        paymentMode: note.paymentMode,
+        kind: "credit_note",
+        documentNo: note.documentNo,
+        relatesToDocumentNo: note.relatesToDocumentNo ?? sale?.documentNo ?? null,
+      });
+      return { pdf, fileName: `${note.documentNo}.pdf` };
+    },
+
+    /** Online pay after desk already marked Paid — refund outside ClinicTurn. Pro+. */
+    async overpayRiskList(staff: StaffRecord, date?: string) {
+      assertDesk(staff);
+      const clinic = await findClinicById(clinicOf(staff));
+      if (!clinic) throw new AppError(404, "Clinic not found");
+      if (!PLAN_LIMITS[clinic.plan || "starter"].allowDeskUpi) {
+        throw new AppError(403, "Overpay tracking needs Pro or Enterprise.");
+      }
+      const day = date && isValidIsoDate(date) ? date : getClinicToday(clinic.timezone || "Asia/Kolkata");
+      const rows = await listClinicAppointments(clinic.id, { visitDate: day });
+      const items = rows
+        .filter((row) => (row.overpayOpenInr ?? 0) > 0)
+        .map((row) => ({
+          id: row.id,
+          tokenNo: row.tokenNo,
+          patientName: row.patientName,
+          doctorName: row.doctorName,
+          amountInr: row.overpayOpenInr ?? 0,
+          overpayOpenAt: row.overpayOpenAt ?? null,
+          overpayClearedAt: row.overpayClearedAt ?? null,
+          overpayClearedNote: row.overpayClearedNote ?? null,
+        }))
+        .sort(
+          (a, b) =>
+            Number(Boolean(a.overpayClearedAt)) - Number(Boolean(b.overpayClearedAt)) || b.amountInr - a.amountInr,
+        );
+      const open = items.filter((row) => !row.overpayClearedAt);
+      return {
+        date: day,
+        openTotal: open.reduce((sum, row) => sum + row.amountInr, 0),
+        items,
+      };
+    },
+
+    async setOverpayCleared(
+      staff: StaffRecord,
+      appointmentId: string,
+      input: { done: boolean; note?: string | null },
+    ) {
+      assertDesk(staff);
+      if (staff.role !== "owner" && staff.role !== "receptionist") {
+        throw new AppError(403, "Only the desk can clear overpays.");
+      }
+      const clinic = await findClinicById(clinicOf(staff));
+      if (clinic && !PLAN_LIMITS[clinic.plan || "starter"].allowDeskUpi) {
+        throw new AppError(403, "Overpay tracking needs Pro or Enterprise.");
+      }
+      const appointment = await findAppointment(clinicOf(staff), appointmentId);
+      if (!appointment) throw new AppError(404, "Visit not found");
+      if ((appointment.overpayOpenInr ?? 0) <= 0) throw new AppError(409, "This visit has no overpay to clear.");
+      const note = input.note?.trim().slice(0, 200) || null;
+      await markOverpayCleared(appointment.id, input.done ? { by: staff.id, note } : null);
+      await writeAudit({
+        clinicId: clinicOf(staff),
+        actor: staff.id,
+        action: input.done ? "overpay_cleared" : "overpay_clear_undo",
+        entity: "appointment",
+        entityId: appointment.id,
+      });
+      return {
+        ok: true as const,
+        appointmentId,
+        overpayClearedAt: input.done ? new Date().toISOString() : null,
+        overpayClearedNote: input.done ? note : null,
+      };
+    },
+
+    async addDayExpense(
+      staff: StaffRecord,
+      input: {
+        date?: string;
+        label: string;
+        amountInr: number;
+        mode?: "cash" | "upi" | "other";
+        note?: string | null;
+      },
+    ) {
+      assertDesk(staff);
+      if (staff.role !== "owner" && staff.role !== "receptionist") {
+        throw new AppError(403, "Only the desk can log expenses.");
+      }
+      const clinic = await findClinicById(clinicOf(staff));
+      if (!clinic) throw new AppError(404, "Clinic not found");
+      if (!PLAN_LIMITS[clinic.plan || "starter"].allowReports) {
+        throw new AppError(403, "Day expenses need Pro or Enterprise.");
+      }
+      const day =
+        input.date && isValidIsoDate(input.date) ? input.date : getClinicToday(clinic.timezone || "Asia/Kolkata");
+      const { addDayExpense, findDayClose } = await import("../../repositories/day-close.repository.ts");
+      const existing = await findDayClose(clinic.id, day);
+      if (existing?.closedAt) throw new AppError(409, "Day is already closed. Re-open is not supported — note the spend in the handover.");
+      const label = input.label.trim().slice(0, 80);
+      if (label.length < 2) throw new AppError(400, "Enter what the expense was for.");
+      const amount = Math.round(Number(input.amountInr));
+      if (!Number.isFinite(amount) || amount <= 0 || amount > 10_000_000) {
+        throw new AppError(400, "Enter the expense amount in rupees.");
+      }
+      await addDayExpense({
+        clinicId: clinic.id,
+        date: day,
+        label,
+        amountInr: amount,
+        mode: input.mode,
+        note: input.note,
+        createdBy: staff.id,
+      });
+      return this.dayCloseSummary(staff, day);
+    },
+
+    async removeDayExpense(staff: StaffRecord, input: { date?: string; expenseId: string }) {
+      assertDesk(staff);
+      if (staff.role !== "owner" && staff.role !== "receptionist") {
+        throw new AppError(403, "Only the desk can remove expenses.");
+      }
+      const clinic = await findClinicById(clinicOf(staff));
+      if (!clinic) throw new AppError(404, "Clinic not found");
+      if (!PLAN_LIMITS[clinic.plan || "starter"].allowReports) {
+        throw new AppError(403, "Day expenses need Pro or Enterprise.");
+      }
+      const day =
+        input.date && isValidIsoDate(input.date) ? input.date : getClinicToday(clinic.timezone || "Asia/Kolkata");
+      const { findDayClose, removeDayExpense } = await import("../../repositories/day-close.repository.ts");
+      const existing = await findDayClose(clinic.id, day);
+      if (existing?.closedAt) throw new AppError(409, "Day is already closed — expenses are locked.");
+      await removeDayExpense(clinic.id, day, input.expenseId);
+      return this.dayCloseSummary(staff, day);
+    },
+
+    /**
+     * Pro+: patients with open dues across visits (running balance), not just one day.
+     * Desk can chase from here or open the patient card.
+     */
+    async patientDuesList(staff: StaffRecord) {
+      assertDesk(staff);
+      const clinic = await findClinicById(clinicOf(staff));
+      if (!clinic) throw new AppError(404, "Clinic not found");
+      if (!PLAN_LIMITS[clinic.plan || "starter"].allowReports) {
+        throw new AppError(403, "Patient dues ledger needs Pro or Enterprise.");
+      }
+      const today = getClinicToday(clinic.timezone || "Asia/Kolkata");
+      const from = addDays(today, -365);
+      const rows = await listClinicPendingPaymentAppointments(clinic.id, {
+        fromDate: from,
+        toDate: today,
+        includeBooked: clinic.kind === "lab",
+      });
+      const byPatient = new Map<
+        string,
+        {
+          patientId: string;
+          patientName: string;
+          dueInr: number;
+          openVisits: number;
+          oldestVisitDate: string;
+          newestVisitDate: string;
+          items: Array<{
+            id: string;
+            visitDate: string;
+            tokenNo: number;
+            doctorName: string;
+            dueInr: number;
+            status: string;
+            reminderSent: boolean;
+            canRemind: boolean;
+          }>;
+        }
+      >();
+      for (const row of rows) {
+        const fee = row.consultationFee ?? 0;
+        const advance = row.advancePaidInr ?? 0;
+        const dueInr = Math.max(0, fee - advance);
+        if (dueInr <= 0) continue;
+        const entry = byPatient.get(row.patientId) ?? {
+          patientId: row.patientId,
+          patientName: row.patientName,
+          dueInr: 0,
+          openVisits: 0,
+          oldestVisitDate: row.visitDate,
+          newestVisitDate: row.visitDate,
+          items: [],
+        };
+        entry.dueInr += dueInr;
+        entry.openVisits += 1;
+        if (row.visitDate < entry.oldestVisitDate) entry.oldestVisitDate = row.visitDate;
+        if (row.visitDate > entry.newestVisitDate) entry.newestVisitDate = row.visitDate;
+        entry.items.push({
+          id: row.id,
+          visitDate: row.visitDate,
+          tokenNo: row.tokenNo,
+          doctorName: row.doctorName,
+          dueInr,
+          status: row.status,
+          reminderSent: false,
+          canRemind: Boolean(row.patientPhone) && !row.noWhatsApp,
+        });
+        byPatient.set(row.patientId, entry);
+      }
+      const patients = [...byPatient.values()]
+        .map((row) => ({
+          ...row,
+          items: row.items.sort((a, b) => a.visitDate.localeCompare(b.visitDate) || a.tokenNo - b.tokenNo),
+        }))
+        .sort((a, b) => b.dueInr - a.dueInr || a.oldestVisitDate.localeCompare(b.oldestVisitDate));
+      const topPatients = patients.slice(0, 80);
+      // Reminder flags for visits shown on the first page (avoid N queries on huge lists).
+      const remindTargets = topPatients.flatMap((row) => row.items.slice(0, 4));
+      await Promise.all(
+        remindTargets.map(async (item) => {
+          item.reminderSent = await paymentReminderSent(clinic.id, item.id);
+        }),
+      );
+      return {
+        asOf: today,
+        count: patients.length,
+        amountInr: patients.reduce((sum, row) => sum + row.dueInr, 0),
+        patients: topPatients,
+      };
+    },
+
+    /** Unpaid visits (not booked) up to today — aging buckets + remind. Pro+. */
+    async dueAgingList(staff: StaffRecord) {
+      assertDesk(staff);
+      const clinic = await findClinicById(clinicOf(staff));
+      if (!clinic) throw new AppError(404, "Clinic not found");
+      if (!PLAN_LIMITS[clinic.plan || "starter"].allowReports) {
+        throw new AppError(403, "Due aging needs Pro or Enterprise.");
+      }
+      const today = getClinicToday(clinic.timezone || "Asia/Kolkata");
+      const from = addDays(today, -90);
+      const rows = await listClinicPendingPaymentAppointments(clinic.id, {
+        fromDate: from,
+        toDate: today,
+        includeBooked: clinic.kind === "lab",
+      });
+      const items = [];
+      for (const row of rows) {
+        const fee = row.consultationFee ?? 0;
+        const advance = row.advancePaidInr ?? 0;
+        const dueInr = Math.max(0, fee - advance);
+        if (dueInr <= 0) continue;
+        const daysPastDue = Math.max(0, isoDateDiffDays(row.visitDate, today));
+        items.push({
+          id: row.id,
+          visitDate: row.visitDate,
+          daysPastDue,
+          tokenNo: row.tokenNo,
+          patientName: row.patientName,
+          doctorName: row.doctorName,
+          status: row.status,
+          dueInr,
+          reminderSent: false as boolean,
+          canRemind: Boolean(row.patientPhone) && !row.noWhatsApp,
+        });
+      }
+      items.sort((a, b) => b.daysPastDue - a.daysPastDue || b.dueInr - a.dueInr);
+      // Reminder flags for the first page of open dues (avoid N queries on huge lists).
+      const top = items.slice(0, 80);
+      await Promise.all(
+        top.map(async (row) => {
+          row.reminderSent = await paymentReminderSent(clinic.id, row.id);
+        }),
+      );
+      const buckets = { d0: 0, d1to7: 0, d8to30: 0, d31plus: 0 };
+      let amountInr = 0;
+      for (const row of items) {
+        amountInr += row.dueInr;
+        if (row.daysPastDue <= 0) buckets.d0 += 1;
+        else if (row.daysPastDue <= 7) buckets.d1to7 += 1;
+        else if (row.daysPastDue <= 30) buckets.d8to30 += 1;
+        else buckets.d31plus += 1;
+      }
+      return { asOf: today, count: items.length, amountInr, buckets, items: top };
+    },
+
+    /** Owner/reception evening PDF: desk vs online per doctor. */
+    async settlementPdf(staff: StaffRecord, date?: string) {
+      assertDesk(staff);
+      if (staff.role !== "owner" && staff.role !== "receptionist") {
+        throw new AppError(403, "Only the desk can download settlement.");
+      }
+      const clinic = await findClinicById(clinicOf(staff));
+      if (!clinic) throw new AppError(404, "Clinic not found");
+      const day = date && isValidIsoDate(date) ? date : getClinicToday(clinic.timezone || "Asia/Kolkata");
+      const rows = await listClinicAppointments(clinic.id, { visitDate: day });
+      const moneyOpts = { includeBookedPending: clinic.kind === "lab" };
+      const totals = tallyDayMoney(rows, moneyOpts);
+      const doctors = doctorSettlementRows(rows, moneyOpts);
+      const { findDayClose } = await import("../../repositories/day-close.repository.ts");
+      const dayRow = await findDayClose(clinic.id, day);
+      const expenses = dayRow?.expenses ?? [];
+      const expensesTotalInr = dayRow?.expensesTotalInr ?? 0;
+      const cashExpenses = expenses.filter((row) => row.mode === "cash").reduce((sum, row) => sum + row.amountInr, 0);
+      const overpayOpen = rows
+        .filter((row) => (row.overpayOpenInr ?? 0) > 0 && !row.overpayClearedAt)
+        .reduce((sum, row) => sum + (row.overpayOpenInr ?? 0), 0);
+      const { renderSettlementPdf } = await import("./settlement-pdf.service.ts");
+      const pdf = await renderSettlementPdf({
+        clinic,
+        date: day,
+        totals: {
+          ...totals,
+          expensesTotalInr,
+          netExpectedCash: Math.max(0, totals.expectedCash - cashExpenses),
+          overpayOpen,
+        },
+        doctors,
+      });
+      return { pdf, fileName: `settlement-${day}.pdf` };
     },
 
     async savePrescription(
@@ -1044,9 +1951,34 @@ export function createQueueService(
 
     async patientDetail(staff: StaffRecord, patientId: string) {
       assertClinicStaff(staff);
+      const clinic = await findClinicById(clinicOf(staff));
       const patient = await findPatient(clinicOf(staff), patientId);
       if (!patient) throw new AppError(404, "Patient not found");
       await recordPatientView(staff, patient.id);
+      const visits = await listPatientVisits(clinicOf(staff), patient.id, patient.phoneE164);
+      const includeBooked = clinic?.kind === "lab";
+      const openDues = visits
+        .filter(
+          (row) =>
+            row.paymentStatus === "pending" &&
+            row.status !== "cancelled" &&
+            row.status !== "no_show" &&
+            (includeBooked || row.status !== "booked"),
+        )
+        .map((row) => {
+          const fee = row.consultationFee ?? 0;
+          const advance = row.advancePaidInr ?? 0;
+          const dueInr = Math.max(0, fee - advance);
+          return {
+            id: row.id,
+            visitDate: row.visitDate,
+            tokenNo: row.tokenNo,
+            doctorName: row.doctorName,
+            dueInr,
+            status: row.status,
+          };
+        })
+        .filter((row) => row.dueInr > 0);
       return {
         id: patient.id,
         name: patient.name,
@@ -1058,7 +1990,12 @@ export function createQueueService(
         guardianName: patient.guardianName,
         recallEveryMonths: patient.recallEveryMonths,
         nextRecallDate: patient.nextRecallDate,
-        visits: await listPatientVisits(clinicOf(staff), patient.id, patient.phoneE164),
+        visits,
+        dues: {
+          totalDueInr: openDues.reduce((sum, row) => sum + row.dueInr, 0),
+          openVisits: openDues.length,
+          items: openDues,
+        },
       };
     },
 
@@ -1407,9 +2344,362 @@ function toCard(row: ReturnType<typeof orderedActive>[number], active: ReturnTyp
     consultationFee: row.consultationFee ?? null,
     paymentStatus: row.paymentStatus ?? "pending",
     paymentMode: row.paymentMode ?? null,
+    advancePaidInr: row.advancePaidInr ?? null,
+    paymentSource: row.paymentSource ?? null,
+    paidOnline: row.paymentSource === "razorpay",
+    billingLines: row.billingLines ?? null,
+    refundOutsideAt: row.refundOutsideAt ?? null,
+    refundOutsideNote: row.refundOutsideNote ?? null,
+    creditNoteDocumentId: row.creditNoteDocumentId ?? null,
+    referredBy: row.referredBy ?? null,
     vitals: row.vitals ?? null,
     digitalRx: row.digitalRx ?? null,
   };
+}
+
+async function paymentReminderSent(clinicId: string, appointmentId: string) {
+  // Only Meta-accepted sends count — a stuck "queued" row must not block a desk retry.
+  const row = await collection<{ _id: string }>("messages").findOne(
+    {
+      clinicId,
+      appointmentId,
+      direction: "out",
+      status: { $in: ["sent", "delivered", "read"] },
+      template: { $in: templateNameFamily("visit_payment_due") },
+    } as never,
+    mongoOptions(),
+  );
+  return Boolean(row);
+}
+
+async function receiptSent(clinicId: string, appointmentId: string) {
+  const row = await collection<{ _id: string }>("messages").findOne(
+    {
+      clinicId,
+      appointmentId,
+      direction: "out",
+      status: { $in: ["sent", "delivered", "read"] },
+      template: { $in: templateNameFamily("payment_receipt") },
+    } as never,
+    mongoOptions(),
+  );
+  return Boolean(row);
+}
+
+async function buildInvoicePdf(
+  clinic: ClinicRecord,
+  appointment: AppointmentRecord,
+  kind: "full" | "advance",
+) {
+  const { findLabVisit } = await import("../../repositories/lab.repository.ts");
+  const { renderInvoicePdf } = await import("./invoice-pdf.service.ts");
+  if (kind === "advance") {
+    const advance = appointment.advancePaidInr ?? 0;
+    const pdf = await renderInvoicePdf({
+      clinic,
+      appointment,
+      lines: [{ description: "Online advance", amountInr: advance }],
+      totalInr: advance,
+      paymentMode: "upi",
+      kind: "advance",
+    });
+    const prefix = (clinic.invoicePrefix?.trim() || "INV").replace(/[^A-Za-z0-9-]/g, "").slice(0, 12) || "INV";
+    return { pdf, fileName: `${prefix}-${appointment.visitDate}-${appointment.tokenNo}-advance.pdf` };
+  }
+  const lab = await findLabVisit(clinic.id, appointment.id);
+  const billingLines = appointment.billingLines;
+  const lines = lab?.tests?.length
+    ? [
+        ...lab.tests.map((test) => ({ description: test.name, amountInr: test.price })),
+        ...(lab.homeCharge ? [{ description: "Home collection", amountInr: lab.homeCharge }] : []),
+        ...(lab.discount?.amount
+          ? [
+              {
+                description: `Discount${lab.discount.reason ? ` (${lab.discount.reason})` : ""}`,
+                amountInr: -lab.discount.amount,
+              },
+            ]
+          : []),
+      ]
+    : billingLines?.length
+      ? billingLines.map((row) => ({ description: row.description, amountInr: row.amountInr }))
+      : [{ description: "Consultation fee", amountInr: appointment.consultationFee ?? 0 }];
+  const totalInr =
+    lab?.total ??
+    (billingLines?.length ? billingLines.reduce((sum, row) => sum + row.amountInr, 0) : null) ??
+    appointment.consultationFee ??
+    0;
+  const {
+    deriveInvoiceNo,
+    ensureSaleDocument,
+  } = await import("../../repositories/tax-document.repository.ts");
+  const documentNo = deriveInvoiceNo(clinic.invoicePrefix, appointment.visitDate, appointment.tokenNo);
+  const docKind = clinic.gstin && clinic.gstRatePercent > 0 ? ("tax_invoice" as const) : ("receipt" as const);
+  if (appointment.paymentStatus === "paid" || appointment.paymentStatus === "free") {
+    await ensureSaleDocument({
+      clinicId: clinic.id,
+      appointmentId: appointment.id,
+      documentNo,
+      kind: docKind,
+      visitDate: appointment.visitDate,
+      patientName: appointment.patientName,
+      doctorName: appointment.doctorName,
+      lines,
+      totalInr,
+      gstRatePercent: clinic.gstRatePercent,
+      gstin: clinic.gstin,
+      paymentMode: appointment.paymentMode ?? null,
+    });
+  }
+  const pdf = await renderInvoicePdf({
+    clinic,
+    appointment,
+    lines,
+    totalInr,
+    paymentMode: appointment.paymentMode ?? null,
+    kind: "full",
+    documentNo,
+  });
+  return { pdf, fileName: `${documentNo}.pdf` };
+}
+
+async function issueCreditNoteForRefund(
+  clinic: ClinicRecord,
+  appointment: AppointmentRecord,
+  amountInr: number,
+  reason: string | null,
+) {
+  const {
+    deriveInvoiceNo,
+    ensureCreditNote,
+    ensureSaleDocument,
+    findSaleDocument,
+    formatCreditNoteNo,
+    nextCreditNoteSeq,
+  } = await import("../../repositories/tax-document.repository.ts");
+  let sale = await findSaleDocument(clinic.id, appointment.id);
+  if (!sale) {
+    const lines = appointment.billingLines?.length
+      ? appointment.billingLines.map((row) => ({ description: row.description, amountInr: row.amountInr }))
+      : [{ description: "Consultation fee", amountInr: amountInr }];
+    sale = await ensureSaleDocument({
+      clinicId: clinic.id,
+      appointmentId: appointment.id,
+      documentNo: deriveInvoiceNo(clinic.invoicePrefix, appointment.visitDate, appointment.tokenNo),
+      kind: clinic.gstin && clinic.gstRatePercent > 0 ? "tax_invoice" : "receipt",
+      visitDate: appointment.visitDate,
+      patientName: appointment.patientName,
+      doctorName: appointment.doctorName,
+      lines,
+      totalInr: amountInr,
+      gstRatePercent: clinic.gstRatePercent,
+      gstin: clinic.gstin,
+      paymentMode: appointment.paymentMode ?? null,
+    });
+  }
+  const year = appointment.visitDate.slice(0, 4);
+  const seq = await nextCreditNoteSeq(clinic.id);
+  const documentNo = formatCreditNoteNo(clinic.invoicePrefix, year, seq);
+  return ensureCreditNote({
+    clinicId: clinic.id,
+    appointmentId: appointment.id,
+    documentNo,
+    relatesToDocumentNo: sale?.documentNo ?? null,
+    visitDate: appointment.visitDate,
+    patientName: appointment.patientName,
+    doctorName: appointment.doctorName,
+    lines: [{ description: "Refund / cancellation", amountInr }],
+    totalInr: amountInr,
+    gstRatePercent: clinic.gstRatePercent,
+    gstin: clinic.gstin,
+    paymentMode: appointment.paymentMode ?? null,
+    reason,
+  });
+}
+
+function refundMoneyOnVisit(row: AppointmentRecord): { online: number; desk: number } {
+  const fee = row.consultationFee ?? 0;
+  const adv = row.advancePaidInr ?? 0;
+  const onlinePaid = row.paymentSource === "razorpay";
+  let online = 0;
+  let desk = 0;
+  if (adv > 0) {
+    online += adv;
+    if (row.paymentStatus === "paid" && fee > adv) desk += fee - adv;
+  } else if (row.paymentStatus === "paid" && fee > 0) {
+    if (onlinePaid) online += fee;
+    else desk += fee;
+  }
+  return { online, desk };
+}
+
+/** Whole calendar days from `from` to `to` (ISO YYYY-MM-DD). */
+function isoDateDiffDays(from: string, to: string): number {
+  const [y1, m1, d1] = from.split("-").map(Number);
+  const [y2, m2, d2] = to.split("-").map(Number);
+  const a = Date.UTC(y1 ?? 0, (m1 ?? 1) - 1, d1 ?? 1);
+  const b = Date.UTC(y2 ?? 0, (m2 ?? 1) - 1, d2 ?? 1);
+  return Math.round((b - a) / (1000 * 60 * 60 * 24));
+}
+
+/** Same Desk / Online / Due rules as the dashboard collection strip. */
+function tallyDayMoney(rows: AppointmentRecord[], opts?: { includeBookedPending?: boolean }) {
+  const modes = { cash: 0, upi: 0, card: 0, online: 0, other: 0 };
+  let collected = 0;
+  let advance = 0;
+  let refundOnline = 0;
+  let refundDesk = 0;
+  let refundOnlineOpen = 0;
+  let refundDeskOpen = 0;
+  const pending = { count: 0, amount: 0 };
+  let visits = 0;
+  const countBookedPending = opts?.includeBookedPending === true;
+
+  for (const row of rows) {
+    const fee = row.consultationFee ?? 0;
+    const adv = row.advancePaidInr ?? 0;
+    const onlinePaid = row.paymentSource === "razorpay";
+    const deskMode =
+      row.paymentMode === "cash" || row.paymentMode === "upi" || row.paymentMode === "card" ? row.paymentMode : "other";
+
+    if (row.status === "cancelled" || row.status === "no_show") {
+      const money = refundMoneyOnVisit(row);
+      refundOnline += money.online;
+      refundDesk += money.desk;
+      if (!row.refundOutsideAt) {
+        refundOnlineOpen += money.online;
+        refundDeskOpen += money.desk;
+      }
+      continue;
+    }
+
+    visits += 1;
+    if (adv > 0 && row.paymentStatus === "pending") advance += adv;
+
+    if (row.paymentStatus === "paid" && fee > 0) {
+      collected += fee;
+      if (adv > 0 && onlinePaid) {
+        modes.online += adv;
+        const rest = Math.max(0, fee - adv);
+        if (rest > 0) modes[deskMode] += rest;
+      } else if (onlinePaid) {
+        modes.online += fee;
+      } else {
+        modes[deskMode] += fee;
+      }
+    } else if (
+      row.paymentStatus === "pending" &&
+      fee > 0 &&
+      (countBookedPending || row.status !== "booked")
+    ) {
+      pending.count += 1;
+      pending.amount += Math.max(0, fee - adv);
+    }
+  }
+
+  const deskTotal = modes.cash + modes.upi + modes.card + modes.other;
+  return {
+    collected,
+    modes,
+    pending,
+    advance,
+    refundOnline,
+    refundDesk,
+    refundOnlineOpen,
+    refundDeskOpen,
+    visits,
+    deskTotal,
+    onlineTotal: modes.online,
+    expectedCash: modes.cash,
+  };
+}
+
+function doctorSettlementRows(rows: AppointmentRecord[], opts?: { includeBookedPending?: boolean }) {
+  const byDoctor = new Map<
+    string,
+    {
+      doctorId: string;
+      doctorName: string;
+      visits: number;
+      collected: number;
+      desk: number;
+      online: number;
+      pending: number;
+      refundOpen: number;
+    }
+  >();
+  const countBookedPending = opts?.includeBookedPending === true;
+  for (const row of rows) {
+    const key = row.doctorId;
+    const entry = byDoctor.get(key) ?? {
+      doctorId: row.doctorId,
+      doctorName: row.doctorName,
+      visits: 0,
+      collected: 0,
+      desk: 0,
+      online: 0,
+      pending: 0,
+      refundOpen: 0,
+    };
+    if (row.status === "cancelled" || row.status === "no_show") {
+      if (!row.refundOutsideAt) {
+        const money = refundMoneyOnVisit(row);
+        entry.refundOpen += money.online + money.desk;
+      }
+      byDoctor.set(key, entry);
+      continue;
+    }
+    entry.visits += 1;
+    const fee = row.consultationFee ?? 0;
+    const adv = row.advancePaidInr ?? 0;
+    const onlinePaid = row.paymentSource === "razorpay";
+    if (row.paymentStatus === "paid" && fee > 0) {
+      entry.collected += fee;
+      if (adv > 0 && onlinePaid) {
+        entry.online += adv;
+        entry.desk += Math.max(0, fee - adv);
+      } else if (onlinePaid) {
+        entry.online += fee;
+      } else {
+        entry.desk += fee;
+      }
+    } else if (
+      row.paymentStatus === "pending" &&
+      fee > 0 &&
+      (countBookedPending || row.status !== "booked")
+    ) {
+      entry.pending += Math.max(0, fee - adv);
+    }
+    byDoctor.set(key, entry);
+  }
+  return [...byDoctor.values()]
+    .filter((row) => row.visits > 0 || row.collected > 0 || row.pending > 0 || row.refundOpen > 0)
+    .sort((a, b) => b.collected - a.collected || a.doctorName.localeCompare(b.doctorName));
+}
+
+/** After deliverQueued: whether Meta accepted the pay reminder (or it is still queued / failed). */
+async function latestOutboundDelivery(
+  clinicId: string,
+  appointmentId: string,
+  logical: string,
+): Promise<{ status: "sent" | "queued" | "failed"; failReason: string | null }> {
+  const row = await collection<{ status: string; error?: string | null }>("messages").findOne(
+    {
+      clinicId,
+      appointmentId,
+      direction: "out",
+      template: { $in: templateNameFamily(logical) },
+    } as never,
+    { sort: { createdAt: -1 }, ...mongoOptions() },
+  );
+  if (!row) return { status: "queued", failReason: null };
+  if (row.status === "failed" || row.status === "undelivered") {
+    return { status: "failed", failReason: row.error?.trim() || "WhatsApp could not send this message." };
+  }
+  if (row.status === "sent" || row.status === "delivered" || row.status === "read") {
+    return { status: "sent", failReason: null };
+  }
+  return { status: "queued", failReason: null };
 }
 
 async function doctorForStaff(staff: StaffRecord, doctorId: string) {

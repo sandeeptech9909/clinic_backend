@@ -133,6 +133,8 @@ export function createPaymentService() {
         console.error("Razorpay event for an unknown payment link");
         return { ok: true as const };
       }
+      // Visit advances use the clinic's own Razorpay account + /billing/clinic-razorpay/webhook.
+      if (row.kind === "visit") return { ok: true as const };
       const { pushAdminInbox } = await import("../inbox.notify.ts");
       if (link.amount_paid !== row.amountPaise) {
         await markPaymentMismatch(row.id);

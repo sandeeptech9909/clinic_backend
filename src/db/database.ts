@@ -297,6 +297,9 @@ export async function seedIfEmpty(options: SeedOptions = { demo: true }) {
   await collection<Document & { _id: string }>("clinics").insertOne(
     {
       _id: clinicId,
+      orgId: clinicId,
+      orgPrimary: true,
+      orgFrozen: false,
       slug: "city-clinic",
       name: "City Clinic",
       address: "CG Road, Ahmedabad",

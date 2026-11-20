@@ -10,6 +10,7 @@ import {
   type StaffRecord,
 } from "../../domain.ts";
 import { onlinePaymentAvailable } from "./payment.service.ts";
+import { clinicHasRazorpay, clinicRazorpayWebhookUrl } from "./clinic-razorpay.service.ts";
 import { isDuplicateKey, transaction } from "../../db/database.ts";
 import { clinicOf } from "../../lib/access.ts";
 import { AppError } from "../../lib/errors.ts";
@@ -35,7 +36,15 @@ import {
 } from "../../repositories/clinic.repository.ts";
 import { consumeEmailCode, consumeEmailVerification, hasDeliveredPendingVerification, hasPendingEmailVerification } from "../../repositories/email-verification.repository.ts";
 import { consumePasswordReset, issuePasswordReset } from "../../repositories/password-reset.repository.ts";
-import { findStaffByEmail, findStaffById, insertStaff, listDirectory, rotatePassword } from "../../repositories/staff.repository.ts";
+import {
+  findStaffByEmail,
+  findStaffById,
+  insertStaff,
+  listDirectory,
+  rotatePassword,
+  setStaffClinicId,
+} from "../../repositories/staff.repository.ts";
+import { recoverOwnerClinicId } from "../../lib/org-branches.ts";
 import { listDoctors } from "../../repositories/doctor.repository.ts";
 import {
   sendClinicOpenedEmail,
@@ -103,7 +112,7 @@ function readRegistrationCancel(token: string, secret: string): string | null {
 export function createAuthService(secret: string) {
   return {
     async login(email: string, password: string) {
-      const staff = await findStaffByEmail(email.trim(), { includeDeleted: true });
+      let staff = await findStaffByEmail(email.trim(), { includeDeleted: true });
       if (!staff) {
         // Keep timing close to a real password check so missing emails are not free.
         await verifyDecoyPassword(password);
@@ -128,11 +137,30 @@ export function createAuthService(secret: string) {
         throw new AppError(403, "This login has been removed. Ask ClinicTurn to restore it.");
       }
       if (staff.role !== "superadmin" && staff.clinicId) {
-        const clinic = await findClinicById(staff.clinicId);
+        let clinic = await findClinicById(staff.clinicId);
+        // Owner whose active branch was archived: land on another live sibling instead of locking them out.
+        if (
+          staff.role === "owner" &&
+          (!clinic || clinic.deletedAt || clinic.status !== "active")
+        ) {
+          const recoveredId = await recoverOwnerClinicId(staff.clinicId);
+          if (recoveredId && recoveredId !== staff.clinicId) {
+            await setStaffClinicId(staff.id, recoveredId);
+            staff = { ...staff, clinicId: recoveredId };
+            clinic = await findClinicById(recoveredId);
+          }
+        }
         if (clinic && clinic.status !== "active") {
           const statusWord = clinic.deletedAt ? "archived" : clinic.status === "suspended" ? "suspended" : "inactive";
           const reason = clinic.statusReason ? `: ${clinic.statusReason}` : ". Please contact your administrator.";
           throw new AppError(403, `This clinic account is currently ${statusWord}${reason}`);
+        }
+        // Frozen extra branch: owner may still sign in to switch; desk roles cannot.
+        if (clinic?.orgFrozen && staff.role !== "owner") {
+          throw new AppError(
+            403,
+            "This branch is frozen on the current plan. Ask the owner to switch or upgrade.",
+          );
         }
         if (clinic && isTrialExpired(clinic)) {
           throw new AppError(403, planAccessBlockedMessage(clinic));
@@ -170,7 +198,7 @@ export function createAuthService(secret: string) {
       }
       if (!token) throw new AppError(401, "Sign in again");
       const payload = readToken(token, secret);
-      const staff = await findStaffById(payload.staffId);
+      let staff = await findStaffById(payload.staffId);
       if (!staff) throw new AppError(401, "Sign in again");
       if ((payload.v ?? 0) !== staff.tokenVersion) throw new AppError(401, "Sign in again");
       if (payload.purpose === "setup") throw new AppError(401, "Choose a password to finish clinic setup");
@@ -178,11 +206,25 @@ export function createAuthService(secret: string) {
       // A suspended or deactivated clinic must lose access to tokens it already holds,
       // not only the ability to sign in again.
       if (staff.role !== "superadmin" && staff.clinicId) {
-        const clinic = await findClinicById(staff.clinicId);
+        let clinic = await findClinicById(staff.clinicId);
+        if (staff.role === "owner" && (!clinic || clinic.deletedAt || clinic.status !== "active")) {
+          const recoveredId = await recoverOwnerClinicId(staff.clinicId);
+          if (recoveredId && recoveredId !== staff.clinicId) {
+            await setStaffClinicId(staff.id, recoveredId);
+            staff = { ...staff, clinicId: recoveredId };
+            clinic = await findClinicById(recoveredId);
+          }
+        }
         if (!clinic || clinic.deletedAt) throw new AppError(401, "Sign in again");
         if (clinic.status !== "active") {
           const statusWord = clinic.status === "suspended" ? "suspended" : "inactive";
           throw new AppError(403, `This clinic account is currently ${statusWord}. Please contact your administrator.`);
+        }
+        if (clinic.orgFrozen && staff.role !== "owner") {
+          throw new AppError(
+            403,
+            "This branch is frozen on the current plan. Ask the owner to switch or upgrade.",
+          );
         }
         if (isTrialExpired(clinic)) {
           throw new AppError(403, planAccessBlockedMessage(clinic));
@@ -312,7 +354,13 @@ export function createAuthService(secret: string) {
         googleMapsUrl?: string | null;
         googleReviewUrl?: string | null;
         deskUpiVpa?: string | null;
+        webBookingHoldEnabled?: boolean;
+        webBookingHoldAmountInr?: number | null;
         defaultWalkInPaymentStatus?: "free" | "pending" | "paid";
+        gstin?: string | null;
+        legalName?: string | null;
+        invoicePrefix?: string | null;
+        gstRatePercent?: number | null;
         operatingHours?: string | null;
         clinicOpenTime?: string;
         clinicCloseTime?: string;
@@ -402,6 +450,37 @@ export function createAuthService(secret: string) {
         updates.deskUpiVpa = limits.allowDeskUpi ? vpa : null;
       } else if (!limits.allowDeskUpi) {
         updates.deskUpiVpa = null;
+      }
+      if (input.webBookingHoldEnabled !== undefined) {
+        updates.webBookingHoldEnabled = limits.allowDeskUpi ? Boolean(input.webBookingHoldEnabled) : false;
+      } else if (!limits.allowDeskUpi) {
+        updates.webBookingHoldEnabled = false;
+      }
+      if (input.gstin !== undefined) {
+        const raw = text(input.gstin)?.toUpperCase() ?? null;
+        if (raw && !/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(raw)) {
+          throw new AppError(400, "Enter a valid 15-character GSTIN.");
+        }
+        updates.gstin = raw;
+      }
+      if (input.legalName !== undefined) updates.legalName = text(input.legalName)?.slice(0, 120) ?? null;
+      if (input.invoicePrefix !== undefined) {
+        const prefix = text(input.invoicePrefix)?.replace(/[^A-Za-z0-9-]/g, "").slice(0, 12) ?? null;
+        updates.invoicePrefix = prefix;
+      }
+      if (input.gstRatePercent !== undefined) {
+        const rate = input.gstRatePercent == null ? 0 : Number(input.gstRatePercent);
+        if (![0, 5, 12, 18, 28].includes(rate)) {
+          throw new AppError(400, "GST rate must be 0, 5, 12, 18, or 28%.");
+        }
+        updates.gstRatePercent = rate;
+      }
+      if (input.webBookingHoldAmountInr !== undefined) {
+        const raw = input.webBookingHoldAmountInr;
+        if (raw == null || raw === 0) updates.webBookingHoldAmountInr = null;
+        else if (!Number.isFinite(raw) || raw < 1 || raw > 100_000) {
+          throw new AppError(400, "Advance amount must be between ₹1 and ₹1,00,000.");
+        } else updates.webBookingHoldAmountInr = Math.round(raw);
       }
       if (input.defaultWalkInPaymentStatus !== undefined) {
         updates.defaultWalkInPaymentStatus = input.defaultWalkInPaymentStatus;
@@ -601,11 +680,17 @@ export function createAuthService(secret: string) {
       if (input.timezone !== undefined) updates.timezone = input.timezone;
       if (input.phoneCountryCode !== undefined) updates.phoneCountryCode = input.phoneCountryCode;
       if (input.automation !== undefined) {
-        // Starter sends a fixed set of messages; choosing them is part of Pro and Enterprise.
+        // Starter keeps WhatsApp templates fixed, but may turn the free evening email on/off.
         if (!limits.allowChooseAutomation) {
-          throw new AppError(403, "Choosing which WhatsApp messages go out is part of the Pro plan. Starter sends the essential visit messages.");
+          const patch = input.automation;
+          const keys = Object.keys(patch).filter((key) => (patch as Record<string, unknown>)[key] !== undefined);
+          if (keys.length !== 1 || keys[0] !== "dailySummary") {
+            throw new AppError(403, "Choosing which WhatsApp messages go out is part of the Pro plan. Starter sends the essential visit messages.");
+          }
+          updates.automation = { ...existing.automation, dailySummary: Boolean(patch.dailySummary) };
+        } else {
+          updates.automation = { ...existing.automation, ...input.automation };
         }
-        updates.automation = { ...existing.automation, ...input.automation };
       }
 
       // Dedicated WhatsApp trunk only on Pro / Enterprise.
@@ -724,6 +809,16 @@ export function createAuthService(secret: string) {
           googleMapsUrl: clinic.googleMapsUrl ?? null,
           googleReviewUrl: clinic.googleReviewUrl ?? null,
           deskUpiVpa: clinic.deskUpiVpa ?? null,
+          webBookingHoldEnabled: clinic.webBookingHoldEnabled === true,
+          webBookingHoldAmountInr: clinic.webBookingHoldAmountInr ?? null,
+          gstin: clinic.gstin ?? null,
+          legalName: clinic.legalName ?? null,
+          invoicePrefix: clinic.invoicePrefix ?? null,
+          gstRatePercent: clinic.gstRatePercent ?? 0,
+          razorpayConnected: clinicHasRazorpay(clinic),
+          razorpayKeyId: staff.role === "owner" && clinicHasRazorpay(clinic) ? clinic.razorpayKeyId : null,
+          razorpayWebhookConfigured: Boolean(clinic.razorpayWebhookSecret),
+          razorpayWebhookUrl: clinicRazorpayWebhookUrl(),
           defaultWalkInPaymentStatus: clinic.defaultWalkInPaymentStatus ?? "paid",
           operatingHours: clinic.operatingHours ?? null,
           clinicOpenTime: clinic.clinicOpenTime ?? "09:00",
@@ -761,8 +856,13 @@ export function createAuthService(secret: string) {
           allowAdvancedAutomation: limits.allowAdvancedAutomation,
           allowChooseAutomation: limits.allowChooseAutomation,
           allowReports: limits.allowReports,
+          allowReportsCsv: limits.allowReportsCsv,
           allowHomeCollection: limits.allowHomeCollection,
           maxCollectors: limits.maxCollectors,
+          maxBranches: limits.maxBranches,
+          orgId: clinic.orgId,
+          orgPrimary: clinic.orgPrimary,
+          orgFrozen: clinic.orgFrozen,
           allowStaffInbox: limits.allowStaffInbox,
           allowReceptionistLogins: limits.allowReceptionistLogins,
           monthlyPrice: plansFor(pricing, clinic.kind)[clinic.plan || "starter"].monthly,

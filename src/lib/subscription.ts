@@ -98,6 +98,12 @@ export function planAccessBlockedMessage(clinic: ClinicRecord): string {
 
 /** Blocks queue / booking when trial or paid period has lapsed. */
 export function assertActiveSubscription(clinic: ClinicRecord): void {
+  if (clinic.orgFrozen) {
+    throw new AppError(
+      403,
+      "This branch is frozen on the current plan. Switch to another branch or upgrade to Pro / Enterprise.",
+    );
+  }
   if (clinic.subscriptionStatus === "trialing" && !isProPlan(clinic)) {
     throw new AppError(403, "A free trial is only available on the Pro plan. Contact ClinicTurn admin for Starter or Enterprise.");
   }

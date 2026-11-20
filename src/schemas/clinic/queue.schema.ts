@@ -64,6 +64,29 @@ export const cardSchema = z.object({
   consultationFee: z.number().nullable().optional().catch(null),
   paymentStatus: z.enum(["paid", "pending", "free"]).catch("pending").default("pending"),
   paymentMode: paymentModeSchema.nullable().optional().catch(null),
+  advancePaidInr: z.number().nullable().optional().catch(null),
+  paymentSource: z.enum(["razorpay", "desk"]).nullable().optional().catch(null),
+  paidOnline: z.boolean().optional().catch(false),
+  billingLines: z
+    .array(
+      z.object({
+        id: z.string(),
+        kind: z.enum(["consultation", "procedure", "addon", "other"]),
+        description: z.string(),
+        amountInr: z.number(),
+      }),
+    )
+    .nullable()
+    .optional()
+    .catch(null),
+  refundOutsideAt: z.string().nullable().optional().catch(null),
+  refundOutsideNote: z.string().nullable().optional().catch(null),
+  creditNoteDocumentId: z.string().nullable().optional().catch(null),
+  referredBy: z
+    .object({ name: z.string(), phone: z.string().nullable() })
+    .nullable()
+    .optional()
+    .catch(null),
   vitals: vitalsSchema.nullable().optional().catch(null),
   digitalRx: digitalRxSchema.nullable().optional().catch(null),
 });
@@ -159,6 +182,9 @@ export const appointmentItemSchema = z.object({
   consultationFee: z.number().nullable().optional(),
   paymentStatus: z.enum(["paid", "pending", "free"]).default("pending"),
   paymentMode: paymentModeSchema.nullable().optional(),
+  advancePaidInr: z.number().nullable().optional().catch(null),
+  paymentSource: z.enum(["razorpay", "desk"]).nullable().optional().catch(null),
+  paidOnline: z.boolean().optional().catch(false),
   vitals: vitalsSchema.nullable().optional(),
   digitalRx: digitalRxSchema.nullable().optional(),
 });

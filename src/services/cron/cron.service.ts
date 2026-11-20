@@ -302,13 +302,27 @@ async function sendDailySummary(clinic: ClinicRecord, local: { date: string; min
   if (!(await claimDailySummary(clinic.id, local.date))) return;
   const owner = (await listClinicStaff(clinic.id)).find((person) => person.role === "owner");
   if (!owner?.email) return;
+  // Richer one-day slice: avg wait, busiest arrival hour, doctor load (same engine as Pro reports).
+  const { periodTotals } = await import("../../repositories/report.repository.ts");
+  const day = await periodTotals(clinic.id, local.date, local.date);
+  const peak = [...day.peakHours].sort((a, b) => b.arrivals - a.arrivals)[0] ?? null;
   await sendDailySummaryEmail({
     to: owner.email,
     name: owner.name,
     clinicName: clinic.name,
     dateLabel: formatClinicDate(local.date, clinic.dateFormat, { monthStyle: "short" }),
     currencySymbol: clinic.currencySymbol,
-    totals,
+    totals: {
+      ...totals,
+      avgWaitMinutes: day.avgWaitMinutes,
+      peakHour: peak ? peak.hour : null,
+      peakArrivals: peak ? peak.arrivals : null,
+      doctors: day.doctors.slice(0, 5).map((row) => ({
+        name: row.name,
+        seen: row.seen,
+        collected: row.collected,
+      })),
+    },
   });
 }
 

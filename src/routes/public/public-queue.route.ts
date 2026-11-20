@@ -41,6 +41,21 @@ export function registerPublicQueueRoutes(app: AppInstance, controller: PublicQu
   );
 
   app.get(
+    "/public/invoice",
+    { schema: { querystring: z.object({ t: z.string().min(20).max(400) }) } },
+    async (request, reply) => {
+      await assertRateLimit(`invoice:${clientIp(request)}`, 60, 60_000);
+      const pdf = await controller.invoicePdf(request.query.t);
+      if (!pdf) throw new AppError(404, "This receipt link is not valid or has expired.");
+      return reply
+        .type("application/pdf")
+        .header("Content-Disposition", 'inline; filename="receipt.pdf"')
+        .header("Cache-Control", "private, no-store")
+        .send(pdf);
+    },
+  );
+
+  app.get(
     "/public/tv/:clinicSlug/:doctorId",
     {
       schema: {

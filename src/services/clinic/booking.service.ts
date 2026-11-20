@@ -93,6 +93,8 @@ export type BookingInput = {
   consultationFee?: number | null;
   paymentStatus?: PaymentStatus;
   paymentMode?: PaymentMode | null;
+  /** External doctor who sent the patient (OPD). */
+  referredBy?: { name: string; phone: string | null } | null;
   vitals?: PatientVitals | null;
 };
 
@@ -357,6 +359,7 @@ async function bookInside(notifications: NotificationService, input: BookingInpu
     consultationFee: input.consultationFee ?? null,
     paymentStatus: input.paymentStatus ?? "pending",
     paymentMode: input.paymentMode ?? null,
+    referredBy: input.referredBy ?? null,
     vitals: input.vitals ?? null,
     online: input.online ?? input.selfBooked === true,
     phoneVerified: input.phoneVerified ?? null,

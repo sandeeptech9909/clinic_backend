@@ -32,6 +32,8 @@ import { resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { contentTypeForExtension } from "./lib/image.ts";
 import { signRxToken } from "./lib/rx-link.ts";
+import { signInvoiceToken } from "./lib/invoice-link.ts";
+import { configurePaymentReceiptNotify } from "./services/clinic/payment-receipt-notify.ts";
 import { startInterval } from "./lib/scheduler.ts";
 import { registerRawJsonBody } from "./lib/raw-body.ts";
 import { isDuplicateKey } from "./db/database.ts";
@@ -197,6 +199,13 @@ export async function buildApp(env: Env) {
     publicQueueExposeNames: env.PUBLIC_QUEUE_EXPOSE_NAMES,
     rxLink: (appointmentId) =>
       `${env.API_PUBLIC_URL.replace(/\/$/, "")}/public/rx?token=${signRxToken(appointmentId, env.SESSION_SECRET)}`,
+    invoiceLink: (appointmentId) =>
+      `${env.API_PUBLIC_URL.replace(/\/$/, "")}/public/invoice?t=${signInvoiceToken(appointmentId, env.SESSION_SECRET)}`,
+  });
+  configurePaymentReceiptNotify({
+    notifications,
+    sessionSecret: env.SESSION_SECRET,
+    apiPublicUrl: env.API_PUBLIC_URL,
   });
   const bot = createBotService(booking, notifications);
   const storage = createStorageService(env);

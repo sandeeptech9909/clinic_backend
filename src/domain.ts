@@ -115,12 +115,16 @@ export type PlanLimits = {
   allowAdvancedAutomation: boolean;
   /** Pro and Enterprise: the owner picks which WhatsApp messages go out. Starter has a fixed set. */
   allowChooseAutomation: boolean;
-  /** Enterprise: visit reports and CSV export. */
+  /** Pro+: visit insights (footfall, collection, doctor load). */
   allowReports: boolean;
+  /** Enterprise: download every visit as CSV. */
+  allowReportsCsv: boolean;
   /** Labs: sample collection at the patient's home, with collectors assigned to each visit. */
   allowHomeCollection: boolean;
   /** Lab collector logins (home sample collection staff). */
   maxCollectors: number;
+  /** Same-owner locations (primary + extras). Starter stays one clinic. */
+  maxBranches: number;
 };
 
 /** Default monthly prices. The live prices are in the pricing store (Admin → Pricing). */
@@ -148,8 +152,10 @@ export const PLAN_LIMITS: Record<ClinicPlan, PlanLimits> = {
     allowAdvancedAutomation: false,
     allowChooseAutomation: false,
     allowReports: false,
+    allowReportsCsv: false,
     allowHomeCollection: false,
     maxCollectors: 0,
+    maxBranches: 1,
   },
   pro: {
     label: "Pro",
@@ -166,12 +172,14 @@ export const PLAN_LIMITS: Record<ClinicPlan, PlanLimits> = {
     allowStaffInbox: true,
     allowReceptionistLogins: true,
     allowOwnWhatsAppNumber: true,
-    // Pro has every automation Enterprise has; Enterprise adds reports, seats and priority support.
+    // Pro: live insights (footfall / collection / doctor load). CSV export stays Enterprise.
     allowAdvancedAutomation: true,
     allowChooseAutomation: true,
-    allowReports: false,
+    allowReports: true,
+    allowReportsCsv: false,
     allowHomeCollection: true,
     maxCollectors: 3,
+    maxBranches: 2,
   },
   enterprise: {
     label: "Enterprise",
@@ -190,8 +198,10 @@ export const PLAN_LIMITS: Record<ClinicPlan, PlanLimits> = {
     allowAdvancedAutomation: true,
     allowChooseAutomation: true,
     allowReports: true,
+    allowReportsCsv: true,
     allowHomeCollection: true,
     maxCollectors: 25,
+    maxBranches: 5,
   },
 };
 
@@ -226,6 +236,8 @@ export const AUTOMATION_KEYS = [
   "noShowRebook",
   "refillReminders",
   "chronicRecalls",
+  "paymentReminder",
+  "paymentReceipt",
   "dailySummary",
   // Enterprise automations.
   "weeklyReport",
@@ -255,6 +267,8 @@ export const STARTER_AUTOMATION: ClinicAutomation = {
   chamberHandoff: true,
   prescriptionSummary: true,
   dailySummary: true,
+  paymentReminder: true,
+  paymentReceipt: true,
   npsFeedback: false,
   followUpRecall: false,
   noShowRebook: false,

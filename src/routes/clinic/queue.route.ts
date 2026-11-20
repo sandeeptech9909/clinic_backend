@@ -127,6 +127,25 @@ export function registerQueueRoutes(app: AppInstance, controller: QueueControlle
     async (request) => controller.remindNext(request.headers.authorization, request.params.appointmentId),
   );
 
+  // Due fee: WhatsApp pay reminder (Razorpay / UPI / pay at desk). Once per visit.
+  app.post(
+    "/appointments/:appointmentId/remind-payment",
+    {
+      schema: {
+        params: z.object({ appointmentId: z.string().max(64) }),
+        response: {
+          200: z.object({
+            ok: z.literal(true),
+            alreadySent: z.boolean(),
+            delivery: z.enum(["sent", "queued", "failed"]).optional(),
+            failReason: z.string().nullable().optional(),
+          }),
+        },
+      },
+    },
+    async (request) => controller.remindPayment(request.headers.authorization, request.params.appointmentId),
+  );
+
   app.post(
     "/appointments/:appointmentId/cancel",
     { schema: { params: z.object({ appointmentId: z.string() }), response: { 200: okResponseSchema } } },
@@ -307,6 +326,385 @@ export function registerQueueRoutes(app: AppInstance, controller: QueueControlle
     },
     async (request) =>
       controller.setPayment(request.headers.authorization, request.params.appointmentId, request.body),
+  );
+
+  app.patch(
+    "/appointments/:appointmentId/billing-lines",
+    {
+      schema: {
+        params: z.object({ appointmentId: z.string().max(64) }),
+        body: z.object({
+          lines: z
+            .array(
+              z.object({
+                kind: z.enum(["consultation", "procedure", "addon", "other"]).optional(),
+                description: z.string().min(1).max(80),
+                amountInr: z.number().min(0).max(10_000_000),
+              }),
+            )
+            .max(20),
+        }),
+        response: {
+          200: z.object({
+            ok: z.literal(true),
+            appointmentId: z.string(),
+            billingLines: z.array(
+              z.object({
+                id: z.string(),
+                kind: z.enum(["consultation", "procedure", "addon", "other"]),
+                description: z.string(),
+                amountInr: z.number(),
+              }),
+            ),
+            consultationFee: z.number(),
+          }),
+        },
+      },
+    },
+    async (request) =>
+      controller.setBillingLines(request.headers.authorization, request.params.appointmentId, request.body.lines),
+  );
+
+  app.get(
+    "/appointments/:appointmentId/invoice.pdf",
+    { schema: { params: z.object({ appointmentId: z.string().max(64) }) } },
+    async (request, reply) => {
+      const { pdf, fileName } = await controller.invoicePdf(request.headers.authorization, request.params.appointmentId);
+      reply.header("Content-Type", "application/pdf");
+      reply.header("Content-Disposition", `inline; filename="${fileName.replace(/"/g, "")}"`);
+      reply.header("Cache-Control", "private, no-store");
+      return reply.send(pdf);
+    },
+  );
+
+  app.get(
+    "/appointments/:appointmentId/credit-note.pdf",
+    { schema: { params: z.object({ appointmentId: z.string().max(64) }) } },
+    async (request, reply) => {
+      const { pdf, fileName } = await controller.creditNotePdf(
+        request.headers.authorization,
+        request.params.appointmentId,
+      );
+      reply.header("Content-Type", "application/pdf");
+      reply.header("Content-Disposition", `inline; filename="${fileName.replace(/"/g, "")}"`);
+      reply.header("Cache-Control", "private, no-store");
+      return reply.send(pdf);
+    },
+  );
+
+  app.post(
+    "/appointments/:appointmentId/send-receipt",
+    {
+      schema: {
+        params: z.object({ appointmentId: z.string().max(64) }),
+        response: {
+          200: z.object({
+            ok: z.literal(true),
+            alreadySent: z.boolean(),
+            delivery: z.enum(["sent", "queued", "failed"]),
+            failReason: z.string().nullable(),
+          }),
+        },
+      },
+    },
+    async (request) => controller.sendReceipt(request.headers.authorization, request.params.appointmentId),
+  );
+
+  app.get(
+    "/dashboard/day-close",
+    {
+      schema: {
+        querystring: z.object({ date: dateField.optional() }),
+        response: {
+          200: z.object({
+            date: z.string(),
+            collected: z.number(),
+            modes: z.object({
+              cash: z.number(),
+              upi: z.number(),
+              card: z.number(),
+              online: z.number(),
+              other: z.number(),
+            }),
+            pending: z.object({ count: z.number(), amount: z.number() }),
+            advance: z.number(),
+            refundOnline: z.number(),
+            refundDesk: z.number(),
+            refundOnlineOpen: z.number(),
+            refundDeskOpen: z.number(),
+            visits: z.number(),
+            deskTotal: z.number(),
+            onlineTotal: z.number(),
+            expectedCash: z.number(),
+            expenses: z.array(
+              z.object({
+                id: z.string(),
+                label: z.string(),
+                amountInr: z.number(),
+                mode: z.enum(["cash", "upi", "other"]),
+                note: z.string().nullable(),
+                createdAt: z.string(),
+                createdBy: z.string(),
+              }),
+            ),
+            expensesTotalInr: z.number(),
+            netExpectedCash: z.number(),
+            overpayOpen: z.number(),
+            closed: z
+              .object({
+                id: z.string(),
+                note: z.string().nullable(),
+                cashCountedInr: z.number().nullable(),
+                expectedCash: z.number(),
+                deskTotal: z.number(),
+                onlineTotal: z.number(),
+                pendingAmount: z.number(),
+                closedAt: z.string(),
+              })
+              .nullable(),
+          }),
+        },
+      },
+    },
+    async (request) => controller.dayCloseSummary(request.headers.authorization, request.query.date),
+  );
+
+  app.post(
+    "/dashboard/day-close",
+    {
+      schema: {
+        body: z.object({
+          date: dateField.optional(),
+          note: z.string().max(500).nullable().optional(),
+          cashCountedInr: z.number().min(0).max(10_000_000).nullable().optional(),
+        }),
+      },
+    },
+    async (request) => controller.closeDay(request.headers.authorization, request.body),
+  );
+
+  app.get(
+    "/dashboard/refunds",
+    {
+      schema: {
+        querystring: z.object({ date: dateField.optional() }),
+        response: {
+          200: z.object({
+            date: z.string(),
+            openOnline: z.number(),
+            openDesk: z.number(),
+            items: z.array(
+              z.object({
+                id: z.string(),
+                tokenNo: z.number(),
+                patientName: z.string(),
+                doctorName: z.string(),
+                status: z.enum(["cancelled", "no_show"]),
+                onlineInr: z.number(),
+                deskInr: z.number(),
+                amountInr: z.number(),
+                refundOutsideAt: z.string().nullable(),
+                refundOutsideNote: z.string().nullable(),
+                creditNoteDocumentId: z.string().nullable(),
+              }),
+            ),
+          }),
+        },
+      },
+    },
+    async (request) => controller.refundRiskList(request.headers.authorization, request.query.date),
+  );
+
+  app.post(
+    "/appointments/:appointmentId/refund-outside",
+    {
+      schema: {
+        params: z.object({ appointmentId: z.string().max(64) }),
+        body: z.object({
+          done: z.boolean(),
+          note: z.string().max(200).nullable().optional(),
+        }),
+        response: {
+          200: z.object({
+            ok: z.literal(true),
+            appointmentId: z.string(),
+            refundOutsideAt: z.string().nullable(),
+            refundOutsideNote: z.string().nullable(),
+            creditNoteDocumentId: z.string().nullable(),
+            creditNoteNo: z.string().nullable(),
+          }),
+        },
+      },
+    },
+    async (request) =>
+      controller.setRefundOutside(request.headers.authorization, request.params.appointmentId, request.body),
+  );
+
+  app.get(
+    "/dashboard/overpays",
+    {
+      schema: {
+        querystring: z.object({ date: dateField.optional() }),
+        response: {
+          200: z.object({
+            date: z.string(),
+            openTotal: z.number(),
+            items: z.array(
+              z.object({
+                id: z.string(),
+                tokenNo: z.number(),
+                patientName: z.string(),
+                doctorName: z.string(),
+                amountInr: z.number(),
+                overpayOpenAt: z.string().nullable(),
+                overpayClearedAt: z.string().nullable(),
+                overpayClearedNote: z.string().nullable(),
+              }),
+            ),
+          }),
+        },
+      },
+    },
+    async (request) => controller.overpayRiskList(request.headers.authorization, request.query.date),
+  );
+
+  app.post(
+    "/appointments/:appointmentId/overpay-cleared",
+    {
+      schema: {
+        params: z.object({ appointmentId: z.string().max(64) }),
+        body: z.object({
+          done: z.boolean(),
+          note: z.string().max(200).nullable().optional(),
+        }),
+        response: {
+          200: z.object({
+            ok: z.literal(true),
+            appointmentId: z.string(),
+            overpayClearedAt: z.string().nullable(),
+            overpayClearedNote: z.string().nullable(),
+          }),
+        },
+      },
+    },
+    async (request) =>
+      controller.setOverpayCleared(request.headers.authorization, request.params.appointmentId, request.body),
+  );
+
+  app.post(
+    "/dashboard/day-expense",
+    {
+      schema: {
+        body: z.object({
+          date: dateField.optional(),
+          label: z.string().min(2).max(80),
+          amountInr: z.number().positive().max(10_000_000),
+          mode: z.enum(["cash", "upi", "other"]).optional(),
+          note: z.string().max(200).nullable().optional(),
+        }),
+      },
+    },
+    async (request) => controller.addDayExpense(request.headers.authorization, request.body),
+  );
+
+  app.post(
+    "/dashboard/day-expense/remove",
+    {
+      schema: {
+        body: z.object({
+          date: dateField.optional(),
+          expenseId: z.string().min(1).max(64),
+        }),
+      },
+    },
+    async (request) => controller.removeDayExpense(request.headers.authorization, request.body),
+  );
+
+  app.get(
+    "/dashboard/due-aging",
+    {
+      schema: {
+        response: {
+          200: z.object({
+            asOf: z.string(),
+            count: z.number(),
+            amountInr: z.number(),
+            buckets: z.object({
+              d0: z.number(),
+              d1to7: z.number(),
+              d8to30: z.number(),
+              d31plus: z.number(),
+            }),
+            items: z.array(
+              z.object({
+                id: z.string(),
+                visitDate: z.string(),
+                daysPastDue: z.number(),
+                tokenNo: z.number(),
+                patientName: z.string(),
+                doctorName: z.string(),
+                status: z.string(),
+                dueInr: z.number(),
+                reminderSent: z.boolean(),
+                canRemind: z.boolean(),
+              }),
+            ),
+          }),
+        },
+      },
+    },
+    async (request) => controller.dueAgingList(request.headers.authorization),
+  );
+
+  app.get(
+    "/dashboard/patient-dues",
+    {
+      schema: {
+        response: {
+          200: z.object({
+            asOf: z.string(),
+            count: z.number(),
+            amountInr: z.number(),
+            patients: z.array(
+              z.object({
+                patientId: z.string(),
+                patientName: z.string(),
+                dueInr: z.number(),
+                openVisits: z.number(),
+                oldestVisitDate: z.string(),
+                newestVisitDate: z.string(),
+                items: z.array(
+                  z.object({
+                    id: z.string(),
+                    visitDate: z.string(),
+                    tokenNo: z.number(),
+                    doctorName: z.string(),
+                    dueInr: z.number(),
+                    status: z.string(),
+                  }),
+                ),
+              }),
+            ),
+          }),
+        },
+      },
+    },
+    async (request) => controller.patientDuesList(request.headers.authorization),
+  );
+
+  app.get(
+    "/dashboard/settlement.pdf",
+    { schema: { querystring: z.object({ date: dateField.optional() }) } },
+    async (request, reply) => {
+      const { pdf, fileName } = await controller.settlementPdf(
+        request.headers.authorization,
+        request.query.date,
+      );
+      reply.header("Content-Type", "application/pdf");
+      reply.header("Content-Disposition", `inline; filename="${fileName.replace(/"/g, "")}"`);
+      reply.header("Cache-Control", "private, no-store");
+      return reply.send(pdf);
+    },
   );
 
   app.post(

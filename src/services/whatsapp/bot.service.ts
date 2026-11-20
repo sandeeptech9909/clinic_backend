@@ -255,9 +255,9 @@ async function replyFor(booking: BookingService, clinic: ClinicRecord, phone: st
       await saveConversationLanguage(clinic.id, phone, lang);
     } else if (!scriptLanguage(text) && (await findPatientsByPhone(clinic.id, phone)).length === 0) {
       // Only someone new: a patient the desk already knows gets their answer straight away.
-      await saveConversation({ clinicId: clinic.id, phoneE164: phone, state: "START", context: {} });
+    await saveConversation({ clinicId: clinic.id, phoneE164: phone, state: "START", context: {} });
       return languageChoice(lang);
-    }
+  }
   }
   if (asked || keyword === "menu" || keyword === "start" || (!keyword && text.toLowerCase().startsWith("book "))) {
     await saveConversation({ clinicId: clinic.id, phoneE164: phone, state: "START", context: {} });
@@ -472,7 +472,7 @@ async function forwardLowRating(clinic: ClinicRecord, phone: string, rating: str
   const who = patients.map((patient) => patient.name).join(", ") || "A patient";
   const { pushClinicInbox } = await import("../inbox.notify.ts");
   await pushClinicInbox({
-    clinicId: clinic.id,
+      clinicId: clinic.id,
     type: "support",
     title: "Low patient rating",
     body: `${who} (${maskPhone(phone, clinic.country)}) rated their visit: ${rating}. Please follow up.`,

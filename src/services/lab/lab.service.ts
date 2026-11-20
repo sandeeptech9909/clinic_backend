@@ -1,14 +1,16 @@
 import { randomUUID } from "node:crypto";
-import { isDeskModeAllowed, PLAN_LIMITS, type PaymentMode, type StaffRecord } from "../../domain.ts";
+import { effectiveAutomation, isDeskModeAllowed, PLAN_LIMITS, type PaymentMode, type StaffRecord } from "../../domain.ts";
 import { listClinicStaff } from "../../repositories/staff.repository.ts";
 import { clinicOf } from "../../lib/access.ts";
 import { formatClinicDate, getClinicToday, isValidIsoDate } from "../../lib/dates.ts";
 import { AppError } from "../../lib/errors.ts";
 import { signLabReportToken, readLabReportToken } from "../../lib/lab-report-link.ts";
+import { signInvoiceToken } from "../../lib/invoice-link.ts";
 import { maskPhone } from "../../lib/phone.ts";
 import { findAppointment, updatePayment, updateStatus } from "../../repositories/appointment.repository.ts";
 import { writeAudit } from "../../repositories/audit.repository.ts";
 import { findClinicById, type ClinicRecord } from "../../repositories/clinic.repository.ts";
+import { clearAdvancePaymentReceipt } from "../../repositories/message.repository.ts";
 import { insertDoctor, listDoctors, replaceSchedules, setDoctorDuty } from "../../repositories/doctor.repository.ts";
 import {
   findLabReport,
@@ -276,6 +278,34 @@ export function createLabService(notifications: NotificationService, secret: str
       if (!isDeskModeAllowed(clinic.plan || "starter", clinic.country || "IN", mode)) throw new AppError(403, "That payment mode is not included in this lab's plan.");
       await updatePayment(appointmentId, { consultationFee: lab.total, paymentStatus: "paid", paymentMode: mode });
       await updateLabVisit(appointmentId, { paidTo: { staffId: staff.id, name: staff.name } });
+      // Same receipt WhatsApp as the clinic desk (once per visit when the switch is on).
+      // Clear a prior online-advance receipt so the final bill amount can send.
+      if (
+        visit.patientPhone &&
+        !visit.noWhatsApp &&
+        effectiveAutomation(clinic.plan, clinic.automation).paymentReceipt
+      ) {
+        try {
+          await clearAdvancePaymentReceipt(appointmentId);
+          const invoiceUrl = `${apiBaseUrl.replace(/\/$/, "")}/public/invoice?t=${signInvoiceToken(appointmentId, secret)}`;
+          await notifications.queueTemplate({
+            clinicId: clinic.id,
+            appointmentId,
+            template: "payment_receipt",
+            to: visit.patientPhone,
+            params: [
+              visit.patientName.split(" ")[0] ?? visit.patientName,
+              lab.total > 0 ? `₹${Math.round(lab.total).toLocaleString("en-IN")}` : "Free",
+              clinic.name,
+              String(visit.tokenNo),
+              invoiceUrl,
+            ],
+          });
+          await notifications.deliverQueued(clinic.id);
+        } catch {
+          // Payment stays recorded if WhatsApp fails.
+        }
+      }
       return { ok: true as const, total: lab.total };
     },
 
@@ -346,7 +376,11 @@ export function createLabService(notifications: NotificationService, secret: str
       if (!Number.isFinite(homeCharge) || homeCharge < 0 || homeCharge > 2000) throw new AppError(400, "The home collection charge is ₹0 to ₹2,000.");
       const freeAbove = input.freeAbove === null ? null : Math.round(input.freeAbove);
       if (freeAbove !== null && (!Number.isFinite(freeAbove) || freeAbove < 1 || freeAbove > 100000)) throw new AppError(400, "Enter the booking amount above which home collection is free.");
-      const next = { homeCharge, freeAbove: homeCharge > 0 ? freeAbove : null };
+      const next: LabSettings = {
+        homeCharge,
+        freeAbove: homeCharge > 0 ? freeAbove : null,
+        blockReportUntilPaid: input.blockReportUntilPaid === true,
+      };
       await saveLabSettings(clinic.id, next);
       return next;
     },
@@ -562,11 +596,61 @@ export function createLabService(notifications: NotificationService, secret: str
       return { ok: true as const, samples, cash };
     },
 
-    /** The report PDF behind a patient's link, or null for a forged or expired one. */
-    async reportByToken(token: string) {
+    /**
+     * The report PDF behind a patient's link.
+     * Null = forged/expired. `unpaid` when the lab requires payment before download.
+     */
+    async reportByToken(token: string): Promise<
+      | { status: "ok"; report: NonNullable<Awaited<ReturnType<typeof findLabReport>>> }
+      | {
+          status: "unpaid";
+          clinicName: string;
+          patientName: string;
+          amountDue: number;
+          payUrl: string | null;
+        }
+      | null
+    > {
       const reportId = readLabReportToken(token, secret);
       if (!reportId) return null;
-      return findLabReport(reportId);
+      const report = await findLabReport(reportId);
+      if (!report) return null;
+      const clinic = await findClinicById(report.clinicId);
+      const settings = await getLabSettings(report.clinicId);
+      if (!settings.blockReportUntilPaid) return { status: "ok", report };
+      const visit = await findAppointment(report.clinicId, report.appointmentId);
+      if (!visit) return null;
+      if (visit.paymentStatus === "paid" || visit.paymentStatus === "free") return { status: "ok", report };
+      const lab = await findLabVisit(report.clinicId, report.appointmentId);
+      const bill = lab?.total ?? visit.consultationFee ?? 0;
+      const advance = visit.advancePaidInr ?? 0;
+      const amountDue = Math.max(0, Math.round((bill - advance) * 100) / 100);
+      if (amountDue <= 0) return { status: "ok", report };
+      let payUrl: string | null = null;
+      if (clinic) {
+        try {
+          const { createVisitPaymentLink } = await import("../clinic/clinic-razorpay.service.ts");
+          payUrl = await createVisitPaymentLink({
+            clinic,
+            appointmentId: visit.id,
+            amountInr: amountDue,
+            patientName: visit.patientName,
+            patientPhone: visit.patientPhone,
+            description: `Lab report · ${clinic.name} · Token ${visit.tokenNo}`,
+            // After Razorpay, open the same report link so the PDF unlocks without hunting WhatsApp again.
+            returnPath: `/public/lab-report?t=${encodeURIComponent(token)}`,
+          });
+        } catch {
+          payUrl = null;
+        }
+      }
+      return {
+        status: "unpaid",
+        clinicName: clinic?.name ?? "Lab",
+        patientName: visit.patientName,
+        amountDue,
+        payUrl,
+      };
     },
 
     /** Builds the lab part of a booking from the tests the patient picked. Throws a plain message when it cannot. */

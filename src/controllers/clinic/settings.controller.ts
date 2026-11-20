@@ -1,6 +1,10 @@
 import type { StaffRecord } from "../../domain.ts";
 import { findClinicById, type ClinicRecord } from "../../repositories/clinic.repository.ts";
 import type { createAuthService } from "../../services/clinic/auth.service.ts";
+import {
+  connectClinicRazorpay,
+  disconnectClinicRazorpay,
+} from "../../services/clinic/clinic-razorpay.service.ts";
 
 type AuthService = ReturnType<typeof createAuthService>;
 type ActorFn = (header: string | undefined) => Promise<StaffRecord>;
@@ -24,7 +28,13 @@ export function createSettingsController(auth: AuthService, actor: ActorFn, onHo
         googleMapsUrl?: string | null;
         googleReviewUrl?: string | null;
         deskUpiVpa?: string | null;
+        webBookingHoldEnabled?: boolean;
+        webBookingHoldAmountInr?: number | null;
         defaultWalkInPaymentStatus?: "free" | "pending" | "paid";
+        gstin?: string | null;
+        legalName?: string | null;
+        invoicePrefix?: string | null;
+        gstRatePercent?: number | null;
         operatingHours?: string | null;
         clinicOpenTime?: string;
         clinicCloseTime?: string;
@@ -82,6 +92,11 @@ export function createSettingsController(auth: AuthService, actor: ActorFn, onHo
       }
       return saved;
     },
+    connectRazorpay: async (
+      header: string | undefined,
+      body: { keyId: string; keySecret?: string | null; webhookSecret?: string | null },
+    ) => connectClinicRazorpay(await actor(header), body),
+    disconnectRazorpay: async (header: string | undefined) => disconnectClinicRazorpay(await actor(header)),
     requestPlanChange: async (header: string | undefined, plan: "starter" | "pro" | "enterprise") =>
       auth.requestPlanChange(await actor(header), plan),
     choosePlan: async (header: string | undefined, plan: "starter" | "pro" | "enterprise") =>

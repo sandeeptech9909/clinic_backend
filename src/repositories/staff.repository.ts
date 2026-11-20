@@ -122,6 +122,15 @@ export async function rotatePassword(staffId: string, passwordHash: string): Pro
   return updated?.tokenVersion ?? 1;
 }
 
+/** Owner branch switch: point the same login at another clinic in the org. */
+export async function setStaffClinicId(staffId: string, clinicId: string) {
+  await collection<StaffDoc>("staff").updateOne(
+    { _id: staffId, deletedAt: null },
+    { $set: { clinicId } },
+    mongoOptions(),
+  );
+}
+
 export async function listClinicStaff(clinicId: string) {
   const rows = await collection<StaffDoc>("staff").find({ clinicId, deletedAt: null }, mongoOptions()).toArray();
   return rows.map((row) => ({

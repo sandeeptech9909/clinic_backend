@@ -30,6 +30,8 @@ export const doctorSchema = z.object({
   registrationNumber: z.string().nullable().optional(),
   consultationFee: z.number().nullable().optional(),
   followUpFee: z.number().nullable().optional(),
+  payoutSharePercent: z.number().nullable().optional().catch(null),
+  labCounter: z.enum(["visit", "home"]).nullable().optional().catch(null),
   roomNumber: z.string().nullable().optional(),
   bio: z.string().nullable().optional(),
   photoUrl: z.string().nullable().optional(),

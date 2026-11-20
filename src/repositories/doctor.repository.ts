@@ -19,6 +19,8 @@ export type DoctorRecord = {
   registrationNumber: string | null;
   consultationFee: number | null;
   followUpFee: number | null;
+  /** Enterprise: doctor's share of collected fees (0–100). Null = not set. */
+  payoutSharePercent: number | null;
   roomNumber: string | null;
   bio: string | null;
   photoUrl: string | null;
@@ -50,6 +52,7 @@ type DoctorDoc = {
   registrationNumber?: string | null;
   consultationFee?: number | null;
   followUpFee?: number | null;
+  payoutSharePercent?: number | null;
   roomNumber?: string | null;
   bio?: string | null;
   photoUrl?: string | null;
@@ -93,6 +96,10 @@ function mapDoctor(row: DoctorDoc): DoctorRecord {
     registrationNumber: row.registrationNumber ?? null,
     consultationFee: row.consultationFee ?? null,
     followUpFee: row.followUpFee ?? null,
+    payoutSharePercent:
+      typeof row.payoutSharePercent === "number" && row.payoutSharePercent >= 0 && row.payoutSharePercent <= 100
+        ? Math.round(row.payoutSharePercent * 100) / 100
+        : null,
     roomNumber: row.roomNumber ?? null,
     bio: row.bio ?? null,
     photoUrl: row.photoUrl ?? null,
@@ -249,6 +256,7 @@ export async function updateDoctor(input: {
   registrationNumber?: string | null;
   consultationFee?: number | null;
   followUpFee?: number | null;
+  payoutSharePercent?: number | null;
   roomNumber?: string | null;
   bio?: string | null;
   photoUrl?: string | null;
@@ -265,6 +273,7 @@ export async function updateDoctor(input: {
   if (input.registrationNumber !== undefined) updateFields.registrationNumber = input.registrationNumber;
   if (input.consultationFee !== undefined) updateFields.consultationFee = input.consultationFee;
   if (input.followUpFee !== undefined) updateFields.followUpFee = input.followUpFee;
+  if (input.payoutSharePercent !== undefined) updateFields.payoutSharePercent = input.payoutSharePercent;
   if (input.roomNumber !== undefined) updateFields.roomNumber = input.roomNumber;
   if (input.bio !== undefined) updateFields.bio = input.bio;
   if (input.photoUrl !== undefined) updateFields.photoUrl = input.photoUrl;

@@ -35,6 +35,12 @@ export type ClinicRecord = {
   /** A clinic with doctors, or a diagnostic lab with collection counters. */
   kind: "clinic" | "lab";
   id: string;
+  /** Shared across same-owner branches. Defaults to clinic id for single-location orgs. */
+  orgId: string;
+  /** Billing / plan clinic for the org. Plan changes apply here then sync to siblings. */
+  orgPrimary: boolean;
+  /** Extra branch frozen after plan downgrade (over maxBranches). Owner may switch away. */
+  orgFrozen: boolean;
   slug: string;
   name: string;
   address: string | null;
@@ -65,8 +71,26 @@ export type ClinicRecord = {
   googleReviewUrl: string | null;
   /** Clinic UPI VPA used to mint desk walk-in / payment QR codes. */
   deskUpiVpa: string | null;
+  /** Pro+: ask for a UPI advance on the public booking page before the visit is “confirmed” at desk. */
+  webBookingHoldEnabled: boolean;
+  /** Fixed advance in ₹. Null/0 = use the doctor's consultation fee when set. */
+  webBookingHoldAmountInr: number | null;
+  /** Clinic's own Razorpay Key ID — patient advances settle to this account. Optional. */
+  razorpayKeyId: string | null;
+  /** Clinic's own Razorpay Key Secret. Never returned to the client. */
+  razorpayKeySecret: string | null;
+  /** Webhook secret from the clinic's Razorpay dashboard (optional; callback confirm still works). */
+  razorpayWebhookSecret: string | null;
   /** Walk-in payment tab default: free | pending (pay later) | paid. */
   defaultWalkInPaymentStatus: "free" | "pending" | "paid";
+  /** GSTIN for tax invoices (15 chars). Null when the clinic does not issue GST invoices. */
+  gstin: string | null;
+  /** Legal / trade name on invoices when different from the display name. */
+  legalName: string | null;
+  /** Invoice number prefix, e.g. INV → INV-2026-11-20-12. */
+  invoicePrefix: string | null;
+  /** GST % on taxable amount (0 = no tax line / composition). */
+  gstRatePercent: number;
   operatingHours: string | null;
   /** Default clinic open/close used as doctor weekly-hours template. */
   clinicOpenTime: string;
@@ -122,6 +146,9 @@ export type ClinicRecord = {
 type ClinicDoc = {
   kind?: "clinic" | "lab";
   _id: string;
+  orgId?: string;
+  orgPrimary?: boolean;
+  orgFrozen?: boolean;
   slug: string;
   name: string;
   address: string | null;
@@ -149,7 +176,16 @@ type ClinicDoc = {
   googleMapsUrl?: string | null;
   googleReviewUrl?: string | null;
   deskUpiVpa?: string | null;
+  webBookingHoldEnabled?: boolean;
+  webBookingHoldAmountInr?: number | null;
+  razorpayKeyId?: string | null;
+  razorpayKeySecret?: string | null;
+  razorpayWebhookSecret?: string | null;
   defaultWalkInPaymentStatus?: "free" | "pending" | "paid";
+  gstin?: string | null;
+  legalName?: string | null;
+  invoicePrefix?: string | null;
+  gstRatePercent?: number;
   operatingHours?: string | null;
   clinicOpenTime?: string;
   clinicCloseTime?: string;
@@ -209,6 +245,9 @@ function mapClinic(row: ClinicDoc): ClinicRecord {
 
   return {
     id: row._id,
+    orgId: row.orgId?.trim() || row._id,
+    orgPrimary: typeof row.orgPrimary === "boolean" ? row.orgPrimary : !row.orgId || row.orgId === row._id,
+    orgFrozen: row.orgFrozen === true,
     slug: row.slug,
     kind: row.kind === "lab" ? "lab" : "clinic",
     name: row.name,
@@ -236,12 +275,27 @@ function mapClinic(row: ClinicDoc): ClinicRecord {
     googleMapsUrl: row.googleMapsUrl ?? null,
     googleReviewUrl: row.googleReviewUrl ?? null,
     deskUpiVpa: row.deskUpiVpa ?? null,
+    webBookingHoldEnabled: row.webBookingHoldEnabled === true,
+    webBookingHoldAmountInr:
+      typeof row.webBookingHoldAmountInr === "number" && row.webBookingHoldAmountInr > 0
+        ? Math.round(row.webBookingHoldAmountInr)
+        : null,
+    razorpayKeyId: row.razorpayKeyId?.trim() || null,
+    razorpayKeySecret: row.razorpayKeySecret?.trim() || null,
+    razorpayWebhookSecret: row.razorpayWebhookSecret?.trim() || null,
     defaultWalkInPaymentStatus:
       row.defaultWalkInPaymentStatus === "pending" ||
       row.defaultWalkInPaymentStatus === "free" ||
       row.defaultWalkInPaymentStatus === "paid"
         ? row.defaultWalkInPaymentStatus
         : "paid",
+    gstin: row.gstin?.trim().toUpperCase() || null,
+    legalName: row.legalName?.trim() || null,
+    invoicePrefix: row.invoicePrefix?.trim() || null,
+    gstRatePercent:
+      typeof row.gstRatePercent === "number" && row.gstRatePercent >= 0 && row.gstRatePercent <= 28
+        ? Math.round(row.gstRatePercent * 100) / 100
+        : 0,
     operatingHours: row.operatingHours ?? null,
     clinicOpenTime: /^\d{2}:\d{2}$/.test(row.clinicOpenTime ?? "") ? row.clinicOpenTime! : "09:00",
     clinicCloseTime: /^\d{2}:\d{2}$/.test(row.clinicCloseTime ?? "") ? row.clinicCloseTime! : "21:00",
@@ -342,6 +396,21 @@ export async function findClinicById(id: string): Promise<ClinicRecord | undefin
   return row ? mapClinic(row) : undefined;
 }
 
+/** Live clinics that share an org (same owner branches). */
+export async function listClinicsByOrgId(orgId: string): Promise<ClinicRecord[]> {
+  const rows = await collection<ClinicDoc>("clinics")
+    .find({ deletedAt: null, $or: [{ orgId }, { _id: orgId }] } as never, mongoOptions())
+    .sort({ createdAt: 1 })
+    .toArray();
+  const mapped = rows.map(mapClinic).filter((row) => row.orgId === orgId);
+  const seen = new Set<string>();
+  return mapped.filter((row) => {
+    if (seen.has(row.id)) return false;
+    seen.add(row.id);
+    return true;
+  });
+}
+
 export async function findClinicBySlug(slug: string): Promise<ClinicRecord | undefined> {
   const row = await collection<ClinicDoc>("clinics").findOne({ slug }, mongoOptions());
   return row ? mapClinic(row) : undefined;
@@ -397,6 +466,10 @@ export async function listClinics(): Promise<ClinicRecord[]> {
 export async function insertClinic(input: {
   kind?: "clinic" | "lab";
   id: string;
+  /** Defaults to clinic id (single-location org). */
+  orgId?: string;
+  orgPrimary?: boolean;
+  orgFrozen?: boolean;
   slug: string;
   name: string;
   address: string | null;
@@ -458,6 +531,9 @@ export async function insertClinic(input: {
   await collection<ClinicDoc & { createdAt: string }>("clinics").insertOne(
     {
       _id: input.id,
+      orgId: input.orgId ?? input.id,
+      orgPrimary: input.orgPrimary ?? true,
+      orgFrozen: input.orgFrozen === true,
       slug: input.slug,
       kind: input.kind === "lab" ? "lab" : "clinic",
       name: input.name,
@@ -513,6 +589,9 @@ export async function listClinicIds(): Promise<string[]> {
 export async function updateClinic(
   id: string,
   input: {
+    orgId?: string;
+    orgPrimary?: boolean;
+    orgFrozen?: boolean;
     name?: string;
     address?: string | null;
   /** Structured location (newer clinics). `address` stays the one-line form shown to patients. */
@@ -536,7 +615,16 @@ export async function updateClinic(
     googleMapsUrl?: string | null;
     googleReviewUrl?: string | null;
     deskUpiVpa?: string | null;
+    webBookingHoldEnabled?: boolean;
+    webBookingHoldAmountInr?: number | null;
+    razorpayKeyId?: string | null;
+    razorpayKeySecret?: string | null;
+    razorpayWebhookSecret?: string | null;
     defaultWalkInPaymentStatus?: "free" | "pending" | "paid";
+    gstin?: string | null;
+    legalName?: string | null;
+    invoicePrefix?: string | null;
+    gstRatePercent?: number;
     operatingHours?: string | null;
     clinicOpenTime?: string;
     clinicCloseTime?: string;
@@ -585,6 +673,9 @@ export async function updateClinic(
   },
 ) {
   const updateFields: Record<string, unknown> = {};
+  if (input.orgId !== undefined) updateFields.orgId = input.orgId;
+  if (input.orgPrimary !== undefined) updateFields.orgPrimary = input.orgPrimary;
+  if (input.orgFrozen !== undefined) updateFields.orgFrozen = input.orgFrozen;
   if (input.name !== undefined) updateFields.name = input.name;
   if (input.address !== undefined) updateFields.address = input.address;
   for (const key of ["addressLine", "city", "state", "pincode", "specialty"] as const) {
@@ -604,9 +695,18 @@ export async function updateClinic(
   if (input.googleMapsUrl !== undefined) updateFields.googleMapsUrl = input.googleMapsUrl;
   if (input.googleReviewUrl !== undefined) updateFields.googleReviewUrl = input.googleReviewUrl;
   if (input.deskUpiVpa !== undefined) updateFields.deskUpiVpa = input.deskUpiVpa;
+  if (input.webBookingHoldEnabled !== undefined) updateFields.webBookingHoldEnabled = input.webBookingHoldEnabled;
+  if (input.webBookingHoldAmountInr !== undefined) updateFields.webBookingHoldAmountInr = input.webBookingHoldAmountInr;
+  if (input.razorpayKeyId !== undefined) updateFields.razorpayKeyId = input.razorpayKeyId;
+  if (input.razorpayKeySecret !== undefined) updateFields.razorpayKeySecret = input.razorpayKeySecret;
+  if (input.razorpayWebhookSecret !== undefined) updateFields.razorpayWebhookSecret = input.razorpayWebhookSecret;
   if (input.defaultWalkInPaymentStatus !== undefined) {
     updateFields.defaultWalkInPaymentStatus = input.defaultWalkInPaymentStatus;
   }
+  if (input.gstin !== undefined) updateFields.gstin = input.gstin;
+  if (input.legalName !== undefined) updateFields.legalName = input.legalName;
+  if (input.invoicePrefix !== undefined) updateFields.invoicePrefix = input.invoicePrefix;
+  if (input.gstRatePercent !== undefined) updateFields.gstRatePercent = input.gstRatePercent;
   if (input.operatingHours !== undefined) updateFields.operatingHours = input.operatingHours;
   if (input.clinicOpenTime !== undefined) updateFields.clinicOpenTime = input.clinicOpenTime;
   if (input.clinicCloseTime !== undefined) updateFields.clinicCloseTime = input.clinicCloseTime;

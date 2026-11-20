@@ -3,7 +3,7 @@ import { PLAN_LIMITS } from "../../domain.ts";
 import { clinicBookingLink, clinicBookingPageUrl } from "../../lib/booking-link.ts";
 import { isTrialExpired } from "../../lib/subscription.ts";
 import { findClinicBySlug, type ClinicRecord } from "../../repositories/clinic.repository.ts";
-import { listDoctors } from "../../repositories/doctor.repository.ts";
+import { findDoctor, listDoctors } from "../../repositories/doctor.repository.ts";
 import type { createBookingService } from "../clinic/booking.service.ts";
 import type { NotificationService } from "../whatsapp/notification.service.ts";
 import type { LabService } from "../lab/lab.service.ts";
@@ -12,6 +12,9 @@ import { findPatientsByPhone } from "../../repositories/patient.repository.ts";
 import { maskPhone } from "../../lib/phone.ts";
 import { readPhoneProof, readRebookToken } from "../../lib/rebook-link.ts";
 import { toE164 } from "../../lib/phone.ts";
+import { buildUpiPayUrl } from "../../lib/upi-pay.ts";
+import { clinicHasRazorpay, createVisitPaymentLink } from "../clinic/clinic-razorpay.service.ts";
+import { cleanExternalReferral } from "../clinic/referral.service.ts";
 
 type BookingService = ReturnType<typeof createBookingService>;
 
@@ -107,7 +110,9 @@ export function createPublicBookingService(
         // A lab's test menu: what each costs, how to prepare, and whether it can be done at home.
         tests: clinic.kind === "lab" && !reason ? publicTests(await listLabTests(clinic.id)) : [],
         // What home collection costs, so the page can show it before the patient books.
-        homeCollection: clinic.kind === "lab" ? await getLabSettings(clinic.id) : null,
+        homeCollection: clinic.kind === "lab"
+          ? await getLabSettings(clinic.id).then(({ homeCharge, freeAbove }) => ({ homeCharge, freeAbove }))
+          : null,
         whatsappLink: clinicBookingLink(clinic),
         pageUrl: clinicBookingPageUrl(clinic),
       };
@@ -206,6 +211,23 @@ export function createPublicBookingService(
           throw new AppError(409, "That time was just taken. Please pick another time.");
         }
       }
+      // Pro+: optional advance when the clinic has UPI and/or their own Razorpay (clinic or lab).
+      const canCollect =
+        Boolean(clinic.deskUpiVpa) || clinicHasRazorpay(clinic);
+      const holdOn =
+        clinic.webBookingHoldEnabled === true &&
+        PLAN_LIMITS[clinic.plan || "starter"].allowDeskUpi &&
+        canCollect;
+      const doctor = holdOn && !labVisit ? await findDoctor(clinic.id, input.doctorId) : null;
+      const holdAmount = holdOn
+        ? clinic.webBookingHoldAmountInr && clinic.webBookingHoldAmountInr > 0
+          ? clinic.webBookingHoldAmountInr
+          : labVisit && labVisit.total > 0
+            ? labVisit.total
+            : doctor?.consultationFee && doctor.consultationFee > 0
+              ? doctor.consultationFee
+              : null
+        : null;
       let appointment;
       try {
         appointment = await booking.bookAndNotify({
@@ -225,6 +247,12 @@ export function createPublicBookingService(
         phoneVerified,
         consent: true,
         timeSlot,
+        ...(holdAmount
+          ? { consultationFee: holdAmount, paymentStatus: "pending" as const }
+          : {}),
+        ...(!labVisit && input.referredBy?.trim()
+          ? { referredBy: cleanExternalReferral({ name: input.referredBy, phone: null }) }
+          : {}),
         // A lab sends its own confirmation, with the tests, price and how to prepare.
         ...(labVisit ? { confirmInChat: true } : {}),
       });
@@ -240,7 +268,38 @@ export function createPublicBookingService(
         await setLabVisit(appointment.id, labVisit);
         await lab.sendBooked(clinic, appointment, labVisit);
       }
+      const upiPayUrl =
+        holdAmount && clinic.deskUpiVpa
+          ? buildUpiPayUrl({
+              vpa: clinic.deskUpiVpa,
+              payeeName: clinic.name,
+              amount: holdAmount,
+              note: `Token ${appointment.tokenNo} ${clinic.name}`.slice(0, 80),
+            })
+          : null;
+      let razorpayPayUrl: string | null = null;
+      if (holdAmount && clinicHasRazorpay(clinic)) {
+        razorpayPayUrl = await createVisitPaymentLink({
+          clinic,
+          appointmentId: appointment.id,
+          amountInr: holdAmount,
+          patientName: appointment.patientName,
+          patientPhone: phone,
+          description: `${clinic.name} · Token ${appointment.tokenNo}`.slice(0, 200),
+        });
+      }
+      // Always expose the advance amount when the visit is Due — even if Razorpay link mint failed
+      // and there is no UPI QR (patient still pays at the desk).
+      const hold = holdAmount
+        ? {
+            amount: holdAmount,
+            currency: "INR" as const,
+            upiPayUrl,
+            razorpayPayUrl,
+          }
+        : null;
       return {
+        hold,
         lab: labVisit
           ? { total: labVisit.total, homeCharge: labVisit.homeCharge ?? 0, tests: labVisit.tests.map((row) => row.name), collection: labVisit.collection, fastingHours: labVisit.fastingHours }
           : null,

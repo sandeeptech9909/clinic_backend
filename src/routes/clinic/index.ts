@@ -12,6 +12,7 @@ import type { createInboxController } from "../../controllers/clinic/inbox.contr
 import type { createStaffController } from "../../controllers/clinic/staff.controller.ts";
 import type { createClinicTemplatesController } from "../../controllers/clinic/templates.controller.ts";
 import type { createCreditsController } from "../../controllers/clinic/credits.controller.ts";
+import type { createOrgController } from "../../controllers/clinic/org.controller.ts";
 
 import { registerAuthRoutes } from "./auth.route.ts";
 import { registerSettingsRoutes } from "./settings.route.ts";
@@ -26,6 +27,7 @@ import { registerSupportRoutes } from "./support.route.ts";
 import { registerInboxRoutes } from "./inbox.route.ts";
 import { registerStaffRoutes } from "./staff.route.ts";
 import { registerClinicTemplatesRoutes } from "./templates.route.ts";
+import { registerOrgRoutes } from "./org.route.ts";
 
 export * from "./auth.route.ts";
 export * from "./settings.route.ts";
@@ -57,6 +59,7 @@ export function registerClinicRoutes(
     staff: ReturnType<typeof createStaffController>;
     templates: ReturnType<typeof createClinicTemplatesController>;
     credits: ReturnType<typeof createCreditsController>;
+    org: ReturnType<typeof createOrgController>;
   },
 ) {
   registerAuthRoutes(app, controllers.auth);
@@ -72,4 +75,5 @@ export function registerClinicRoutes(
   registerStaffRoutes(app, controllers.staff);
   registerClinicTemplatesRoutes(app, controllers.templates);
   registerCreditsRoutes(app, controllers.credits);
+  registerOrgRoutes(app, controllers.org);
 }

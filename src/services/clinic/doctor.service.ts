@@ -220,6 +220,7 @@ export function createDoctorService(notifications: NotificationService) {
         registrationNumber?: string | null;
         consultationFee?: number | null;
         followUpFee?: number | null;
+        payoutSharePercent?: number | null;
         roomNumber?: string | null;
         bio?: string | null;
         photoUrl?: string | null;
@@ -262,6 +263,15 @@ export function createDoctorService(notifications: NotificationService) {
       if (registrationNumber && (await findDoctorByRegistration(clinicId, registrationNumber, { excludeDoctorId: doctorId }))) {
         throw new AppError(409, "A doctor with this registration number is already on the roster.");
       }
+      if (input.payoutSharePercent !== undefined) {
+        if (staff.role !== "owner") {
+          throw new AppError(403, "Only the owner can set doctor payout share.");
+        }
+        const limits = PLAN_LIMITS[clinic?.plan || "starter"];
+        if (!limits.allowReportsCsv) {
+          throw new AppError(403, "Doctor payout share needs the Enterprise plan.");
+        }
+      }
       const phone = input.whatsappPhone !== undefined
         ? (input.whatsappPhone?.trim() ? toE164(input.whatsappPhone, clinic?.country || "IN") : null)
         : undefined;
@@ -278,6 +288,12 @@ export function createDoctorService(notifications: NotificationService) {
         registrationNumber,
         consultationFee: input.consultationFee ?? null,
         followUpFee: input.followUpFee ?? null,
+        payoutSharePercent:
+          input.payoutSharePercent === undefined
+            ? undefined
+            : input.payoutSharePercent == null
+              ? null
+              : Math.min(100, Math.max(0, Math.round(Number(input.payoutSharePercent) * 100) / 100)),
         roomNumber: input.roomNumber?.trim() || null,
         bio: input.bio?.trim() || null,
         ...(input.photoUrl !== undefined ? { photoUrl: input.photoUrl?.trim() || null } : {}),
@@ -512,6 +528,8 @@ export function presentDoctor(doctor: DoctorRecord) {
     registrationNumber: doctor.registrationNumber ?? null,
     consultationFee: doctor.consultationFee ?? null,
     followUpFee: doctor.followUpFee ?? null,
+    payoutSharePercent: doctor.payoutSharePercent ?? null,
+    labCounter: doctor.labCounter ?? null,
     roomNumber: doctor.roomNumber ?? null,
     bio: doctor.bio ?? null,
     photoUrl: doctor.photoUrl ?? null,

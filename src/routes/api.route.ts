@@ -43,6 +43,8 @@ import {
 } from "../services/clinic/payment.service.ts";
 import { createCreditService } from "../services/clinic/credit.service.ts";
 import { createCreditsController } from "../controllers/clinic/credits.controller.ts";
+import { createOrgController } from "../controllers/clinic/org.controller.ts";
+import { createOrgService } from "../services/clinic/org.service.ts";
 import { createAdminCreditsController } from "../controllers/admin/admin-credits.controller.ts";
 import { createAdminPricingController } from "../controllers/admin/admin-pricing.controller.ts";
 import { createPublicPricingController } from "../controllers/public/pricing.controller.ts";
@@ -72,6 +74,8 @@ import { createVisitChangeService } from "../services/public/visit-change.servic
 import { createPublicBookingService } from "../services/public/public-booking.service.ts";
 import { createLabService } from "../services/lab/lab.service.ts";
 import { registerLabRoutes } from "./clinic/lab.route.ts";
+import { registerReferralRoutes } from "./clinic/referral.route.ts";
+import { createReferralService } from "../services/clinic/referral.service.ts";
 import { registerWhatsAppRoutes } from "./whatsapp/whatsapp.route.ts";
 import { registerCronRoutes } from "./cron/cron.route.ts";
 import { registerHealthRoutes } from "./health/health.route.ts";
@@ -106,6 +110,10 @@ export function registerApiRoutes(app: AppInstance, services: Services) {
   const adminClinicCtrl = createAdminClinicController(adminClinicService, actor);
   const adminAccountCtrl = createAdminAccountController(adminAccountService, actor);
   const authCtrl = createAuthController(services.auth, anyActor);
+  const orgService = createOrgService({
+    sessionFor: (staff) => services.auth.settings(staff),
+  });
+  const orgCtrl = createOrgController(orgService, actor);
   const labService = createLabService(services.notifications, services.env.SESSION_SECRET, services.env.API_PUBLIC_URL);
   const settingsCtrl = createSettingsController(services.auth, actor, async (before, after) => {
     await noticeNewlyClosedDays(services.notifications, before, after);
@@ -176,9 +184,11 @@ export function registerApiRoutes(app: AppInstance, services: Services) {
     staff: staffCtrl,
     templates: clinicTemplatesCtrl,
     credits: creditsCtrl,
+    org: orgCtrl,
   });
 
   registerReportRoutes(app, createReportService(), actor);
+  registerReferralRoutes(app, createReferralService(), actor);
   registerSyncRoutes(app, anyActor);
   registerClientErrorRoutes(app, actor);
 

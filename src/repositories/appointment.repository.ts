@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { collection, mongoOptions, readTogether } from "../db/database.ts";
 import type {
   ApptPriority,
@@ -38,6 +39,12 @@ export type AppointmentRecord = {
   consultationFee?: number | null;
   paymentStatus?: PaymentStatus;
   paymentMode?: PaymentMode | null;
+  /** Online advance already received while the visit is still Due (lab partial, etc.). */
+  advancePaidInr?: number | null;
+  /** Who collected: clinic Razorpay vs desk (cash/UPI/card). */
+  paymentSource?: "razorpay" | "desk" | null;
+  /** External doctor who sent the patient (clinic OPD). Lab uses lab.referredBy instead. */
+  referredBy?: { name: string; phone: string | null } | null;
   vitals?: PatientVitals | null;
   digitalRx?: DigitalRx | null;
   rescheduledFromDate?: string | null;
@@ -53,6 +60,27 @@ export type AppointmentRecord = {
   phoneVerified?: boolean | null;
   /** A walk-in who asked for no WhatsApp messages about this visit. */
   noWhatsApp?: boolean;
+  /** Desk marked that money on a cancelled/no-show was refunded outside ClinicTurn. */
+  refundOutsideAt?: string | null;
+  refundOutsideNote?: string | null;
+  refundOutsideBy?: string | null;
+  /** Online pay landed after the desk already marked Paid — refund outside ClinicTurn. */
+  overpayOpenInr?: number | null;
+  overpayOpenAt?: string | null;
+  overpayClearedAt?: string | null;
+  overpayClearedNote?: string | null;
+  overpayClearedBy?: string | null;
+  /** Pro+: consultation + procedure/add-on lines (tax-inclusive amounts). */
+  billingLines?: BillingLine[] | null;
+  /** Tax document id for credit note after refund-outside (Pro+). */
+  creditNoteDocumentId?: string | null;
+};
+
+export type BillingLine = {
+  id: string;
+  kind: "consultation" | "procedure" | "addon" | "other";
+  description: string;
+  amountInr: number;
 };
 
 type AppointmentDoc = {
@@ -78,6 +106,9 @@ type AppointmentDoc = {
   consultationFee?: number | null;
   paymentStatus?: PaymentStatus;
   paymentMode?: PaymentMode | null;
+  advancePaidInr?: number | null;
+  paymentSource?: "razorpay" | "desk" | null;
+  referredBy?: { name: string; phone: string | null } | null;
   vitals?: PatientVitals | null;
   digitalRx?: DigitalRx | null;
   rescheduledFromDate?: string | null;
@@ -93,6 +124,16 @@ type AppointmentDoc = {
   /** Online bookings: whether the WhatsApp number was checked with a code. null for older rows. */
   phoneVerified?: boolean | null;
   noWhatsApp?: boolean;
+  refundOutsideAt?: string | null;
+  refundOutsideNote?: string | null;
+  refundOutsideBy?: string | null;
+  overpayOpenInr?: number | null;
+  overpayOpenAt?: string | null;
+  overpayClearedAt?: string | null;
+  overpayClearedNote?: string | null;
+  overpayClearedBy?: string | null;
+  billingLines?: BillingLine[] | null;
+  creditNoteDocumentId?: string | null;
 };
 
 /** What a patient told the clinic with one tap: coming (confirmed), on the way, or running late. */
@@ -156,6 +197,11 @@ async function hydrate(rows: AppointmentDoc[]): Promise<AppointmentRecord[]> {
         consultationFee: row.consultationFee ?? null,
         paymentStatus: row.paymentStatus ?? "pending",
         paymentMode: row.paymentMode ?? null,
+        advancePaidInr: row.advancePaidInr ?? null,
+        paymentSource: row.paymentSource ?? null,
+        referredBy: row.referredBy?.name
+          ? { name: row.referredBy.name, phone: row.referredBy.phone ?? null }
+          : null,
         vitals: patient.deletedAt ? null : (row.vitals ?? null),
         digitalRx: patient.deletedAt ? null : (row.digitalRx ?? null),
         rescheduledFromDate: row.rescheduledFromDate ?? null,
@@ -167,9 +213,53 @@ async function hydrate(rows: AppointmentDoc[]): Promise<AppointmentRecord[]> {
         online: row.online === true,
         phoneVerified: row.phoneVerified ?? null,
         noWhatsApp: row.noWhatsApp === true,
+        refundOutsideAt: row.refundOutsideAt ?? null,
+        refundOutsideNote: row.refundOutsideNote ?? null,
+        refundOutsideBy: row.refundOutsideBy ?? null,
+        overpayOpenInr: typeof row.overpayOpenInr === "number" && row.overpayOpenInr > 0 ? row.overpayOpenInr : null,
+        overpayOpenAt: row.overpayOpenAt ?? null,
+        overpayClearedAt: row.overpayClearedAt ?? null,
+        overpayClearedNote: row.overpayClearedNote ?? null,
+        overpayClearedBy: row.overpayClearedBy ?? null,
+        billingLines: mapBillingLines(row.billingLines),
+        creditNoteDocumentId: row.creditNoteDocumentId ?? null,
       },
     ];
   });
+}
+
+function mapBillingLines(rows: BillingLine[] | null | undefined): BillingLine[] | null {
+  if (!Array.isArray(rows) || rows.length === 0) return null;
+  const mapped = rows
+    .filter((row) => row && typeof row.description === "string" && Number(row.amountInr) >= 0)
+    .map((row) => ({
+      id: typeof row.id === "string" && row.id ? row.id : randomUUID(),
+      kind:
+        row.kind === "procedure" || row.kind === "addon" || row.kind === "other" ? row.kind : ("consultation" as const),
+      description: row.description.trim().slice(0, 80),
+      amountInr: Math.max(0, Math.round(Number(row.amountInr) || 0)),
+    }))
+    .filter((row) => row.description.length > 0);
+  return mapped.length > 0 ? mapped : null;
+}
+
+/** Pro+: set itemized bill lines; consultationFee becomes the sum. */
+export async function updateBillingLines(appointmentId: string, lines: BillingLine[] | null) {
+  const billingLines = mapBillingLines(lines);
+  const consultationFee = billingLines ? billingLines.reduce((sum, row) => sum + row.amountInr, 0) : null;
+  await collection<AppointmentDoc>("appointments").updateOne(
+    { _id: appointmentId },
+    { $set: { billingLines, ...(consultationFee != null ? { consultationFee } : {}) } },
+    mongoOptions(),
+  );
+}
+
+export async function setCreditNoteDocumentId(appointmentId: string, creditNoteDocumentId: string | null) {
+  await collection<AppointmentDoc>("appointments").updateOne(
+    { _id: appointmentId },
+    { $set: { creditNoteDocumentId } },
+    mongoOptions(),
+  );
 }
 
 export async function setPatientReply(appointmentId: string, reply: PatientReply) {
@@ -379,6 +469,7 @@ export async function insertAppointment(input: {
   consultationFee?: number | null;
   paymentStatus?: PaymentStatus;
   paymentMode?: PaymentMode | null;
+  referredBy?: { name: string; phone: string | null } | null;
   vitals?: PatientVitals | null;
   online?: boolean;
   phoneVerified?: boolean | null;
@@ -410,6 +501,7 @@ export async function insertAppointment(input: {
       consultationFee: input.consultationFee ?? null,
       paymentStatus: input.paymentStatus ?? "pending",
       paymentMode: input.paymentMode ?? null,
+      referredBy: input.referredBy ?? null,
       vitals: input.vitals ?? null,
       digitalRx: null,
     },
@@ -448,7 +540,13 @@ export async function updateVitals(appointmentId: string, vitals: PatientVitals)
 
 export async function updatePayment(
   appointmentId: string,
-  payment: { consultationFee?: number | null; paymentStatus: PaymentStatus; paymentMode?: PaymentMode | null },
+  payment: {
+    consultationFee?: number | null;
+    paymentStatus: PaymentStatus;
+    paymentMode?: PaymentMode | null;
+    advancePaidInr?: number | null;
+    paymentSource?: "razorpay" | "desk" | null;
+  },
 ) {
   const set: Record<string, unknown> = {
     paymentStatus: payment.paymentStatus,
@@ -457,9 +555,106 @@ export async function updatePayment(
   if (payment.consultationFee !== undefined) {
     set.consultationFee = payment.consultationFee;
   }
+  if (payment.advancePaidInr !== undefined) {
+    set.advancePaidInr = payment.advancePaidInr;
+  }
+  if (payment.paymentSource !== undefined) {
+    set.paymentSource = payment.paymentSource;
+  }
   await collection<AppointmentDoc>("appointments").updateOne(
     { _id: appointmentId },
     { $set: set },
+    mongoOptions(),
+  );
+}
+
+/** Desk notes that a cancelled/no-show refund was done outside ClinicTurn (Razorpay/cash). */
+export async function markRefundOutside(
+  appointmentId: string,
+  input: { by: string; note: string | null } | null,
+) {
+  if (!input) {
+    await collection<AppointmentDoc>("appointments").updateOne(
+      { _id: appointmentId },
+      { $set: { refundOutsideAt: null, refundOutsideNote: null, refundOutsideBy: null } },
+      mongoOptions(),
+    );
+    return;
+  }
+  await collection<AppointmentDoc>("appointments").updateOne(
+    { _id: appointmentId },
+    {
+      $set: {
+        refundOutsideAt: new Date().toISOString(),
+        refundOutsideNote: input.note,
+        refundOutsideBy: input.by,
+      },
+    },
+    mongoOptions(),
+  );
+}
+
+/** Razorpay (or desk) paid again after the visit was already Paid — track until cleared outside. */
+export async function recordOverpay(appointmentId: string, amountInr: number) {
+  const add = Math.max(0, Math.round(amountInr));
+  if (add <= 0) return;
+  const row = await collection<AppointmentDoc>("appointments").findOne({ _id: appointmentId }, mongoOptions());
+  const prior = typeof row?.overpayOpenInr === "number" ? row.overpayOpenInr : 0;
+  const open = prior > 0 && !row?.overpayClearedAt ? prior : 0;
+  await collection<AppointmentDoc>("appointments").updateOne(
+    { _id: appointmentId },
+    {
+      $set: {
+        overpayOpenInr: open + add,
+        overpayOpenAt: new Date().toISOString(),
+        overpayClearedAt: null,
+        overpayClearedNote: null,
+        overpayClearedBy: null,
+      },
+    },
+    mongoOptions(),
+  );
+}
+
+export async function markOverpayCleared(
+  appointmentId: string,
+  input: { by: string; note: string | null } | null,
+) {
+  if (!input) {
+    await collection<AppointmentDoc>("appointments").updateOne(
+      { _id: appointmentId },
+      {
+        $set: {
+          overpayClearedAt: null,
+          overpayClearedNote: null,
+          overpayClearedBy: null,
+        },
+      },
+      mongoOptions(),
+    );
+    return;
+  }
+  await collection<AppointmentDoc>("appointments").updateOne(
+    { _id: appointmentId },
+    {
+      $set: {
+        overpayClearedAt: new Date().toISOString(),
+        overpayClearedNote: input.note,
+        overpayClearedBy: input.by,
+      },
+    },
+    mongoOptions(),
+  );
+}
+
+/** External referring doctor on an OPD visit (not chamber handoff). */
+export async function updateReferredBy(
+  appointmentId: string,
+  referredBy: { name: string; phone: string | null } | null,
+) {
+  await collection<AppointmentDoc>("appointments").updateOne(
+    { _id: appointmentId },
+    { $set: { referredBy } },
     mongoOptions(),
   );
 }
@@ -554,6 +749,7 @@ export async function listPatientVisits(clinicId: string, patientId: string, pho
     .toArray();
   const patientNames = new Map(patientRows.map((row) => [row._id, row.name]));
   return rows.map((row) => ({
+    id: row._id,
     visitDate: row.visitDate,
     tokenNo: row.tokenNo,
     status: row.rescheduledToDate ? "rescheduled" : row.status,
@@ -563,6 +759,7 @@ export async function listPatientVisits(clinicId: string, patientId: string, pho
     consultationFee: row.consultationFee ?? null,
     paymentStatus: row.paymentStatus ?? null,
     paymentMode: row.paymentMode ?? null,
+    advancePaidInr: row.advancePaidInr ?? null,
     patientId: row.patientId,
     patientName: patientNames.get(row.patientId) ?? "",
     rescheduledFromDate: row.rescheduledFromDate ?? null,
@@ -602,6 +799,8 @@ export async function findActiveForPatient(doctorId: string, visitDate: string, 
 }
 
 export const MAX_APPOINTMENT_ROWS = 1000;
+/** Pending-payment dues scans (patient ledger / due aging) — pending-only, newest first. */
+export const MAX_PENDING_DUE_ROWS = 3000;
 
 export async function listClinicAppointments(
   clinicId: string,
@@ -623,6 +822,35 @@ export async function listClinicAppointments(
     .find(query, mongoOptions())
     .sort({ visitDate: 1, tokenNo: 1 })
     .limit(MAX_APPOINTMENT_ROWS)
+    .toArray();
+  return hydrate(rows);
+}
+
+/**
+ * Open dues only: payment still pending, live visit statuses, newest first so a busy
+ * clinic's recent unpaid visits are never cut off by the oldest-first desk list cap.
+ * Labs pass includeBooked — unpaid sample bookings stay status "booked" until collected.
+ */
+export async function listClinicPendingPaymentAppointments(
+  clinicId: string,
+  filter: { fromDate: string; toDate: string; includeBooked?: boolean },
+  limit = MAX_PENDING_DUE_ROWS,
+) {
+  const excludedStatuses = filter.includeBooked
+    ? ["cancelled", "no_show"]
+    : ["cancelled", "no_show", "booked"];
+  const query: Record<string, unknown> = {
+    clinicId,
+    deletedAt: null,
+    paymentStatus: "pending",
+    status: { $nin: excludedStatuses },
+    visitDate: { $gte: filter.fromDate, $lte: filter.toDate },
+    $or: [{ rescheduledToDate: { $exists: false } }, { rescheduledToDate: null }],
+  };
+  const rows = await collection<AppointmentDoc>("appointments")
+    .find(query, mongoOptions())
+    .sort({ visitDate: -1, tokenNo: -1 })
+    .limit(limit)
     .toArray();
   return hydrate(rows);
 }

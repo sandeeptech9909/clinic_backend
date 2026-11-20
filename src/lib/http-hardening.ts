@@ -10,7 +10,14 @@ const gzipAsync = promisify(gzip);
 const COMPRESS_FROM_BYTES = 1024;
 
 /** Callers that are not people: Meta and Razorpay send bursts and sign every request instead. */
-const UNLIMITED_PREFIXES = ["/whatsapp/webhook", "/billing/razorpay/webhook", "/health", "/uploads/", "/cron/"];
+const UNLIMITED_PREFIXES = [
+  "/whatsapp/webhook",
+  "/billing/razorpay/webhook",
+  "/billing/clinic-razorpay/webhook",
+  "/health",
+  "/uploads/",
+  "/cron/",
+];
 
 /** Requests a single address may make in a minute across the API. A busy desk makes well under 200. */
 export const REQUESTS_PER_MINUTE = 600;

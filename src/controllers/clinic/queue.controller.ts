@@ -43,6 +43,8 @@ export function createQueueController(queue: QueueService, booking: BookingServi
       },
     ) => queue.walkIn(await actor(header), body),
     remindNext: async (header: string | undefined, appointmentId: string) => queue.remindNext(await actor(header), appointmentId),
+    remindPayment: async (header: string | undefined, appointmentId: string) =>
+      queue.remindPayment(await actor(header), appointmentId),
     setStatus: async (header: string | undefined, appointmentId: string, status: ApptStatus) =>
       queue.setStatus(await actor(header), appointmentId, status),
     cancelVisit: async (header: string | undefined, appointmentId: string) => {
@@ -131,6 +133,53 @@ export function createQueueController(queue: QueueService, booking: BookingServi
       appointmentId: string,
       payment: { consultationFee?: number | null; paymentStatus: PaymentStatus; paymentMode?: PaymentMode | null },
     ) => queue.setPayment(await actor(header), appointmentId, payment),
+    setBillingLines: async (
+      header: string | undefined,
+      appointmentId: string,
+      lines: Array<{ kind?: "consultation" | "procedure" | "addon" | "other"; description: string; amountInr: number }>,
+    ) => queue.setBillingLines(await actor(header), appointmentId, lines),
+    invoicePdf: async (header: string | undefined, appointmentId: string) =>
+      queue.invoicePdf(await actor(header), appointmentId),
+    creditNotePdf: async (header: string | undefined, appointmentId: string) =>
+      queue.creditNotePdf(await actor(header), appointmentId),
+    sendReceipt: async (header: string | undefined, appointmentId: string) =>
+      queue.sendReceipt(await actor(header), appointmentId),
+    dayCloseSummary: async (header: string | undefined, date?: string) =>
+      queue.dayCloseSummary(await actor(header), date),
+    closeDay: async (
+      header: string | undefined,
+      body: { date?: string; note?: string | null; cashCountedInr?: number | null },
+    ) => queue.closeDay(await actor(header), body),
+    refundRiskList: async (header: string | undefined, date?: string) =>
+      queue.refundRiskList(await actor(header), date),
+    setRefundOutside: async (
+      header: string | undefined,
+      appointmentId: string,
+      body: { done: boolean; note?: string | null },
+    ) => queue.setRefundOutside(await actor(header), appointmentId, body),
+    overpayRiskList: async (header: string | undefined, date?: string) =>
+      queue.overpayRiskList(await actor(header), date),
+    setOverpayCleared: async (
+      header: string | undefined,
+      appointmentId: string,
+      body: { done: boolean; note?: string | null },
+    ) => queue.setOverpayCleared(await actor(header), appointmentId, body),
+    addDayExpense: async (
+      header: string | undefined,
+      body: {
+        date?: string;
+        label: string;
+        amountInr: number;
+        mode?: "cash" | "upi" | "other";
+        note?: string | null;
+      },
+    ) => queue.addDayExpense(await actor(header), body),
+    removeDayExpense: async (header: string | undefined, body: { date?: string; expenseId: string }) =>
+      queue.removeDayExpense(await actor(header), body),
+    dueAgingList: async (header: string | undefined) => queue.dueAgingList(await actor(header)),
+    patientDuesList: async (header: string | undefined) => queue.patientDuesList(await actor(header)),
+    settlementPdf: async (header: string | undefined, date?: string) =>
+      queue.settlementPdf(await actor(header), date),
     savePrescription: async (
       header: string | undefined,
       appointmentId: string,

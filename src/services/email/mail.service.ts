@@ -756,27 +756,43 @@ export async function sendDailySummaryEmail(input: {
     collected: number;
     collectedByMode: Record<string, number>;
     bookedNextDay: number;
+    avgWaitMinutes?: number | null;
+    peakHour?: number | null;
+    peakArrivals?: number | null;
+    doctors?: Array<{ name: string; seen: number; collected: number }>;
   };
 }): Promise<boolean> {
   const { totals, currencySymbol: sym } = input;
   const modes = Object.entries(totals.collectedByMode)
     .map(([mode, amount]) => `${mode.toUpperCase()} ${sym}${amount.toLocaleString("en-IN")}`)
     .join(", ");
+  const peakLabel =
+    totals.peakHour != null
+      ? `${((totals.peakHour + 11) % 12) + 1}${totals.peakHour >= 12 ? " pm" : " am"} (${totals.peakArrivals ?? 0} arrivals)`
+      : null;
+  const doctorLines = (totals.doctors ?? [])
+    .filter((row) => row.seen > 0 || row.collected > 0)
+    .map((row) => `${row.name}: ${row.seen} seen, ${sym}${row.collected.toLocaleString("en-IN")}`);
   const lines = [
     `Patients: ${totals.total} (${totals.walkIns} walk-in, ${totals.whatsapp} WhatsApp)`,
     `Seen: ${totals.done}`,
     `No-shows: ${totals.noShow}`,
     `Cancelled: ${totals.cancelled}`,
     `Fees marked paid: ${sym}${totals.collected.toLocaleString("en-IN")}${modes ? ` (${modes})` : ""}`,
+    ...(totals.avgWaitMinutes != null && totals.avgWaitMinutes > 0
+      ? [`Average wait: ${totals.avgWaitMinutes} min`]
+      : []),
+    ...(peakLabel ? [`Busiest hour: ${peakLabel}`] : []),
     `Booked for tomorrow: ${totals.bookedNextDay}`,
+    ...doctorLines.map((line) => `Doctor — ${line}`),
   ];
   return dispatchMail({
     clinicId: null,
     to: input.to,
     subject: `${singleLine(input.clinicName)} today: ${totals.done} seen, ${sym}${totals.collected.toLocaleString("en-IN")} collected`,
     template: "daily_summary",
-    html: `<p>Hello ${escapeHtml(input.name)},</p><p>Here is <strong>${escapeHtml(input.clinicName)}</strong> for ${escapeHtml(input.dateLabel)}.</p><ul>${lines.map((line) => `<li>${escapeHtml(line)}</li>`).join("")}</ul><p>You can turn this mail off in Settings.</p>`,
-    text: `${input.clinicName}, ${input.dateLabel}\n${lines.join("\n")}\nYou can turn this mail off in Settings.`,
+    html: `<p>Hello ${escapeHtml(input.name)},</p><p>Here is <strong>${escapeHtml(input.clinicName)}</strong> for ${escapeHtml(input.dateLabel)}.</p><ul>${lines.map((line) => `<li>${escapeHtml(line)}</li>`).join("")}</ul><p>You can turn this mail off in Settings → Messages.</p>`,
+    text: `${input.clinicName}, ${input.dateLabel}\n${lines.join("\n")}\nYou can turn this mail off in Settings → Messages.`,
     storeHtml: false,
   });
 }

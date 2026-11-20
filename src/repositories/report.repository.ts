@@ -13,6 +13,9 @@ type VisitRow = {
   consultationFee?: number | null;
   paymentStatus?: string | null;
   paymentMode?: string | null;
+  advancePaidInr?: number | null;
+  /** Present on diagnostic lab visits (sample booking payload). */
+  lab?: unknown | null;
   rescheduledToDate?: string | null;
   arrivedAt?: string | null;
   startedAt?: string | null;
@@ -83,9 +86,18 @@ export async function periodTotals(clinicId: string, fromDate: string, toDate: s
       doc.collected += fee;
       const mode = visit.paymentMode === "cash" || visit.paymentMode === "upi" || visit.paymentMode === "card" ? visit.paymentMode : "other";
       paymentModes[mode] += fee;
-    } else if (visit.paymentStatus === "pending" && fee > 0 && (visit.status === "done" || visit.status === "in_consultation" || visit.status === "arrived")) {
-      pending.count += 1;
-      pending.amount += fee;
+    } else if (visit.paymentStatus === "pending" && fee > 0) {
+      // OPD: only after the patient is in the clinic. Labs: unpaid bookings stay "booked" until collected.
+      const countable = visit.lab
+        ? visit.status !== "cancelled" && visit.status !== "no_show"
+        : visit.status === "done" || visit.status === "in_consultation" || visit.status === "arrived";
+      if (countable) {
+        const due = Math.max(0, fee - (visit.advancePaidInr ?? 0));
+        if (due > 0) {
+          pending.count += 1;
+          pending.amount += due;
+        }
+      }
     }
     if (visit.arrivedAt) hours.set(istHour(visit.arrivedAt), (hours.get(istHour(visit.arrivedAt)) ?? 0) + 1);
     const wait = minutesBetween(visit.arrivedAt, visit.startedAt);

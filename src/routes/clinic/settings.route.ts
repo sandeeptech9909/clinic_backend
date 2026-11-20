@@ -25,7 +25,13 @@ export function registerSettingsRoutes(app: AppInstance, controller: SettingsCon
           googleMapsUrl: optionalHttpUrl.nullable().optional(),
           googleReviewUrl: optionalHttpUrl.nullable().optional(),
           deskUpiVpa: z.string().max(320).nullable().optional(),
+          webBookingHoldEnabled: z.boolean().optional(),
+          webBookingHoldAmountInr: z.number().int().min(0).max(100_000).nullable().optional(),
           defaultWalkInPaymentStatus: z.enum(["free", "pending", "paid"]).optional(),
+          gstin: z.string().max(15).nullable().optional(),
+          legalName: z.string().max(120).nullable().optional(),
+          invoicePrefix: z.string().max(12).nullable().optional(),
+          gstRatePercent: z.number().min(0).max(28).nullable().optional(),
           operatingHours: z.string().max(200).nullable().optional(),
           clinicOpenTime: z.string().regex(/^\d{2}:\d{2}$/).optional(),
           clinicCloseTime: z.string().regex(/^\d{2}:\d{2}$/).optional(),
@@ -50,6 +56,47 @@ export function registerSettingsRoutes(app: AppInstance, controller: SettingsCon
       },
     },
     async (request) => controller.updateSettings(request.headers.authorization, request.body),
+  );
+
+  // Optional: clinic's own Razorpay so online advances settle to their account (not ClinicTurn).
+  app.put(
+    "/settings/razorpay",
+    {
+      schema: {
+        body: z.object({
+          keyId: z.string().trim().min(8).max(64),
+          /** Omit when already connected and only updating the webhook secret. */
+          keySecret: z.string().trim().min(20).max(128).nullable().optional(),
+          webhookSecret: z.string().trim().max(128).nullable().optional(),
+        }),
+        response: {
+          200: z.object({
+            connected: z.boolean(),
+            keyId: z.string().nullable(),
+            webhookConfigured: z.boolean(),
+            webhookUrl: z.string(),
+          }),
+        },
+      },
+    },
+    async (request) => controller.connectRazorpay(request.headers.authorization, request.body),
+  );
+
+  app.delete(
+    "/settings/razorpay",
+    {
+      schema: {
+        response: {
+          200: z.object({
+            connected: z.boolean(),
+            keyId: z.string().nullable(),
+            webhookConfigured: z.boolean(),
+            webhookUrl: z.string(),
+          }),
+        },
+      },
+    },
+    async (request) => controller.disconnectRazorpay(request.headers.authorization),
   );
 
   app.post(

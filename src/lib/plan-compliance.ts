@@ -72,6 +72,14 @@ export async function applyPlanCompliance(clinicId: string): Promise<PlanComplia
   if (!limits.allowDeskUpi && clinic.deskUpiVpa) {
     clinicPatch.deskUpiVpa = null;
   }
+  if (!limits.allowDeskUpi) {
+    if (clinic.webBookingHoldEnabled) clinicPatch.webBookingHoldEnabled = false;
+    if (clinic.razorpayKeyId || clinic.razorpayKeySecret || clinic.razorpayWebhookSecret) {
+      clinicPatch.razorpayKeyId = null;
+      clinicPatch.razorpayKeySecret = null;
+      clinicPatch.razorpayWebhookSecret = null;
+    }
+  }
 
   // Downgrade: keep the first N active seats (by name), deactivate the rest so booking limits apply.
   if (activeDoctors > limits.maxDoctors) {
@@ -88,6 +96,15 @@ export async function applyPlanCompliance(clinicId: string): Promise<PlanComplia
 
   if (Object.keys(clinicPatch).length > 0) {
     await updateClinic(clinicId, clinicPatch);
+  }
+
+  // Same-owner branches: always pull plan FROM primary onto siblings, then freeze extras over maxBranches.
+  try {
+    const { syncOrgPlanFromPrimary, enforceOrgBranchCap } = await import("./org-branches.ts");
+    await syncOrgPlanFromPrimary(clinicId);
+    await enforceOrgBranchCap(clinicId);
+  } catch {
+    // Branch sync must not undo doctor/WhatsApp compliance already applied.
   }
 
   return {

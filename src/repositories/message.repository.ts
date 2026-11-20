@@ -18,6 +18,8 @@ const IDEMPOTENT_LOGICAL = new Set([
   "refill_reminder",
   "your_turn",
   "booking_cancelled",
+  "visit_payment_due",
+  "payment_receipt",
 ]);
 
 /** Delay can be updated mid-day — replace queued/failed, allow a fresh notice after a prior send. */
@@ -426,6 +428,25 @@ export async function hasTemplate(appointmentId: string, template: string) {
     mongoOptions(),
   );
   return Boolean(row);
+}
+
+/**
+ * Advance online pay queues payment_receipt once. When the visit is later fully paid,
+ * drop that advance-only row so a full-amount receipt can use the same once-per-visit slot.
+ * Returns true when an advance receipt was cleared.
+ */
+export async function clearAdvancePaymentReceipt(appointmentId: string) {
+  const family = templateNameFamily("payment_receipt");
+  const messages = collection<MessageDoc>("messages");
+  const rows = await messages
+    .find({ appointmentId, template: { $in: family }, direction: "out" }, mongoOptions())
+    .toArray();
+  const advanceIds = rows
+    .filter((row) => (row.templateParams ?? []).some((param) => /\badvance\b/i.test(param)))
+    .map((row) => row._id);
+  if (advanceIds.length === 0) return false;
+  await messages.deleteMany({ _id: { $in: advanceIds } }, mongoOptions());
+  return true;
 }
 
 /** Automatic template messages waiting to send. Each will take a credit once Meta accepts it. */

@@ -70,7 +70,15 @@ export function registerLabRoutes(app: AppInstance, lab: LabService, actor: (hea
 
   app.put(
     "/lab/settings",
-    { schema: { body: z.object({ homeCharge: z.number().min(0).max(2000), freeAbove: z.number().min(0).max(100000).nullable() }) } },
+    {
+      schema: {
+        body: z.object({
+          homeCharge: z.number().min(0).max(2000),
+          freeAbove: z.number().min(0).max(100000).nullable(),
+          blockReportUntilPaid: z.boolean().optional().default(false),
+        }),
+      },
+    },
     async (request) => lab.saveSettings(await actor(request.headers.authorization), request.body),
   );
 
@@ -115,8 +123,33 @@ export function registerLabRoutes(app: AppInstance, lab: LabService, actor: (hea
   // No login: the signed, expiring link in the patient's WhatsApp is the key.
   app.get("/public/lab-report", { schema: { querystring: z.object({ t: z.string().min(10).max(600) }) } }, async (request, reply) => {
     await assertRateLimit(`lab-report:${clientIp(request)}`, 60, 60_000);
-    const report = await lab.reportByToken(request.query.t);
-    if (!report) return reply.status(404).send({ error: "This report link has expired or is not valid. Please ask the lab to send it again." });
+    const result = await lab.reportByToken(request.query.t);
+    if (!result) {
+      return reply.status(404).send({ error: "This report link has expired or is not valid. Please ask the lab to send it again." });
+    }
+    if (result.status === "unpaid") {
+      const esc = (value: string) =>
+        value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+      const amount = result.amountDue.toLocaleString("en-IN");
+      const payBtn = result.payUrl
+        ? `<p style="margin:24px 0 8px"><a href="${esc(result.payUrl)}" style="display:inline-block;background:#0f766e;color:#fff;text-decoration:none;padding:12px 20px;border-radius:10px;font-weight:600">Pay ₹${amount} online</a></p>
+           <p style="color:#5b6f6a;font-size:14px">After payment you return here and the report opens.</p>`
+        : `<p style="margin-top:20px;color:#5b6f6a;font-size:14px">Please pay at the lab desk, then open this link again.</p>`;
+      reply.header("Content-Type", "text/html; charset=utf-8");
+      reply.header("Cache-Control", "private, no-store");
+      reply.header("X-Robots-Tag", "noindex");
+      return reply.status(402).send(`<!doctype html>
+<html lang="en"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>Pay to download report</title></head>
+<body style="margin:0;font-family:system-ui,sans-serif;background:#f4f7f6;color:#102f2b">
+<main style="max-width:420px;margin:48px auto;padding:28px;background:#fff;border-radius:16px;box-shadow:0 8px 30px rgba(16,47,43,.08)">
+<h1 style="margin:0 0 8px;font-size:22px">Report ready — payment due</h1>
+<p style="margin:0;color:#5b6f6a;font-size:15px">${esc(result.clinicName)} has your report for ${esc(result.patientName)}.</p>
+<p style="margin:16px 0 0;font-size:28px;font-weight:700">₹${amount}</p>
+${payBtn}
+</main></body></html>`);
+    }
+    const report = result.report;
     reply.header("Content-Type", "application/pdf");
     reply.header("Content-Disposition", `inline; filename="${report.fileName.replace(/"/g, "")}"`);
     reply.header("Cache-Control", "private, no-store");

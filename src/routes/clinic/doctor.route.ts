@@ -93,6 +93,7 @@ export function registerDoctorRoutes(app: AppInstance, controller: DoctorControl
           registrationNumber: z.string().max(64).nullable().optional(),
           consultationFee: z.number().min(0).max(1_000_000).nullable().optional(),
           followUpFee: z.number().min(0).max(1_000_000).nullable().optional(),
+          payoutSharePercent: z.number().min(0).max(100).nullable().optional(),
           roomNumber: z.string().max(32).nullable().optional(),
           bio: z.string().max(1000).nullable().optional(),
           photoUrl: optionalHttpUrl.nullable().optional(),
