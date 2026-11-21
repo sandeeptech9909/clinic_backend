@@ -130,8 +130,8 @@ export type PlanLimits = {
 /** Default monthly prices. The live prices are in the pricing store (Admin → Pricing). */
 export const PLAN_PRICES: Record<ClinicPlan, { INR: number }> = {
   starter: { INR: 2499 },
-  pro: { INR: 5499 },
-  enterprise: { INR: 9999 },
+  pro: { INR: 4499 },
+  enterprise: { INR: 8999 },
 };
 
 export const PLAN_LIMITS: Record<ClinicPlan, PlanLimits> = {
@@ -208,8 +208,8 @@ export const PLAN_LIMITS: Record<ClinicPlan, PlanLimits> = {
 /** Default yearly totals. The live prices are in the pricing store (Admin → Pricing). */
 export const PLAN_ANNUAL_PRICES: Record<ClinicPlan, { INR: number }> = {
   starter: { INR: 25188 },
-  pro: { INR: 53988 },
-  enterprise: { INR: 95988 },
+  pro: { INR: 41988 },
+  enterprise: { INR: 83988 },
 };
 
 export function planPeriodPrice(plan: ClinicPlan, currency: ClinicCurrency, months: BillingPeriodMonths): number {

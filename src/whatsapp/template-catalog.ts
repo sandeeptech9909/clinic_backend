@@ -239,7 +239,7 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
       "*Payment receipt*",
       "",
       "Hello {{1}},",
-      "Payment of {{2}} at {{3}} is recorded (token {{4}}).",
+      "Payment of {{2}} at {{3}} is recorded (queue number {{4}}).",
       "",
       "Open your receipt: {{5}}",
       "",
