@@ -26,6 +26,8 @@ export const templateStatusRowSchema = z.object({
   nextStatus: z.string().nullable(),
   nextButtons: z.array(z.string()),
   nextSample: z.string().nullable(),
+  liveSample: z.string(),
+  liveButtons: z.array(z.string()),
   canActivateNext: z.boolean(),
   hasNext: z.boolean(),
 });

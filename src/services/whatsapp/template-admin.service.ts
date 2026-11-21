@@ -71,6 +71,8 @@ export type TemplateStatusRow = {
   nextStatus: string | null;
   nextButtons: string[];
   nextSample: string | null;
+  liveSample: string;
+  liveButtons: string[];
   /** True when next exists on Meta as APPROVED and can become live. */
   canActivateNext: boolean;
   hasNext: boolean;
@@ -311,6 +313,9 @@ function toRow(
     nextStatus: next ? nextHit?.status ?? "NOT_SUBMITTED" : null,
     nextButtons: (next?.buttons ?? []).map((button) => button.text),
     nextSample: next ? renderTemplate(next.metaName, next.examples) : null,
+    // The live version's text too, so the admin can compare both whichever one is sending.
+    liveSample: renderTemplate(live.metaName, live.examples),
+    liveButtons: (live.buttons ?? []).map((button) => button.text),
     canActivateNext: Boolean(next && nextHit?.status === "APPROVED"),
     hasNext: Boolean(next),
   };
