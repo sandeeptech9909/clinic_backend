@@ -1,4 +1,4 @@
-import { PLAN_LIMITS } from "../../domain.ts";
+import { PLAN_LIMITS, planLimitsFor } from "../../domain.ts";
 type Messages = ReturnType<typeof botText>;
 import { recordConsent } from "../clinic/patient-privacy.service.ts";
 import {
@@ -43,7 +43,7 @@ import {
 import { findConversation, findConversationByPhone, saveConversation, saveConversationLanguage } from "../../repositories/conversation.repository.ts";
 import { findDoctor, findLeave, listDoctors } from "../../repositories/doctor.repository.ts";
 import { findPatientsByPhone, hasMessagingOptOut, setMessagingOptOut } from "../../repositories/patient.repository.ts";
-import { claimInbound, latestSenderClinic, releaseInbound } from "../../repositories/message.repository.ts";
+import { appointmentForSentMessage, claimInbound, latestSenderClinic, releaseInbound } from "../../repositories/message.repository.ts";
 import { slotStartMinutes, type createBookingService } from "../clinic/booking.service.ts";
 import type { NotificationService } from "./notification.service.ts";
 
@@ -80,7 +80,7 @@ export function createBotService(booking: BookingService, notifications: Notific
       phoneInput: string,
       text: string,
       waMessageId: string,
-      metadata?: { phoneNumberId?: string; displayPhoneNumber?: string; label?: string },
+      metadata?: { phoneNumberId?: string; displayPhoneNumber?: string; label?: string; replyTo?: string },
       kind: string = "text",
     ) {
       let phone: string;
@@ -111,7 +111,7 @@ export function createBotService(booking: BookingService, notifications: Notific
         // desk and answered, and the conversation state is left as it was.
         let reply: BotReply;
         if (kind === "text") {
-          reply = await replyFor(booking, clinic, phone, text.trim().slice(0, 500));
+          reply = await replyFor(booking, clinic, phone, await buttonForVisit(clinic.id, phone, text.trim().slice(0, 500), metadata?.replyTo));
         } else {
           const lang = await conversationLanguage(clinic.id, phone);
           reply = withActions(lang, botText(lang).textOnly, ["book", "status", "help"]);
@@ -135,6 +135,18 @@ export function createBotService(booking: BookingService, notifications: Notific
       }
     },
   };
+}
+
+/**
+ * "Change date or time" tapped on one visit's message means that visit. Without this, a family phone
+ * with several visits got a list of all of them, though the patient had already picked one.
+ */
+async function buttonForVisit(clinicId: string, phone: string, text: string, replyTo: string | undefined): Promise<string> {
+  if (!replyTo || botKeyword(text) !== "change") return text;
+  const appointmentId = await appointmentForSentMessage(clinicId, replyTo);
+  if (!appointmentId) return text;
+  const visit = (await activeForClinic(clinicId, phone)).find((row) => row.id === appointmentId);
+  return visit ? `do:change:${visit.id}` : text;
 }
 
 /** A "BOOK code" for a clinic that does not exist: answer that, never route to some other clinic. */
@@ -426,13 +438,13 @@ async function faqFor(
 /** A happy patient is asked for a public review; an unhappy one reaches the desk privately. */
 async function ratingReply(clinic: ClinicRecord, phone: string, happy: boolean, rating: string, lang: BotLanguage): Promise<BotReply> {
   if (happy) {
-    const reviewUrl = PLAN_LIMITS[clinic.plan || "starter"].allowGoogleReview ? clinic.googleReviewUrl : null;
+    const reviewUrl = planLimitsFor(clinic).allowGoogleReview ? clinic.googleReviewUrl : null;
     if (reviewUrl) {
       return `*Thank you for your rating* 🌟\n\nWe are glad your visit went well. Could you spare 15 seconds to share a review on Google? It helps other patients find ${clinic.name}.\n\n${reviewUrl}`;
     }
     return `*Thank you for your rating* 🌟\n\nWe truly appreciate your trust. Wishing you and your family good health.`;
   }
-  const canForward = PLAN_LIMITS[clinic.plan || "starter"].allowStaffInbox;
+  const canForward = planLimitsFor(clinic).allowStaffInbox;
   if (canForward) await forwardLowRating(clinic, phone, rating);
   const followUp = canForward
     ? `Your feedback has been shared with the ${clinic.name} team, and they may reach out to understand what went wrong.`
@@ -1468,7 +1480,7 @@ async function doctorsListReply(clinic: ClinicRecord) {
 }
 
 async function reviewReply(clinic: ClinicRecord) {
-  const allowReview = PLAN_LIMITS[clinic.plan || "starter"].allowGoogleReview;
+  const allowReview = planLimitsFor(clinic).allowGoogleReview;
   const parts: string[] = [`⭐ *Rate & Review ${clinic.name}:*`];
   parts.push("\nHow was your recent consultation? Reply *5* for Excellent or *1 to 3* for Private Feedback.");
   if (allowReview && clinic.googleReviewUrl) {

@@ -1,5 +1,5 @@
 import { AppError } from "../../lib/errors.ts";
-import { PLAN_LIMITS } from "../../domain.ts";
+import { PLAN_LIMITS, planLimitsFor } from "../../domain.ts";
 import { clinicBookingLink, clinicBookingPageUrl } from "../../lib/booking-link.ts";
 import { isTrialExpired } from "../../lib/subscription.ts";
 import { findClinicBySlug, type ClinicRecord } from "../../repositories/clinic.repository.ts";
@@ -105,7 +105,7 @@ export function createPublicBookingService(
         // A lab offers its two counters; home collection only on plans that include it.
         doctors:
           clinic.kind === "lab"
-            ? withDays.filter((row) => row.labCounter && (row.labCounter !== "home" || PLAN_LIMITS[clinic.plan || "starter"].allowHomeCollection))
+            ? withDays.filter((row) => row.labCounter && (row.labCounter !== "home" || planLimitsFor(clinic).allowHomeCollection))
             : withDays,
         // A lab's test menu: what each costs, how to prepare, and whether it can be done at home.
         tests: clinic.kind === "lab" && !reason ? publicTests(await listLabTests(clinic.id)) : [],
@@ -216,7 +216,7 @@ export function createPublicBookingService(
         Boolean(clinic.deskUpiVpa) || clinicHasRazorpay(clinic);
       const holdOn =
         clinic.webBookingHoldEnabled === true &&
-        PLAN_LIMITS[clinic.plan || "starter"].allowDeskUpi &&
+        planLimitsFor(clinic).allowDeskUpi &&
         canCollect;
       const doctor = holdOn && !labVisit ? await findDoctor(clinic.id, input.doctorId) : null;
       const holdAmount = holdOn

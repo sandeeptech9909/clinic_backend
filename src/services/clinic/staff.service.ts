@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { PLAN_LIMITS, type StaffRecord } from "../../domain.ts";
+import { PLAN_LIMITS, type StaffRecord, planLimitsFor } from "../../domain.ts";
 import { clinicOf } from "../../lib/access.ts";
 import { AppError } from "../../lib/errors.ts";
 import { hashPassword, temporaryPassword } from "../../lib/password.ts";
@@ -65,7 +65,7 @@ export function createStaffService() {
       if (clinic.status && clinic.status !== "active") {
         throw new AppError(403, `Clinic is currently ${clinic.status}. New reception logins are blocked.`);
       }
-      const limits = PLAN_LIMITS[clinic.plan || "starter"];
+      const limits = planLimitsFor(clinic);
       if (role === "collector" && clinic.kind !== "lab") throw new AppError(400, "Collector logins are for labs.");
       if (role === "collector" && !limits.allowHomeCollection) throw new AppError(400, "Collector logins come with home collection on Pro.");
       if (role === "collector") {
@@ -74,11 +74,16 @@ export function createStaffService() {
           throw new AppError(400, `Your plan includes ${limits.maxCollectors} collector logins. Move to Enterprise for more.`);
         }
       }
-      if (!limits.allowReceptionistLogins) {
-        throw new AppError(
-          400,
-          "Starter includes one doctor and no receptionist login. Move to Pro to add reception staff.",
-        );
+      if (role === "receptionist") {
+        const reception = (await listClinicStaff(clinicId)).filter((person) => person.role === "receptionist").length;
+        if (reception >= limits.maxReceptionists) {
+          throw new AppError(
+            400,
+            `Your ${limits.label} plan includes ${limits.maxReceptionists} reception login${limits.maxReceptionists === 1 ? "" : "s"}. ${
+              clinicPlanUpgradeHint(clinic.plan || "starter")
+            }`,
+          );
+        }
       }
       // The same rules as the owner's password: a reception login can see every patient.
       const weak = clinicPasswordError(input.password);
@@ -97,4 +102,10 @@ export function createStaffService() {
       return { id, name: input.name.trim(), email, role };
     },
   };
+}
+
+function clinicPlanUpgradeHint(plan: string) {
+  if (plan === "starter") return "Move to Pro for up to 5.";
+  if (plan === "pro") return "Move to Enterprise for up to 20.";
+  return "Remove one in Team to add another.";
 }

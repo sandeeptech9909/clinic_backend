@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { PLAN_LIMITS } from "../../domain.ts";
+import { PLAN_LIMITS, planLimitsFor } from "../../domain.ts";
 import { findClinicById } from "../../repositories/clinic.repository.ts";
 import { hasOpenDoctorAlert, insertInboxItem, type InboxType } from "../../repositories/inbox.repository.ts";
 
@@ -23,7 +23,7 @@ export async function pushClinicInbox(input: {
 }): Promise<void> {
   try {
     const clinic = await findClinicById(input.clinicId);
-    if (!clinic || !PLAN_LIMITS[clinic.plan || "starter"].allowStaffInbox) return;
+    if (!clinic || !planLimitsFor(clinic).allowStaffInbox) return;
     await insertInboxItem({
       id: randomUUID(),
       audience: "clinic",

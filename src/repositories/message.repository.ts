@@ -20,6 +20,11 @@ const IDEMPOTENT_LOGICAL = new Set([
   "booking_cancelled",
   "visit_payment_due",
   "payment_receipt",
+  // A lab's twins of the above.
+  "lab_visit_booked",
+  "lab_payment_due",
+  "lab_payment_receipt",
+  "lab_closed_notice",
 ]);
 
 /** Delay can be updated mid-day — replace queued/failed, allow a fresh notice after a prior send. */
@@ -507,4 +512,10 @@ export async function latestSenderClinic(phone: string) {
     .limit(1)
     .next();
   return row?.clinicId;
+}
+
+/** The visit a sent message was about, found by WhatsApp's message id (a tapped button replies to it). */
+export async function appointmentForSentMessage(clinicId: string, waMessageId: string): Promise<string | null> {
+  const row = await collection<MessageDoc>("messages").findOne({ clinicId, waMessageId, direction: "out" }, mongoOptions());
+  return row?.appointmentId ?? null;
 }

@@ -6,6 +6,8 @@ export type WhatsAppInbound = {
   label?: string;
   /** "text" for anything the bot can read (typed text, a tapped button or list row). */
   kind?: InboundKind;
+  /** The message a tapped template button belongs to (Meta's context.id), so the bot knows which visit it was about. */
+  replyTo?: string;
   phoneNumberId?: string;
   displayPhoneNumber?: string;
 };
@@ -112,11 +114,16 @@ function collect(value: unknown, messages: WhatsAppInbound[], statuses: WhatsApp
       const media = body ? undefined : mediaKind(message);
       if (!body && !media) continue;
       const label = tappedTitle(message);
+      const replyTo =
+        "context" in message && message.context && typeof message.context === "object" && "id" in message.context && typeof message.context.id === "string"
+          ? message.context.id
+          : undefined;
       messages.push({
         id: message.id,
         from: message.from,
         text: { body: body ?? MEDIA_LABELS[media ?? "other"] },
         ...(label && label !== body ? { label } : {}),
+        ...(replyTo ? { replyTo } : {}),
         kind: media ?? "text",
         phoneNumberId,
         displayPhoneNumber,

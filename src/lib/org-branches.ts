@@ -1,4 +1,4 @@
-import { PLAN_LIMITS } from "../domain.ts";
+import { PLAN_LIMITS, planLimitsFor } from "../domain.ts";
 import {
   findClinicById,
   listClinicsByOrgId,
@@ -47,7 +47,7 @@ export async function enforceOrgBranchCap(clinicId: string) {
   const org = await resolveOrg(clinicId);
   if (!org) return;
   const { primary, branches } = org;
-  const max = PLAN_LIMITS[primary.plan || "starter"].maxBranches;
+  const max = planLimitsFor(primary).maxBranches;
   const ordered = [...branches].sort((a, b) => {
     if (a.orgPrimary && !b.orgPrimary) return -1;
     if (!a.orgPrimary && b.orgPrimary) return 1;

@@ -1,3 +1,4 @@
+import { canRunDesk } from "../../domain.ts";
 import { AppError } from "../../lib/errors.ts";
 import { clinicOf } from "../../lib/access.ts";
 import type { StaffRecord } from "../../domain.ts";
@@ -19,7 +20,7 @@ export function cleanExternalReferral(input: { name: string; phone?: string | nu
 export function createReferralService() {
   return {
     async setReferral(staff: StaffRecord, appointmentId: string, input: { name: string; phone?: string | null }) {
-      if (staff.role === "doctor") throw new AppError(403, "Reception or the owner can set the referring doctor.");
+      if (!canRunDesk(staff)) throw new AppError(403, "Reception or the owner can set the referring doctor.");
       const clinic = await findClinicById(clinicOf(staff));
       if (clinic?.kind === "lab") {
         throw new AppError(400, "Lab referrals are managed on the lab visit, not the OPD referral ledger.");

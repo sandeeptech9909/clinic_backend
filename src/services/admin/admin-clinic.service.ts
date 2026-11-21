@@ -7,8 +7,7 @@ import {
   type BillingPeriodMonths,
   type ClinicPlan,
   type ClinicStatus,
-  type StaffRecord,
-} from "../../domain.ts";
+  type StaffRecord, planLimitsFor } from "../../domain.ts";
 import { isDuplicateKey, transaction } from "../../db/database.ts";
 import { AppError } from "../../lib/errors.ts";
 import { applyPlanCompliance } from "../../lib/plan-compliance.ts";
@@ -153,8 +152,7 @@ export function createAdminClinicService(doctors?: ReturnType<typeof createDocto
       const clinic = await findClinicById(clinicId);
       if (!clinic) throw new AppError(404, "Clinic not found");
       const currentDoctors = await listDoctors(clinicId);
-      const plan = clinic.plan || "starter";
-      const limits = PLAN_LIMITS[plan];
+      const limits = planLimitsFor(clinic);
       if (currentDoctors.length >= limits.maxDoctors) {
         throw new AppError(
           400,
@@ -404,7 +402,7 @@ export function createAdminClinicService(doctors?: ReturnType<typeof createDocto
       if ((planChanged || renewing) && (input.billingMonths === undefined || !isBillingPeriodMonths(input.billingMonths))) {
         throw new AppError(400, "Pick a billing period — 1 month or 1 year — when approving or changing a plan.");
       }
-      const planLimits = PLAN_LIMITS[nextPlan];
+      const planLimits = planLimitsFor({ plan: nextPlan, kind: existingClinic.kind });
       let finalWaChannel = input.whatsappChannelType;
       if (!planLimits.allowDedicatedWhatsApp) {
         finalWaChannel = "shared";
@@ -652,7 +650,7 @@ export function createAdminClinicService(doctors?: ReturnType<typeof createDocto
       }
       if (input.isActive && !doc.isActive) {
         const clinic = await findClinicById(clinicId);
-        const limits = PLAN_LIMITS[clinic?.plan || "starter"];
+        const limits = planLimitsFor(clinic);
         const currentDoctors = await listDoctors(clinicId);
         const activeCount = currentDoctors.filter((d) => d.isActive).length;
         if (activeCount >= limits.maxDoctors) {
@@ -703,8 +701,12 @@ export function createAdminClinicService(doctors?: ReturnType<typeof createDocto
       requireSuperadmin(staff);
       const clinic = await findClinicById(clinicId);
       if (!clinic) throw new AppError(404, "Clinic not found");
-      if (input.role === "receptionist" && !PLAN_LIMITS[clinic.plan || "starter"].allowReceptionistLogins) {
-        throw new AppError(400, "Starter includes one doctor and no receptionist login. Move the clinic to Pro first.");
+      if (input.role === "receptionist") {
+        const limits = planLimitsFor(clinic);
+        const reception = (await listClinicStaff(clinic.id)).filter((person) => person.role === "receptionist").length;
+        if (reception >= limits.maxReceptionists) {
+          throw new AppError(400, `The ${limits.label} plan includes ${limits.maxReceptionists} reception login(s). Move the clinic to a bigger plan first.`);
+        }
       }
       if (input.password.length < 8) throw new AppError(400, "Password needs at least 8 characters");
       const email = input.email.trim().toLowerCase();
@@ -715,7 +717,7 @@ export function createAdminClinicService(doctors?: ReturnType<typeof createDocto
           let doctorId: string | null = null;
           if (input.role === "doctor") {
             const clinic = await findClinicById(clinicId);
-            const limits = PLAN_LIMITS[clinic?.plan || "starter"];
+            const limits = planLimitsFor(clinic);
             const currentDoctors = await listDoctors(clinicId);
             if (currentDoctors.length >= limits.maxDoctors) {
               throw new AppError(

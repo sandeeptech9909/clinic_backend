@@ -21,6 +21,7 @@ export function createWhatsAppController(
         displayPhoneNumber?: string;
         label?: string;
         kind?: string;
+        replyTo?: string;
       }>;
       statuses?: Array<{
         id: string;
@@ -38,6 +39,7 @@ export function createWhatsAppController(
             phoneNumberId: message.phoneNumberId,
             displayPhoneNumber: message.displayPhoneNumber,
             label: message.label,
+            replyTo: message.replyTo,
           }, message.kind ?? "text"),
         );
       }

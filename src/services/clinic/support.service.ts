@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { PLAN_LIMITS, type StaffRecord } from "../../domain.ts";
+import { PLAN_LIMITS, type StaffRecord, canRunDesk, planLimitsFor } from "../../domain.ts";
 import { clinicOf } from "../../lib/access.ts";
 import { AppError } from "../../lib/errors.ts";
 import { assertRateLimit } from "../../lib/rate-limit.ts";
@@ -29,7 +29,7 @@ function publicTicket(ticket: SupportTicket) {
 }
 
 async function requireDesk(staff: StaffRecord) {
-  if (staff.role === "doctor") throw new AppError(403, "Reception or the owner can open support");
+  if (!canRunDesk(staff)) throw new AppError(403, "Reception or the owner can open support");
   return clinicOf(staff);
 }
 
@@ -37,7 +37,7 @@ async function requireEnterprise(staff: StaffRecord) {
   const clinicId = await requireDesk(staff);
   const clinic = await findClinicById(clinicId);
   if (!clinic) throw new AppError(404, "Clinic not found");
-  if (!PLAN_LIMITS[clinic.plan || "starter"].allowPrioritySupport) {
+  if (!planLimitsFor(clinic).allowPrioritySupport) {
     throw new AppError(403, "Priority support is included on the Enterprise plan.");
   }
   return { clinicId, clinic };
@@ -49,7 +49,7 @@ export function createSupportService() {
       const clinicId = await requireDesk(staff);
       const clinic = await findClinicById(clinicId);
       if (!clinic) throw new AppError(404, "Clinic not found");
-      if (!PLAN_LIMITS[clinic.plan || "starter"].allowPrioritySupport) {
+      if (!planLimitsFor(clinic).allowPrioritySupport) {
         throw new AppError(403, "Priority support is included on the Enterprise plan.");
       }
       const tickets = await listSupportTicketsForClinic(clinicId);

@@ -8,6 +8,8 @@ import {
   PLAN_ANNUAL_PRICES,
   PLAN_LIMITS,
   PLAN_PRICES,
+  defaultPlanSeats,
+  setSavedPlanSeats,
   type BillingPeriodMonths,
   type ClinicPlan,
   type CreditPackId,
@@ -32,7 +34,7 @@ export const DEFAULT_PRICING: PricingRecord = {
   plans: Object.fromEntries(
     PLANS.map((plan) => [
       plan,
-      { monthly: PLAN_PRICES[plan].INR, annual: PLAN_ANNUAL_PRICES[plan].INR, messages: PLAN_LIMITS[plan].monthlyMessageCredits },
+      { monthly: PLAN_PRICES[plan].INR, annual: PLAN_ANNUAL_PRICES[plan].INR, messages: PLAN_LIMITS[plan].monthlyMessageCredits, ...defaultPlanSeats("clinic", plan) },
     ]),
   ) as PricingRecord["plans"],
   packs: CREDIT_PACKS.map((pack) => ({ ...pack })),
@@ -41,7 +43,13 @@ export const DEFAULT_PRICING: PricingRecord = {
   updatedBy: null,
 };
 // Labs start on the clinic prices until Admin → Pricing sets their own.
-DEFAULT_PRICING.labPlans = Object.fromEntries(PLANS.map((plan) => [plan, { ...DEFAULT_PRICING.plans[plan] }])) as PricingRecord["plans"];
+DEFAULT_PRICING.labPlans = Object.fromEntries(
+  PLANS.map((plan) => [plan, { ...DEFAULT_PRICING.plans[plan], ...defaultPlanSeats("lab", plan) }]),
+) as PricingRecord["plans"];
+
+const SEAT_KEYS = ["doctors", "reception", "collectors", "branches"] as const;
+const seatsOf = (row: Partial<PricingRecord["plans"][ClinicPlan]> | undefined) =>
+  Object.fromEntries(SEAT_KEYS.filter((key) => typeof row?.[key] === "number").map((key) => [key, row![key]]));
 
 /** The plans a clinic or a lab pays for. */
 export function plansFor(pricing: PricingRecord, kind: "clinic" | "lab" | null | undefined): PricingRecord["plans"] {
@@ -61,8 +69,18 @@ export async function currentPricing(): Promise<PricingRecord> {
     ? {
         plans: Object.fromEntries(PLANS.map((plan) => [plan, { ...DEFAULT_PRICING.plans[plan], ...stored.plans?.[plan] }])) as PricingRecord["plans"],
         // A lab price not set yet follows the clinic price for that plan.
+        // Lab seats never follow the clinic's: a lab has its own defaults.
         labPlans: Object.fromEntries(
-          PLANS.map((plan) => [plan, { ...DEFAULT_PRICING.plans[plan], ...stored.plans?.[plan], ...stored.labPlans?.[plan] }]),
+          PLANS.map((plan) => [
+            plan,
+            {
+              ...DEFAULT_PRICING.plans[plan],
+              ...stored.plans?.[plan],
+              ...stored.labPlans?.[plan],
+              ...defaultPlanSeats("lab", plan),
+              ...seatsOf(stored.labPlans?.[plan]),
+            },
+          ]),
         ) as PricingRecord["plans"],
         packs: DEFAULT_PRICING.packs.map((pack) => ({ ...pack, ...stored.packs?.find((row) => row.id === pack.id), id: pack.id })),
         marketingCredits: stored.marketingCredits ?? DEFAULT_PRICING.marketingCredits,
@@ -71,6 +89,11 @@ export async function currentPricing(): Promise<PricingRecord> {
       }
     : DEFAULT_PRICING;
   cached = { at: Date.now(), value };
+  // Every seat check reads these synchronously (planLimitsFor), so hand them over with the prices.
+  setSavedPlanSeats({
+    clinic: Object.fromEntries(PLANS.map((plan) => [plan, seatsOf(value.plans[plan])])),
+    lab: Object.fromEntries(PLANS.map((plan) => [plan, seatsOf(value.labPlans?.[plan])])),
+  });
   return value;
 }
 
@@ -181,6 +204,8 @@ export function createPricingService() {
           const row = list[plan];
           if (!row) throw new AppError(400, `Missing ${who} ${plan} prices`);
           if (row.annual > row.monthly * 12) throw new AppError(400, `The yearly ${who} ${plan} price is more than 12 months`);
+          if (row.doctors !== undefined && who === "clinic" && row.doctors < 1) throw new AppError(400, `Clinic ${plan} needs at least 1 doctor`);
+          if (row.branches !== undefined && row.branches < 1) throw new AppError(400, `${who === "lab" ? "Lab" : "Clinic"} ${plan} needs at least 1 branch`);
         }
         if (list.starter.monthly > list.pro.monthly || list.pro.monthly > list.enterprise.monthly) {
           throw new AppError(400, `${who === "lab" ? "Lab plans" : "Plans"} must cost more as they grow: Starter ≤ Pro ≤ Enterprise`);

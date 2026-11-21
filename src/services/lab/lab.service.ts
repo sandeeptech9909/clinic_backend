@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { effectiveAutomation, isDeskModeAllowed, PLAN_LIMITS, type PaymentMode, type StaffRecord } from "../../domain.ts";
+import { effectiveAutomation, isDeskModeAllowed, PLAN_LIMITS, type PaymentMode, type StaffRecord, canRunDesk, planLimitsFor } from "../../domain.ts";
 import { listClinicStaff } from "../../repositories/staff.repository.ts";
 import { clinicOf } from "../../lib/access.ts";
 import { formatClinicDate, getClinicToday, isValidIsoDate } from "../../lib/dates.ts";
@@ -103,7 +103,7 @@ function priced(lab: LabVisit) {
 
 /** A lab's desk and its collectors. A collector only ever reaches the visits it is sent on. */
 async function labForCollector(staff: StaffRecord) {
-  if (staff.role !== "owner" && staff.role !== "receptionist" && staff.role !== "collector") throw new AppError(403, "This is for the lab's team.");
+  if (!canRunDesk(staff) && staff.role !== "collector") throw new AppError(403, "This is for the lab's team.");
   const clinic = await findClinicById(clinicOf(staff));
   if (!clinic) throw new AppError(404, "Lab not found");
   if (clinic.kind !== "lab") throw new AppError(403, "This is for labs on ClinicTurn.");
@@ -117,7 +117,7 @@ function assertOwnVisit(staff: StaffRecord, lab: LabVisit | null) {
 
 /** Labs only: reception and the owner run the lab desk. */
 async function labFor(staff: StaffRecord) {
-  if (staff.role !== "owner" && staff.role !== "receptionist") throw new AppError(403, "The lab desk is for the lab's owner and reception.");
+  if (!canRunDesk(staff)) throw new AppError(403, "The lab desk is for the lab's owner and reception.");
   const clinic = await findClinicById(clinicOf(staff));
   if (!clinic) throw new AppError(404, "Lab not found");
   if (clinic.kind !== "lab") throw new AppError(403, "This is for labs on ClinicTurn.");
@@ -444,7 +444,7 @@ export function createLabService(notifications: NotificationService, secret: str
         params: [visit.patientName.split(" ")[0] ?? visit.patientName, testNames(lab), clinic.name, reportLink(reportId)],
       });
       // With the report in hand, a review request (Pro and up, when the lab has a review link).
-      if (PLAN_LIMITS[clinic.plan || "starter"].allowGoogleReview && clinic.googleReviewUrl) {
+      if (planLimitsFor(clinic).allowGoogleReview && clinic.googleReviewUrl) {
         await notifications.queueTemplate({
           clinicId: clinic.id,
           appointmentId,
@@ -468,7 +468,7 @@ export function createLabService(notifications: NotificationService, secret: str
     /** Sends a staff member for a home collection (or clears it). Pro and Enterprise. */
     async assign(staff: StaffRecord, appointmentId: string, staffId: string | null) {
       const clinic = await labFor(staff);
-      if (!PLAN_LIMITS[clinic.plan || "starter"].allowHomeCollection) throw new AppError(403, "Home collection is part of the Pro plan.");
+      if (!planLimitsFor(clinic).allowHomeCollection) throw new AppError(403, "Home collection is part of the Pro plan.");
       const lab = await findLabVisit(clinic.id, appointmentId);
       if (!lab) throw new AppError(404, "Lab visit not found");
       if (lab.collection !== "home") throw new AppError(400, "Only home collections are assigned to a collector.");
@@ -669,7 +669,7 @@ export function createLabService(notifications: NotificationService, secret: str
         if (twice) throw new AppError(400, `${twice.name} is already in ${pack.name}. Remove one of them.`);
       }
       let address: LabVisit["address"] = null;
-      if (input.collection === "home" && !PLAN_LIMITS[clinic.plan || "starter"].allowHomeCollection) {
+      if (input.collection === "home" && !planLimitsFor(clinic).allowHomeCollection) {
         throw new AppError(400, "This lab does not offer home collection yet. Please choose a lab visit.");
       }
       if (input.collection === "home") {

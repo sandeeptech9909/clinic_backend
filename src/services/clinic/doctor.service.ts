@@ -1,6 +1,6 @@
 import { cachedRead } from "../../lib/sync-cache.ts";
 import { transaction } from "../../db/database.ts";
-import { PLAN_LIMITS, type StaffRecord } from "../../domain.ts";
+import { PLAN_LIMITS, type StaffRecord, planLimitsFor } from "../../domain.ts";
 import { clinicOf } from "../../lib/access.ts";
 import { AppError } from "../../lib/errors.ts";
 import { hashPassword, temporaryPassword } from "../../lib/password.ts";
@@ -81,8 +81,7 @@ export function createDoctorService(notifications: NotificationService) {
       if (clinic?.kind === "lab") throw new AppError(400, "Labs do not add doctors. Add reception or collector logins in Team.");
       // A lab's collection counters are not doctor seats.
       const currentDoctors = (await listDoctors(clinicId)).filter((row) => !row.labCounter);
-      const plan = clinic?.plan || "starter";
-      const limits = PLAN_LIMITS[plan];
+      const limits = planLimitsFor(clinic);
 
       // NOTE: creation counts every doctor, while activation/enforcement count active doctors only.
       // Which one is intended is a business decision, so the existing behaviour is kept.
@@ -168,7 +167,7 @@ export function createDoctorService(notifications: NotificationService) {
       assertOwner(staff);
       const clinicId = clinicOf(staff);
       const clinic = await findClinicById(clinicId);
-      const limits = PLAN_LIMITS[clinic?.plan || "starter"];
+      const limits = planLimitsFor(clinic);
       const doctors = await listDoctors(clinicId);
       const uniqueIds = [...new Set(keepActiveIds.map((id) => id.trim()).filter(Boolean))];
 
@@ -231,7 +230,7 @@ export function createDoctorService(notifications: NotificationService) {
       const existingDoc = await findDoctor(clinicId, doctorId);
       if (!existingDoc) throw new AppError(404, "Doctor not found");
       const clinic = await findClinicById(clinicId);
-      const limits = PLAN_LIMITS[clinic?.plan || "starter"];
+      const limits = planLimitsFor(clinic);
       // Only the owner puts a doctor on or off the roster; a doctor editing their profile keeps
       // whatever the owner chose (otherwise a removed doctor could switch themselves back on).
       const isActive = staff.role === "owner" ? input.isActive : existingDoc.isActive;
@@ -267,7 +266,7 @@ export function createDoctorService(notifications: NotificationService) {
         if (staff.role !== "owner") {
           throw new AppError(403, "Only the owner can set doctor payout share.");
         }
-        const limits = PLAN_LIMITS[clinic?.plan || "starter"];
+        const limits = planLimitsFor(clinic);
         if (!limits.allowReportsCsv) {
           throw new AppError(403, "Doctor payout share needs the Enterprise plan.");
         }

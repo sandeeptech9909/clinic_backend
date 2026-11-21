@@ -1,7 +1,16 @@
 import { collection, mongoOptions } from "../db/database.ts";
 import type { ClinicPlan, CreditPackId } from "../domain.ts";
 
-export type PlanPrice = { monthly: number; annual: number; messages: number };
+export type PlanPrice = {
+  monthly: number;
+  annual: number;
+  messages: number;
+  /** Seats on this plan, set in Admin → Pricing. Missing: the code defaults (PLAN_LIMITS / LAB_PLAN_LIMITS). */
+  doctors?: number;
+  reception?: number;
+  collectors?: number;
+  branches?: number;
+};
 
 export type PricingRecord = {
   plans: Record<ClinicPlan, PlanPrice>;

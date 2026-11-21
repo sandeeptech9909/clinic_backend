@@ -1,3 +1,4 @@
+import { canRunDesk } from "../../domain.ts";
 import type { Env } from "../../config/env.ts";
 import { saveTemplateCategories } from "../../repositories/pricing.repository.ts";
 import {
@@ -28,6 +29,7 @@ import {
   outreachFlagOn,
   SUBMIT_LANGUAGE,
   TEMPLATE_CATALOG,
+  templateAudience,
   templatesForKind,
   TEMPLATE_LANGUAGES,
   templateLintErrors,
@@ -45,6 +47,8 @@ export type TemplateStatusRow = {
   language: string;
   category: string;
   mustHave: boolean;
+  /** Clinic, lab, or both: the admin submits each set on its own. */
+  audience: "clinic" | "lab" | "both";
   outreach: boolean;
   trigger: string;
   group: TemplateGroup;
@@ -156,7 +160,7 @@ export function createTemplateAdminService(env: Env) {
     },
 
     async listForClinic(staff: StaffRecord) {
-      if ((staff.role !== "owner" && staff.role !== "receptionist") || !staff.clinicId) {
+      if (!canRunDesk(staff) || !staff.clinicId) {
         throw new AppError(403, "Only the clinic owner or reception can view WhatsApp templates");
       }
       const clinic = await findClinicById(staff.clinicId);
@@ -282,6 +286,7 @@ function toRow(
     language: activeHit?.language ?? SUBMIT_LANGUAGE,
     category: activeHit?.category ?? active.category ?? item.category,
     mustHave: item.mustHave,
+    audience: templateAudience(item.name),
     outreach: item.outreach,
     trigger: item.trigger,
     group: item.group,

@@ -1,4 +1,4 @@
-import { PLAN_LIMITS, type StaffRecord } from "../../domain.ts";
+import { PLAN_LIMITS, type StaffRecord, planLimitsFor } from "../../domain.ts";
 import { clinicOf } from "../../lib/access.ts";
 import { AppError } from "../../lib/errors.ts";
 import { findClinicById, findClinicByWhatsappPhoneNumberId } from "../../repositories/clinic.repository.ts";
@@ -117,7 +117,7 @@ export function createWhatsAppConnectionService(fetcher: typeof fetch = fetch) {
       const clinic = await findClinicById(clinicOf(staff));
       if (!clinic) throw new AppError(404, "Clinic not found");
       const phoneNumberId = (phoneNumberIdInput ?? clinic.whatsappPhoneNumberId ?? "").trim();
-      const limits = PLAN_LIMITS[clinic.plan || "starter"];
+      const limits = planLimitsFor(clinic);
       if (!limits.allowOwnWhatsAppNumber && phoneNumberId !== (clinic.whatsappPhoneNumberId ?? "")) {
         throw new AppError(403, "Connecting the clinic's own WhatsApp number is part of the Pro and Enterprise plans.");
       }

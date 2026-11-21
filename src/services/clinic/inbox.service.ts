@@ -1,4 +1,4 @@
-import { PLAN_LIMITS, type StaffRecord } from "../../domain.ts";
+import { PLAN_LIMITS, type StaffRecord, planLimitsFor } from "../../domain.ts";
 import { clinicOf } from "../../lib/access.ts";
 import { AppError } from "../../lib/errors.ts";
 import { findClinicById } from "../../repositories/clinic.repository.ts";
@@ -13,6 +13,7 @@ import {
 function publicItem(item: {
   id: string;
   clinicId: string | null;
+  appointmentId?: string | null;
   type: "booking" | "arrival" | "whatsapp_failed" | "support" | "plan" | "leave" | "system";
   title: string;
   body: string;
@@ -27,6 +28,7 @@ function publicItem(item: {
     body: item.body,
     href: item.href,
     clinicId: item.clinicId,
+    appointmentId: item.appointmentId ?? null,
     readAt: item.readAt,
     createdAt: item.createdAt,
   };
@@ -55,7 +57,7 @@ export function createInboxService() {
       const clinicId = await requireDesk(staff);
       const clinic = await findClinicById(clinicId);
       if (!clinic) throw new AppError(404, "Clinic not found");
-      if (!PLAN_LIMITS[clinic.plan || "starter"].allowStaffInbox) {
+      if (!planLimitsFor(clinic).allowStaffInbox) {
         throw new AppError(403, "Desk inbox is included on Pro and Enterprise plans.");
       }
       const [items, unreadCount] = await Promise.all([
@@ -77,7 +79,7 @@ export function createInboxService() {
       const clinicId = await requireDesk(staff);
       const clinic = await findClinicById(clinicId);
       if (!clinic) throw new AppError(404, "Clinic not found");
-      if (!PLAN_LIMITS[clinic.plan || "starter"].allowStaffInbox) {
+      if (!planLimitsFor(clinic).allowStaffInbox) {
         throw new AppError(403, "Desk inbox is included on Pro and Enterprise plans.");
       }
       const item = await findInboxItem(itemId);
@@ -96,7 +98,7 @@ export function createInboxService() {
       const clinicId = await requireDesk(staff);
       const clinic = await findClinicById(clinicId);
       if (!clinic) throw new AppError(404, "Clinic not found");
-      if (!PLAN_LIMITS[clinic.plan || "starter"].allowStaffInbox) {
+      if (!planLimitsFor(clinic).allowStaffInbox) {
         throw new AppError(403, "Desk inbox is included on Pro and Enterprise plans.");
       }
       await markInboxReadAll({ audience: "clinic", clinicId });

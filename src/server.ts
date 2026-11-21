@@ -1,5 +1,6 @@
 import { buildApp } from "./app.ts";
 import { loadEnv } from "./config/env.ts";
+import { currentPricing } from "./services/pricing/pricing.service.ts";
 
 // India product: host region (US/EU) must not leak into Date/toLocale* fallbacks.
 // Per-clinic IANA zones still win wherever we pass timeZone explicitly.
@@ -18,6 +19,8 @@ try {
   process.stdout.write("ClinicTurn API starting\n");
   const env = loadEnv();
   const app = await buildApp(env);
+  // Seat limits saved in Admin → Pricing, so background jobs see them before any sign-in.
+  await currentPricing().catch(() => undefined);
   await app.listen({ port: env.PORT, host: "0.0.0.0" });
   process.stdout.write(`ClinicTurn API listening on ${env.PORT}\n`);
 

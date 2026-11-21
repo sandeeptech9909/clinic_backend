@@ -1,4 +1,4 @@
-import { PLAN_LIMITS } from "../../domain.ts";
+import { PLAN_LIMITS, planLimitsFor } from "../../domain.ts";
 import { addDays, formatClinicDate, timeToMinutes, weekdayOf } from "../../lib/dates.ts";
 import type { ClinicRecord } from "../../repositories/clinic.repository.ts";
 import { findLeave, listDoctors, listSchedules } from "../../repositories/doctor.repository.ts";
@@ -32,7 +32,7 @@ const minutesLabel = (minutes: number) => {
 };
 
 export async function runEnterpriseAutomations(notifications: NotificationService, clinic: ClinicRecord, local: Local, now: Date) {
-  if (!PLAN_LIMITS[clinic.plan || "starter"].allowAdvancedAutomation) return;
+  if (!planLimitsFor(clinic).allowAdvancedAutomation) return;
   await sendWeeklyReport(clinic, local);
   await sendDoctorBriefs(notifications, clinic, local);
   await alertLongWaits(clinic, local, now);

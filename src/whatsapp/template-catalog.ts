@@ -600,6 +600,92 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
     usedIn: "Lab desk - Cancel",
   },
   {
+    name: "lab_visit_booked",
+    switchKey: "bookingConfirmation",
+    category: "UTILITY",
+    body: [
+      "*Lab booking confirmed*",
+      "",
+      "Patient: {{1}}",
+      "Lab: {{2}}",
+      "Date: {{3}}",
+      "Time: {{4}}",
+      "Booking number: {{5}}",
+      "",
+      "Use the buttons below to cancel or to change the date or time.",
+    ].join("\n"),
+    examples: ["Asha Shah", "City Lab", "12 Nov 2026", "10:00 AM - 10:15 AM", "12"],
+    buttons: [BTN_CANCEL, BTN_RESCHEDULE],
+    outreach: false,
+    mustHave: true,
+    trigger: "The lab desk books a visit (the lab's own booking page sends lab_booked)",
+    group: "booking",
+    usedIn: "Lab desk - Book appointment",
+  },
+  {
+    name: "lab_payment_due",
+    switchKey: "paymentReminder",
+    category: "UTILITY",
+    body: [
+      "*Payment due*",
+      "",
+      "Patient: {{1}}",
+      "Amount: {{2}}",
+      "Lab: {{3}}",
+      "Booking number: {{4}}",
+      "",
+      "Pay: {{5}}",
+      "",
+      "Or pay at the lab when you come.",
+    ].join("\n"),
+    examples: ["Asha", "₹500", "City Lab", "12", "https://rzp.io/i/example"],
+    outreach: false,
+    mustHave: false,
+    trigger: "The lab desk taps Pay reminder on a Due visit",
+    group: "visit_ops",
+    usedIn: "Lab desk - Pay reminder",
+  },
+  {
+    name: "lab_payment_receipt",
+    switchKey: "paymentReceipt",
+    category: "UTILITY",
+    body: [
+      "*Payment receipt*",
+      "",
+      "Hello {{1}},",
+      "Payment of {{2}} at {{3}} is recorded (booking number {{4}}).",
+      "",
+      "Open your receipt: {{5}}",
+      "",
+      "The link is private and works for 90 days.",
+    ].join("\n"),
+    examples: ["Asha", "₹500", "City Lab", "12", "https://api.clinicturn.com/public/invoice?t=example"],
+    outreach: false,
+    mustHave: false,
+    trigger: "The lab marks Paid, or taps Send receipt",
+    group: "after_visit",
+    usedIn: "Lab desk - Payment",
+  },
+  {
+    name: "lab_closed_notice",
+    switchKey: "leaveNotice",
+    category: "UTILITY",
+    body: [
+      "*Lab closed*",
+      "",
+      "{{1}} is closed on {{2}}.",
+      "",
+      "Please choose another day using the button below, or cancel the booking.",
+    ].join("\n"),
+    examples: ["City Lab", "14 Nov 2026"],
+    buttons: [BTN_CHANGE, BTN_CANCEL],
+    outreach: false,
+    mustHave: false,
+    trigger: "The lab marks a booked day closed (a holiday)",
+    group: "visit_ops",
+    usedIn: "Lab settings - Holidays",
+  },
+  {
     name: "lab_missed",
     switchKey: "noShowRebook",
     category: "MARKETING",
@@ -949,6 +1035,9 @@ export function templateNameFamily(name: string): string[] {
     .map(([key]) => key);
   const names = [logical, ...aliases.filter((key) => key !== logical)];
   if (catalog?.next) names.push(catalog.next.metaName);
+  // A lab's twin is the same message for once-only locks and "last sent" lookups.
+  const twin = LAB_TEMPLATE_TWINS[logical]?.name ?? TWIN_OF[logical];
+  if (twin && !names.includes(twin)) names.push(twin);
   return names;
 }
 
@@ -1058,6 +1147,13 @@ export function outreachFlagOn() {
 
 /** Messages only a doctor's clinic sends (prescriptions, refills, the doctor's brief, the queue calls). */
 const CLINIC_ONLY_TEMPLATES = new Set([
+  // A lab sends its own lab_* twin of these (LAB_TEMPLATE_TWINS).
+  "visit_booked",
+  "visit_payment_due",
+  "payment_receipt",
+  "leave_notice",
+  // A lab has no doctor running late.
+  "delay_update",
   "queue_paused",
   "turn_reminder",
   // A lab sends its own lab_* versions of these.
@@ -1075,6 +1171,29 @@ const CLINIC_ONLY_TEMPLATES = new Set([
   "chronic_recall",
   "doctor_brief",
 ]);
+
+/**
+ * A clinic template's twin for a lab: same moment, a lab's words ("booking number", "Lab:", "the lab
+ * is closed"). Senders keep naming the clinic template; the notification service swaps it for a lab,
+ * rewriting the values where the twin needs the lab's name instead of a doctor's.
+ */
+export const LAB_TEMPLATE_TWINS: Record<string, { name: string; params?: (params: string[], lab: { name: string }) => string[] }> = {
+  // [name, doctor, date, time, queue] → [name, lab, date, time, booking]
+  visit_booked: { name: "lab_visit_booked", params: (p, lab) => [p[0] ?? "-", lab.name, p[2] ?? "-", p[3] ?? "-", p[4] ?? "-"] },
+  visit_payment_due: { name: "lab_payment_due" },
+  payment_receipt: { name: "lab_payment_receipt" },
+  // [doctor, date] → [lab, date]
+  leave_notice: { name: "lab_closed_notice", params: (p, lab) => [lab.name, p[1] ?? "-"] },
+};
+
+const TWIN_OF: Record<string, string> = Object.fromEntries(Object.entries(LAB_TEMPLATE_TWINS).map(([clinic, twin]) => [twin.name, clinic]));
+
+/** Who a template is for: a clinic, a lab, or both (the one-time code, and messages they share). */
+export function templateAudience(name: string): "clinic" | "lab" | "both" {
+  if (name.startsWith("lab_")) return "lab";
+  if (CLINIC_ONLY_TEMPLATES.has(name)) return "clinic";
+  return "both";
+}
 
 /** The templates a clinic or a lab uses: a lab gets its own lab_* set, a clinic never sees them. */
 export function templatesForKind(kind: "clinic" | "lab" | null | undefined) {

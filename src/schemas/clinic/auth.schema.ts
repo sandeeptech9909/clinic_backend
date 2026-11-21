@@ -16,6 +16,7 @@ export const staffSchema = z.object({
   role: z.enum(["owner", "receptionist", "doctor", "collector", "superadmin"]),
   clinicId: z.string().nullable(),
   doctorId: z.string().nullable(),
+  soloDesk: z.boolean().optional(),
 });
 
 export const loginResponseSchema = z.object({
@@ -153,8 +154,11 @@ export const settingsResponseSchema = staffSchema.extend({
       orgFrozen: z.boolean().optional(),
       allowStaffInbox: z.boolean().default(false),
       allowReceptionistLogins: z.boolean().default(false),
+      maxReceptionists: z.number().default(1),
+      customSeats: z.boolean().default(false),
       monthlyPrice: z.number().default(2499),
       planAnnualPrices: z.object({ starter: z.number(), pro: z.number(), enterprise: z.number() }).optional(),
+      planSeats: z.object({ starter: z.object({ doctors: z.number(), reception: z.number(), collectors: z.number(), branches: z.number() }), pro: z.object({ doctors: z.number(), reception: z.number(), collectors: z.number(), branches: z.number() }), enterprise: z.object({ doctors: z.number(), reception: z.number(), collectors: z.number(), branches: z.number() }) }).optional(),
       planMessages: z.object({ starter: z.number(), pro: z.number(), enterprise: z.number() }).optional(),
       planPrices: z
         .object({

@@ -17,8 +17,7 @@ import {
   type PaymentStatus,
   type PrescriptionItem,
   type StaffRecord,
-  doctorNameWithoutTitle,
-} from "../../domain.ts";
+  doctorNameWithoutTitle, canRunDesk, planLimitsFor } from "../../domain.ts";
 import { clinicOf } from "../../lib/access.ts";
 import { AppError } from "../../lib/errors.ts";
 import { assertActiveSubscription } from "../../lib/subscription.ts";
@@ -589,7 +588,7 @@ export function createQueueService(
       }
 
       let payHint = "at the desk (cash or UPI)";
-      if (clinic && PLAN_LIMITS[clinic.plan || "starter"].allowDeskUpi) {
+      if (clinic && planLimitsFor(clinic).allowDeskUpi) {
         const { createVisitPaymentLink, clinicHasRazorpay } = await import("./clinic-razorpay.service.ts");
         if (clinicHasRazorpay(clinic)) {
           const link = await createVisitPaymentLink({
@@ -715,7 +714,7 @@ export function createQueueService(
           const doctor = await findDoctor(clinicOf(staff), appointment.doctorId);
           const docName = doctor?.name ?? "Doctor";
           const clinicRow = clinic ?? (await findClinicById(clinicOf(staff)));
-          const planLimits = PLAN_LIMITS[clinicRow?.plan || "starter"];
+          const planLimits = planLimitsFor(clinicRow);
           // Review / CSAT ping is Pro+ (allowGoogleReview).
           if (planLimits.allowGoogleReview && clinicRow?.googleReviewUrl) {
             await notifications.queueTemplate({
@@ -1160,7 +1159,7 @@ export function createQueueService(
       assertDesk(staff);
       const clinic = await findClinicById(clinicOf(staff));
       if (!clinic) throw new AppError(404, "Clinic not found");
-      if (!PLAN_LIMITS[clinic.plan || "starter"].allowReports) {
+      if (!planLimitsFor(clinic).allowReports) {
         throw new AppError(403, "Itemized billing needs Pro or Enterprise.");
       }
       if (clinic.kind === "lab") {
@@ -1278,7 +1277,7 @@ export function createQueueService(
       input: { date?: string; note?: string | null; cashCountedInr?: number | null },
     ) {
       assertDesk(staff);
-      if (staff.role !== "owner" && staff.role !== "receptionist") {
+      if (!canRunDesk(staff)) {
         throw new AppError(403, "Only the desk can close the day.");
       }
       const clinic = await findClinicById(clinicOf(staff));
@@ -1365,7 +1364,7 @@ export function createQueueService(
       input: { done: boolean; note?: string | null },
     ) {
       assertDesk(staff);
-      if (staff.role !== "owner" && staff.role !== "receptionist") {
+      if (!canRunDesk(staff)) {
         throw new AppError(403, "Only the desk can mark refunds.");
       }
       const clinic = await findClinicById(clinicOf(staff));
@@ -1383,12 +1382,12 @@ export function createQueueService(
 
       let creditNoteDocumentId: string | null = appointment.creditNoteDocumentId ?? null;
       let creditNoteNo: string | null = null;
-      if (input.done && PLAN_LIMITS[clinic.plan || "starter"].allowReports) {
+      if (input.done && planLimitsFor(clinic).allowReports) {
         const issued = await issueCreditNoteForRefund(clinic, appointment, amountInr, note);
         creditNoteDocumentId = issued?.id ?? creditNoteDocumentId;
         creditNoteNo = issued?.documentNo ?? null;
         if (issued) await setCreditNoteDocumentId(appointment.id, issued.id);
-      } else if (!input.done && PLAN_LIMITS[clinic.plan || "starter"].allowReports) {
+      } else if (!input.done && planLimitsFor(clinic).allowReports) {
         const { voidCreditNote } = await import("../../repositories/tax-document.repository.ts");
         await voidCreditNote(clinic.id, appointment.id);
         await setCreditNoteDocumentId(appointment.id, null);
@@ -1416,7 +1415,7 @@ export function createQueueService(
       assertDesk(staff);
       const clinic = await findClinicById(clinicOf(staff));
       if (!clinic) throw new AppError(404, "Clinic not found");
-      if (!PLAN_LIMITS[clinic.plan || "starter"].allowReports) {
+      if (!planLimitsFor(clinic).allowReports) {
         throw new AppError(403, "Credit notes need Pro or Enterprise.");
       }
       const appointment = await findAppointment(clinic.id, appointmentId);
@@ -1453,7 +1452,7 @@ export function createQueueService(
       assertDesk(staff);
       const clinic = await findClinicById(clinicOf(staff));
       if (!clinic) throw new AppError(404, "Clinic not found");
-      if (!PLAN_LIMITS[clinic.plan || "starter"].allowDeskUpi) {
+      if (!planLimitsFor(clinic).allowDeskUpi) {
         throw new AppError(403, "Overpay tracking needs Pro or Enterprise.");
       }
       const day = date && isValidIsoDate(date) ? date : getClinicToday(clinic.timezone || "Asia/Kolkata");
@@ -1488,11 +1487,11 @@ export function createQueueService(
       input: { done: boolean; note?: string | null },
     ) {
       assertDesk(staff);
-      if (staff.role !== "owner" && staff.role !== "receptionist") {
+      if (!canRunDesk(staff)) {
         throw new AppError(403, "Only the desk can clear overpays.");
       }
       const clinic = await findClinicById(clinicOf(staff));
-      if (clinic && !PLAN_LIMITS[clinic.plan || "starter"].allowDeskUpi) {
+      if (clinic && !planLimitsFor(clinic).allowDeskUpi) {
         throw new AppError(403, "Overpay tracking needs Pro or Enterprise.");
       }
       const appointment = await findAppointment(clinicOf(staff), appointmentId);
@@ -1526,12 +1525,12 @@ export function createQueueService(
       },
     ) {
       assertDesk(staff);
-      if (staff.role !== "owner" && staff.role !== "receptionist") {
+      if (!canRunDesk(staff)) {
         throw new AppError(403, "Only the desk can log expenses.");
       }
       const clinic = await findClinicById(clinicOf(staff));
       if (!clinic) throw new AppError(404, "Clinic not found");
-      if (!PLAN_LIMITS[clinic.plan || "starter"].allowReports) {
+      if (!planLimitsFor(clinic).allowReports) {
         throw new AppError(403, "Day expenses need Pro or Enterprise.");
       }
       const day =
@@ -1559,12 +1558,12 @@ export function createQueueService(
 
     async removeDayExpense(staff: StaffRecord, input: { date?: string; expenseId: string }) {
       assertDesk(staff);
-      if (staff.role !== "owner" && staff.role !== "receptionist") {
+      if (!canRunDesk(staff)) {
         throw new AppError(403, "Only the desk can remove expenses.");
       }
       const clinic = await findClinicById(clinicOf(staff));
       if (!clinic) throw new AppError(404, "Clinic not found");
-      if (!PLAN_LIMITS[clinic.plan || "starter"].allowReports) {
+      if (!planLimitsFor(clinic).allowReports) {
         throw new AppError(403, "Day expenses need Pro or Enterprise.");
       }
       const day =
@@ -1584,7 +1583,7 @@ export function createQueueService(
       assertDesk(staff);
       const clinic = await findClinicById(clinicOf(staff));
       if (!clinic) throw new AppError(404, "Clinic not found");
-      if (!PLAN_LIMITS[clinic.plan || "starter"].allowReports) {
+      if (!planLimitsFor(clinic).allowReports) {
         throw new AppError(403, "Patient dues ledger needs Pro or Enterprise.");
       }
       const today = getClinicToday(clinic.timezone || "Asia/Kolkata");
@@ -1672,7 +1671,7 @@ export function createQueueService(
       assertDesk(staff);
       const clinic = await findClinicById(clinicOf(staff));
       if (!clinic) throw new AppError(404, "Clinic not found");
-      if (!PLAN_LIMITS[clinic.plan || "starter"].allowReports) {
+      if (!planLimitsFor(clinic).allowReports) {
         throw new AppError(403, "Due aging needs Pro or Enterprise.");
       }
       const today = getClinicToday(clinic.timezone || "Asia/Kolkata");
@@ -1725,7 +1724,7 @@ export function createQueueService(
     /** Owner/reception evening PDF: desk vs online per doctor. */
     async settlementPdf(staff: StaffRecord, date?: string) {
       assertDesk(staff);
-      if (staff.role !== "owner" && staff.role !== "receptionist") {
+      if (!canRunDesk(staff)) {
         throw new AppError(403, "Only the desk can download settlement.");
       }
       const clinic = await findClinicById(clinicOf(staff));
@@ -1776,7 +1775,7 @@ export function createQueueService(
       if (!appointment) throw new AppError(404, "Visit not found");
       await doctorForStaff(staff, appointment.doctorId);
       const rxClinic = await findClinicById(clinicOf(staff));
-      if (rxClinic && !PLAN_LIMITS[rxClinic.plan || "starter"].allowDigitalRx) {
+      if (rxClinic && !planLimitsFor(rxClinic).allowDigitalRx) {
         throw new AppError(403, "Digital prescriptions are not included in this clinic's plan.");
       }
 
@@ -2150,7 +2149,7 @@ export function createQueueService(
     async replyInChat(staff: StaffRecord, input: { thread: string; text: string }) {
       assertDesk(staff);
       const clinic = await findClinicById(clinicOf(staff));
-      if (!clinic || !PLAN_LIMITS[clinic.plan || "starter"].allowDedicatedWhatsApp) {
+      if (!clinic || !planLimitsFor(clinic).allowDedicatedWhatsApp) {
         throw new AppError(403, "Replying on WhatsApp is included on Pro and Enterprise plans.");
       }
       const since = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
@@ -2175,7 +2174,7 @@ export function createQueueService(
     async messages(staff: StaffRecord) {
       assertDesk(staff);
       const clinic = await findClinicById(clinicOf(staff));
-      if (!clinic || !PLAN_LIMITS[clinic.plan || "starter"].allowDedicatedWhatsApp) {
+      if (!clinic || !planLimitsFor(clinic).allowDedicatedWhatsApp) {
         throw new AppError(403, "WhatsApp message log is included on Pro and Enterprise plans.");
       }
       // Phone numbers are masked in every staff-facing response; revealing one is audited.
@@ -2190,7 +2189,7 @@ export function createQueueService(
 
     async publicTv(slug: string, doctorId: string | undefined) {
       const clinic = await findClinicBySlugSafe(slug);
-      if (!PLAN_LIMITS[clinic.plan || "starter"].allowTvDisplay) {
+      if (!planLimitsFor(clinic).allowTvDisplay) {
         throw new AppError(403, "Waiting-room TV is included on Pro and Enterprise plans.");
       }
       return this.publicQueue(slug, doctorId, undefined);
@@ -2712,7 +2711,7 @@ async function doctorForStaff(staff: StaffRecord, doctorId: string) {
 }
 
 function assertDesk(staff: StaffRecord) {
-  if (staff.role === "doctor") throw new AppError(403, "Reception or the owner can do that");
+  if (!canRunDesk(staff)) throw new AppError(403, "Reception or the owner can do that");
 }
 
 /** Owner, reception, and doctors may search/view the patient list (masked phones). */

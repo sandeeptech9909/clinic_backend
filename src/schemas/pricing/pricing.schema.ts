@@ -4,6 +4,11 @@ const planRow = z.object({
   monthly: z.number().int().min(1).max(10_00_000),
   annual: z.number().int().min(1).max(1_00_00_000),
   messages: z.number().int().min(0).max(10_00_000),
+  // Seats on the plan (Admin → Pricing). Left out: unchanged.
+  doctors: z.number().int().min(0).max(500).optional(),
+  reception: z.number().int().min(0).max(500).optional(),
+  collectors: z.number().int().min(0).max(500).optional(),
+  branches: z.number().int().min(1).max(100).optional(),
 });
 
 const packRow = z.object({

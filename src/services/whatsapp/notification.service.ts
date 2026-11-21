@@ -24,6 +24,7 @@ import {
   TEMPLATE_BUTTON_KEYWORDS,
   versionDef,
   type CatalogButton,
+  LAB_TEMPLATE_TWINS,
 } from "../../whatsapp/template-catalog.ts";
 
 /** Meta allows any message for 24 hours after the patient's last one; keep an hour in hand. */
@@ -55,10 +56,15 @@ export function createNotificationService(
       params: string[];
       to: string;
     }): Promise<{ id: string | null; created: boolean; skipped?: "off" | "credits" }> {
+      const clinic = await findClinicById(input.clinicId);
+      // A lab sends its own twin of a clinic template, in a lab's words.
+      const twin = clinic?.kind === "lab" ? LAB_TEMPLATE_TWINS[logicalTemplateName(input.template)] : undefined;
+      if (twin && clinic) {
+        input = { ...input, template: twin.name, params: twin.params ? twin.params(input.params, clinic) : input.params };
+      }
       // The clinic chose not to send this message, or has no WhatsApp credit left this month.
       const logical = logicalTemplateName(input.template);
       const catalog = catalogByName(logical);
-      const clinic = await findClinicById(input.clinicId);
       const switchKey = catalog?.switchKey;
       if (clinic && switchKey && clinic.automation[switchKey] === false) {
         return { id: null, created: false, skipped: "off" };

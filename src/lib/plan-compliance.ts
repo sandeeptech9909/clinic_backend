@@ -1,4 +1,4 @@
-import { PLAN_LIMITS, type ClinicPlan } from "../domain.ts";
+import { PLAN_LIMITS, type ClinicPlan, planLimitsFor } from "../domain.ts";
 import { findClinicById, updateClinic } from "../repositories/clinic.repository.ts";
 import {
   clearDoctorWhatsappPhones,
@@ -37,7 +37,7 @@ export async function applyPlanCompliance(clinicId: string): Promise<PlanComplia
   }
 
   const plan = (clinic.plan || "starter") as ClinicPlan;
-  const limits = PLAN_LIMITS[plan];
+  const limits = planLimitsFor(clinic);
   // A lab's collection counters are not doctor seats: they never count and are never switched off.
   let doctors = (await listDoctors(clinicId)).filter((d) => !d.labCounter);
   let activeDoctors = doctors.filter((d) => d.isActive).length;

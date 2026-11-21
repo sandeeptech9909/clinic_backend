@@ -1,4 +1,4 @@
-import { PLAN_LIMITS, type StaffRecord } from "../../domain.ts";
+import { PLAN_LIMITS, type StaffRecord, planLimitsFor } from "../../domain.ts";
 import { clinicOf } from "../../lib/access.ts";
 import { addDays, isValidIsoDate } from "../../lib/dates.ts";
 import { AppError } from "../../lib/errors.ts";
@@ -61,7 +61,7 @@ export function createReportService() {
   return {
     async summary(staff: StaffRecord, from: string, to: string) {
       const clinic = await ownerClinic(staff);
-      const limits = PLAN_LIMITS[clinic.plan || "starter"];
+      const limits = planLimitsFor(clinic);
       if (!limits.allowReports) {
         throw new AppError(403, "Visit insights are part of the Pro and Enterprise plans.");
       }
@@ -72,7 +72,7 @@ export function createReportService() {
     /** Every visit in the range as CSV, for the owner's own records or accountant. Audited. */
     async visitsCsv(staff: StaffRecord, from: string, to: string) {
       const clinic = await ownerClinic(staff);
-      const limits = PLAN_LIMITS[clinic.plan || "starter"];
+      const limits = planLimitsFor(clinic);
       if (!limits.allowReportsCsv) {
         throw new AppError(403, "CSV export is part of the Enterprise plan.");
       }
@@ -87,7 +87,7 @@ export function createReportService() {
     /** GST invoice + credit note register for the accountant (GSTR-1 style summary). Enterprise. */
     async invoicesCsv(staff: StaffRecord, from: string, to: string) {
       const clinic = await ownerClinic(staff);
-      const limits = PLAN_LIMITS[clinic.plan || "starter"];
+      const limits = planLimitsFor(clinic);
       if (!limits.allowReportsCsv) {
         throw new AppError(403, "GST invoice register export is part of the Enterprise plan.");
       }
@@ -141,7 +141,7 @@ export function createReportService() {
     /** Enterprise: doctor (or lab counter) share of collected fees for a period + payout history. */
     async doctorPayouts(staff: StaffRecord, from: string, to: string) {
       const clinic = await ownerClinic(staff);
-      const limits = PLAN_LIMITS[clinic.plan || "starter"];
+      const limits = planLimitsFor(clinic);
       if (!limits.allowReportsCsv) {
         throw new AppError(403, "Doctor payout ledger is part of the Enterprise plan.");
       }
@@ -201,7 +201,7 @@ export function createReportService() {
       },
     ) {
       const clinic = await ownerClinic(staff);
-      const limits = PLAN_LIMITS[clinic.plan || "starter"];
+      const limits = planLimitsFor(clinic);
       if (!limits.allowReportsCsv) {
         throw new AppError(403, "Doctor payout ledger is part of the Enterprise plan.");
       }

@@ -86,7 +86,18 @@ export type StaffRecord = {
   passwordSet: boolean;
   doctorId: string | null;
   deletedAt: string | null;
+  /**
+   * A doctor running the clinic alone: no reception login and the only active doctor. Patients walk
+   * in one after another, so this doctor also does the desk's work (fees, receipts, reminders, chat).
+   * Set when the login is read; never stored.
+   */
+  soloDesk?: boolean;
 };
+
+/** Owner, reception, or a doctor running the clinic alone (no reception login, the only doctor). */
+export function canRunDesk(staff: Pick<StaffRecord, "role" | "soloDesk">): boolean {
+  return staff.role === "owner" || staff.role === "receptionist" || (staff.role === "doctor" && staff.soloDesk === true);
+}
 
 export type ClinicStatus = "active" | "inactive" | "suspended";
 export type ClinicPlan = "starter" | "pro" | "enterprise";
@@ -123,6 +134,8 @@ export type PlanLimits = {
   allowHomeCollection: boolean;
   /** Lab collector logins (home sample collection staff). */
   maxCollectors: number;
+  /** Reception logins. Starter 1, Pro 5, Enterprise 20. */
+  maxReceptionists: number;
   /** Same-owner locations (primary + extras). Starter stays one clinic. */
   maxBranches: number;
 };
@@ -147,13 +160,14 @@ export const PLAN_LIMITS: Record<ClinicPlan, PlanLimits> = {
     allowDeskCard: false,
     allowPrioritySupport: false,
     allowStaffInbox: false,
-    allowReceptionistLogins: false,
+    allowReceptionistLogins: true,
     allowOwnWhatsAppNumber: false,
     allowAdvancedAutomation: false,
     allowChooseAutomation: false,
     allowReports: false,
     allowReportsCsv: false,
     allowHomeCollection: false,
+    maxReceptionists: 1,
     maxCollectors: 0,
     maxBranches: 1,
   },
@@ -178,12 +192,13 @@ export const PLAN_LIMITS: Record<ClinicPlan, PlanLimits> = {
     allowReports: true,
     allowReportsCsv: false,
     allowHomeCollection: true,
+    maxReceptionists: 5,
     maxCollectors: 3,
     maxBranches: 2,
   },
   enterprise: {
     label: "Enterprise",
-    maxDoctors: 50,
+    maxDoctors: 20,
     monthlyMessageCredits: 25000,
     allowDedicatedWhatsApp: true,
     allowTvDisplay: true,
@@ -200,10 +215,72 @@ export const PLAN_LIMITS: Record<ClinicPlan, PlanLimits> = {
     allowReports: true,
     allowReportsCsv: true,
     allowHomeCollection: true,
+    maxReceptionists: 20,
     maxCollectors: 25,
     maxBranches: 5,
   },
 };
+
+/**
+ * A diagnostic lab's plans, kept apart from a clinic's so either can change on its own. A lab has
+ * no doctors (its two collection counters come from its hours and are not seats); it has reception
+ * and, from Pro, home-sample collectors. Features a lab shares with a clinic come from PLAN_LIMITS.
+ */
+export const LAB_PLAN_LIMITS: Record<ClinicPlan, PlanLimits> = {
+  starter: { ...PLAN_LIMITS.starter, maxReceptionists: 1, maxCollectors: 0, maxBranches: 1 },
+  pro: { ...PLAN_LIMITS.pro, maxReceptionists: 5, maxCollectors: 3, maxBranches: 2 },
+  enterprise: { ...PLAN_LIMITS.enterprise, maxReceptionists: 20, maxCollectors: 25, maxBranches: 5 },
+};
+
+/** The seats a plan includes. Admin → Pricing can change them for clinics and labs on their own. */
+export type PlanSeats = { doctors: number; reception: number; collectors: number; branches: number };
+
+export function defaultPlanSeats(kind: "clinic" | "lab", plan: ClinicPlan): PlanSeats {
+  const limits = kind === "lab" ? LAB_PLAN_LIMITS[plan] : PLAN_LIMITS[plan];
+  return { doctors: limits.maxDoctors, reception: limits.maxReceptionists, collectors: limits.maxCollectors, branches: limits.maxBranches };
+}
+
+/**
+ * Seats one clinic or lab has instead of its plan's (Admin → Clinics → Seats for this clinic), for a
+ * deal made with that customer. A missing number means the plan's. `messages` is the monthly
+ * WhatsApp allowance.
+ */
+export type ClinicSeatOverrides = Partial<PlanSeats & { messages: number }>;
+
+/** The seats saved in Admin → Pricing, loaded with the price list (see pricing.service). */
+let savedSeats: Record<"clinic" | "lab", Partial<Record<ClinicPlan, Partial<PlanSeats>>>> = { clinic: {}, lab: {} };
+
+export function setSavedPlanSeats(next: Record<"clinic" | "lab", Partial<Record<ClinicPlan, Partial<PlanSeats>>>>) {
+  savedSeats = next;
+}
+
+/**
+ * The limits for this clinic or lab: a lab reads LAB_PLAN_LIMITS, a clinic PLAN_LIMITS, and the seats
+ * saved in Admin → Pricing take the place of the code's seats.
+ */
+export function planLimitsFor(
+  clinic: { plan?: ClinicPlan | null; kind?: "clinic" | "lab" | null; seatOverrides?: ClinicSeatOverrides | null } | null | undefined,
+): PlanLimits {
+  const plan = clinic?.plan || "starter";
+  const kind = clinic?.kind === "lab" ? "lab" : "clinic";
+  const base = kind === "lab" ? LAB_PLAN_LIMITS[plan] : PLAN_LIMITS[plan];
+  // This clinic's own deal first, then the plan's seats from Admin → Pricing, then the code's.
+  const seats = { ...savedSeats[kind][plan], ...definedOnly(clinic?.seatOverrides) };
+  return {
+    ...base,
+    maxDoctors: seats.doctors ?? base.maxDoctors,
+    maxReceptionists: seats.reception ?? base.maxReceptionists,
+    maxCollectors: seats.collectors ?? base.maxCollectors,
+    maxBranches: seats.branches ?? base.maxBranches,
+  };
+}
+
+function definedOnly(overrides: ClinicSeatOverrides | null | undefined): Partial<PlanSeats> {
+  if (!overrides) return {};
+  return Object.fromEntries(
+    (["doctors", "reception", "collectors", "branches"] as const).filter((key) => typeof overrides[key] === "number").map((key) => [key, overrides[key]]),
+  );
+}
 
 /** Default yearly totals. The live prices are in the pricing store (Admin → Pricing). */
 export const PLAN_ANNUAL_PRICES: Record<ClinicPlan, { INR: number }> = {

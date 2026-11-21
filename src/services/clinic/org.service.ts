@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { PLAN_LIMITS, type StaffRecord } from "../../domain.ts";
+import { PLAN_LIMITS, type StaffRecord, planLimitsFor } from "../../domain.ts";
 import { clinicOf } from "../../lib/access.ts";
 import { AppError } from "../../lib/errors.ts";
 import { assertActiveSubscription } from "../../lib/subscription.ts";
@@ -48,7 +48,7 @@ export function createOrgService(options: {
   return {
     async listBranches(staff: StaffRecord) {
       const { primary, branches } = await orgClinicsForOwner(staff);
-      const limits = PLAN_LIMITS[primary.plan || "starter"];
+      const limits = planLimitsFor(primary);
       return {
         orgId: primary.orgId,
         maxBranches: limits.maxBranches,
@@ -75,7 +75,7 @@ export function createOrgService(options: {
     ) {
       const { primary, branches } = await orgClinicsForOwner(staff);
       assertActiveSubscription(primary);
-      const limits = PLAN_LIMITS[primary.plan || "starter"];
+      const limits = planLimitsFor(primary);
       if (limits.maxBranches <= 1) {
         throw new AppError(403, "Extra branches need Pro (up to 2) or Enterprise (up to 5).");
       }
@@ -176,7 +176,7 @@ export function createOrgService(options: {
      */
     async moneySummary(staff: StaffRecord, from: string, to: string) {
       const { primary, branches } = await orgClinicsForOwner(staff);
-      const limits = PLAN_LIMITS[primary.plan || "starter"];
+      const limits = planLimitsFor(primary);
       if (!limits.allowReportsCsv) {
         throw new AppError(403, "Org-wide money needs the Enterprise plan.");
       }

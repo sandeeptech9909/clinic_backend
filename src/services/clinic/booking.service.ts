@@ -76,6 +76,8 @@ export type BookingInput = {
   source: "whatsapp" | "walkin" | "web";
   /** The patient booked themselves on the public booking page (from the clinic's QR). */
   selfBooked?: boolean;
+  /** The desk moved this visit (not the patient), so an off-duty doctor does not block it. */
+  deskMove?: boolean;
   /** Booking page: the WhatsApp number was checked with a code (false: the code could not be sent). */
   phoneVerified?: boolean | null;
   /** A moved visit keeps where it was first booked. */
@@ -186,7 +188,7 @@ async function bookInside(notifications: NotificationService, input: BookingInpu
   const doctor = await requireDoctor(input.clinicId, input.doctorId);
   if (!doctor.isActive) throw new AppError(400, "That doctor is not available");
   // Patients book themselves only while the doctor is on duty; the desk can still book.
-  if (!doctor.onDuty && (input.source === "whatsapp" || input.selfBooked)) {
+  if (!doctor.onDuty && !input.deskMove && (input.source === "whatsapp" || input.selfBooked)) {
     throw new AppError(409, `${doctor.name} is not taking bookings right now. Please contact the clinic.`);
   }
   const allSchedules = await listSchedules(doctor.id);
@@ -569,7 +571,7 @@ export function createBookingService(notifications: NotificationService) {
       visitDate: string,
       onlyDoctorId?: string,
       timeSlot?: string | null,
-      options?: { confirmInChat?: boolean },
+      options?: { confirmInChat?: boolean; byDesk?: boolean },
     ) {
       return transaction(async () => {
         const appointment = await requireReschedulable(clinicId, appointmentId, onlyDoctorId);
@@ -605,6 +607,8 @@ export function createBookingService(notifications: NotificationService) {
           // A moved walk-in is a desk booking on the new day — must respect clinic closed/holiday hours.
           source: appointment.source === "walkin" ? "web" : appointment.source,
           confirmInChat: options?.confirmInChat,
+          // The desk can book an off-duty doctor, so it can move a visit to one too (a patient cannot).
+          deskMove: options?.byDesk === true,
           consent: true,
           consultationFee: appointment.consultationFee ?? null,
           paymentStatus: appointment.paymentStatus,

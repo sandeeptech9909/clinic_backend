@@ -1,7 +1,7 @@
 import { createHmac, randomUUID } from "node:crypto";
 import { AppError } from "../../lib/errors.ts";
 import { clinicOf } from "../../lib/access.ts";
-import { PLAN_LIMITS, type StaffRecord } from "../../domain.ts";
+import { PLAN_LIMITS, type StaffRecord, planLimitsFor } from "../../domain.ts";
 import { findClinicById, updateClinic, type ClinicRecord } from "../../repositories/clinic.repository.ts";
 import {
   claimPaymentPaid,
@@ -38,7 +38,7 @@ export async function connectClinicRazorpay(
   if (staff.role !== "owner") throw new AppError(403, "Only the clinic owner can connect Razorpay.");
   const clinic = await findClinicById(clinicOf(staff));
   if (!clinic) throw new AppError(404, "Clinic not found");
-  if (!PLAN_LIMITS[clinic.plan || "starter"].allowDeskUpi) {
+  if (!planLimitsFor(clinic).allowDeskUpi) {
     throw new AppError(403, "Online advance needs Pro or Enterprise.");
   }
   const keyId = input.keyId.trim();

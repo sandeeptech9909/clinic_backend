@@ -10,6 +10,8 @@ export const inboxItemSchema = z.object({
   href: z.string(),
   clinicId: z.string().nullable(),
   clinicName: z.string().optional(),
+  // Set on a doctor's "Patient waiting" alert, so the desk can drop it once that visit leaves the line.
+  appointmentId: z.string().nullable().optional(),
   readAt: z.string().nullable(),
   createdAt: z.string(),
 });

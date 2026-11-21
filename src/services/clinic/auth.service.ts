@@ -7,8 +7,7 @@ import {
   TRIAL_DAYS,
   type ClinicAutomation,
   type ClinicPlan,
-  type StaffRecord,
-} from "../../domain.ts";
+  type StaffRecord, planLimitsFor } from "../../domain.ts";
 import { onlinePaymentAvailable } from "./payment.service.ts";
 import { clinicHasRazorpay, clinicRazorpayWebhookUrl } from "./clinic-razorpay.service.ts";
 import { isDuplicateKey, transaction } from "../../db/database.ts";
@@ -40,6 +39,7 @@ import {
   findStaffByEmail,
   findStaffById,
   insertStaff,
+  listClinicStaff,
   listDirectory,
   rotatePassword,
   setStaffClinicId,
@@ -168,10 +168,8 @@ export function createAuthService(secret: string) {
         if (staff.deletedAt) {
           throw new AppError(403, "This login has been removed. Ask ClinicTurn to restore it.");
         }
-        if (staff.role === "receptionist" && !PLAN_LIMITS[clinic?.plan || "starter"].allowReceptionistLogins) {
-          throw new AppError(403, "Reception logins need Pro or Enterprise. This clinic is on Starter.");
-        }
-        if (staff.role === "collector" && (clinic?.kind !== "lab" || !PLAN_LIMITS[clinic.plan || "starter"].allowHomeCollection)) {
+        if (staff.role === "receptionist" && clinic) await assertReceptionSeat(clinic);
+        if (staff.role === "collector" && (clinic?.kind !== "lab" || !planLimitsFor(clinic).allowHomeCollection)) {
           throw new AppError(403, "Collector logins need a lab on Pro or Enterprise.");
         }
         if (await hasDeliveredPendingVerification(staff.id)) {
@@ -197,6 +195,8 @@ export function createAuthService(secret: string) {
         }
       }
       if (!token) throw new AppError(401, "Sign in again");
+      // Seat limits saved in Admin → Pricing load with the price list (cached for 30 seconds).
+      await currentPricing();
       const payload = readToken(token, secret);
       let staff = await findStaffById(payload.staffId);
       if (!staff) throw new AppError(401, "Sign in again");
@@ -229,12 +229,11 @@ export function createAuthService(secret: string) {
         if (isTrialExpired(clinic)) {
           throw new AppError(403, planAccessBlockedMessage(clinic));
         }
-        if (staff.role === "receptionist" && !PLAN_LIMITS[clinic.plan || "starter"].allowReceptionistLogins) {
-          throw new AppError(403, "Reception logins need Pro or Enterprise. This clinic is on Starter.");
-        }
-        if (staff.role === "collector" && (clinic.kind !== "lab" || !PLAN_LIMITS[clinic.plan || "starter"].allowHomeCollection)) {
+        if (staff.role === "receptionist") await assertReceptionSeat(clinic);
+        if (staff.role === "collector" && (clinic.kind !== "lab" || !planLimitsFor(clinic).allowHomeCollection)) {
           throw new AppError(403, "Collector logins need a lab on Pro or Enterprise.");
         }
+        if (staff.role === "doctor") return { ...staff, soloDesk: await runsDeskAlone(clinic.id) };
       }
       return staff;
     },
@@ -409,7 +408,7 @@ export function createAuthService(secret: string) {
         throw new AppError(400, "Unknown time zone");
       }
 
-      const limits = PLAN_LIMITS[existing.plan || "starter"];
+      const limits = planLimitsFor(existing);
       const nextPhone = input.phone?.trim() ? toE164(input.phone, targetCountry) : null;
       if (nextPhone && (await isClinicPhoneTaken(nextPhone, clinicId))) {
         throw new AppError(409, "This mobile number already belongs to another ClinicTurn clinic.");
@@ -759,7 +758,7 @@ export function createAuthService(secret: string) {
       const rawDoctors = await listDoctors(clinic.id);
       // A lab's collection counters are not doctor seats.
       const activeDoctorCount = rawDoctors.filter((d) => d.isActive && !d.labCounter).length;
-      const limits = PLAN_LIMITS[clinic.plan || "starter"];
+      const limits = planLimitsFor(clinic);
       const pricing = await currentPricing();
       const maxDoctors = limits.maxDoctors;
       const isDowngradedExceeded = activeDoctorCount > maxDoctors;
@@ -865,6 +864,9 @@ export function createAuthService(secret: string) {
           orgFrozen: clinic.orgFrozen,
           allowStaffInbox: limits.allowStaffInbox,
           allowReceptionistLogins: limits.allowReceptionistLogins,
+          maxReceptionists: limits.maxReceptionists,
+          // Seats agreed with this clinic in Admin instead of the plan's.
+          customSeats: Boolean(clinic.seatOverrides),
           monthlyPrice: plansFor(pricing, clinic.kind)[clinic.plan || "starter"].monthly,
           planPrices: {
             starter: plansFor(pricing, clinic.kind).starter.monthly,
@@ -876,6 +878,13 @@ export function createAuthService(secret: string) {
             pro: plansFor(pricing, clinic.kind).pro.annual,
             enterprise: plansFor(pricing, clinic.kind).enterprise.annual,
           },
+          // Seats on every plan for this clinic or lab (Admin → Pricing), for the plan cards.
+          planSeats: Object.fromEntries(
+            (["starter", "pro", "enterprise"] as const).map((plan) => {
+              const seats = planLimitsFor({ plan, kind: clinic.kind });
+              return [plan, { doctors: seats.maxDoctors, reception: seats.maxReceptionists, collectors: seats.maxCollectors, branches: seats.maxBranches }];
+            }),
+          ) as Record<ClinicPlan, { doctors: number; reception: number; collectors: number; branches: number }>,
           planMessages: {
             starter: plansFor(pricing, clinic.kind).starter.messages,
             pro: plansFor(pricing, clinic.kind).pro.messages,
@@ -1251,5 +1260,25 @@ export function publicStaff(staff: StaffRecord) {
     role: staff.role,
     clinicId: staff.clinicId,
     doctorId: staff.doctorId,
+    soloDesk: staff.soloDesk === true,
   };
+}
+
+/** Reception logins over the plan's seats (after a downgrade) stop working until the owner removes extras in Team. */
+async function assertReceptionSeat(clinic: { id: string; plan?: ClinicPlan | null; kind?: "clinic" | "lab" | null }) {
+  const limits = planLimitsFor(clinic);
+  const seats = (await listClinicStaff(clinic.id)).filter((person) => person.role === "receptionist").length;
+  if (seats > limits.maxReceptionists) {
+    throw new AppError(
+      403,
+      `The ${limits.label} plan includes ${limits.maxReceptionists} reception login${limits.maxReceptionists === 1 ? "" : "s"}; this clinic has ${seats}. Ask the owner to remove the extra logins in Team, or move to a bigger plan.`,
+    );
+  }
+}
+
+/** One active doctor and no reception login: that doctor runs the desk too. */
+async function runsDeskAlone(clinicId: string) {
+  const reception = (await listClinicStaff(clinicId)).some((person) => person.role === "receptionist");
+  if (reception) return false;
+  return (await listDoctors(clinicId)).filter((doctor) => doctor.isActive).length === 1;
 }

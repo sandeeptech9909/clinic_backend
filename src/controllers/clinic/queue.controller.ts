@@ -69,6 +69,7 @@ export function createQueueController(queue: QueueService, booking: BookingServi
         body.visitDate,
         staff.role === "doctor" ? (staff.doctorId ?? "none") : undefined,
         body.timeSlot,
+        { byDesk: true },
       );
       await booking.flush(clinicId);
       return { id };

@@ -8,7 +8,7 @@ import type {
   ClinicSubscriptionStatus,
   ClinicAutomation,
 } from "../domain.ts";
-import { effectiveAutomation } from "../domain.ts";
+import { effectiveAutomation, type ClinicSeatOverrides } from "../domain.ts";
 
 export type { ClinicPlan, ClinicStatus, ClinicCountry, ClinicCurrency, ClinicDateFormat, ClinicSubscriptionStatus };
 export type WhatsAppChannelType = "shared" | "dedicated";
@@ -34,6 +34,8 @@ export type PlanExpiryMail = {
 export type ClinicRecord = {
   /** A clinic with doctors, or a diagnostic lab with collection counters. */
   kind: "clinic" | "lab";
+  /** Seats and messages agreed with this customer instead of the plan's (Admin). Null: the plan's. */
+  seatOverrides: ClinicSeatOverrides | null;
   id: string;
   /** Shared across same-owner branches. Defaults to clinic id for single-location orgs. */
   orgId: string;
@@ -145,6 +147,7 @@ export type ClinicRecord = {
 
 type ClinicDoc = {
   kind?: "clinic" | "lab";
+  seatOverrides?: ClinicSeatOverrides | null;
   _id: string;
   orgId?: string;
   orgPrimary?: boolean;
@@ -274,6 +277,7 @@ function mapClinic(row: ClinicDoc): ClinicRecord {
     createdAt: row.createdAt ?? null,
     googleMapsUrl: row.googleMapsUrl ?? null,
     googleReviewUrl: row.googleReviewUrl ?? null,
+    seatOverrides: row.seatOverrides && Object.keys(row.seatOverrides).length > 0 ? row.seatOverrides : null,
     deskUpiVpa: row.deskUpiVpa ?? null,
     webBookingHoldEnabled: row.webBookingHoldEnabled === true,
     webBookingHoldAmountInr:
@@ -770,4 +774,13 @@ export async function claimPlanChoice(clinicId: string, chosenAt = new Date().to
     mongoOptions(),
   );
   return result.modifiedCount > 0;
+}
+
+/** Save (or clear, with null) the seats and messages agreed with this clinic. */
+export async function setClinicSeatOverrides(id: string, overrides: ClinicSeatOverrides | null) {
+  await collection<ClinicDoc>("clinics").updateOne(
+    { _id: id },
+    { $set: { seatOverrides: overrides && Object.keys(overrides).length > 0 ? overrides : null } },
+    mongoOptions(),
+  );
 }
