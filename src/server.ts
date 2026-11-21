@@ -1,6 +1,7 @@
 import { buildApp } from "./app.ts";
 import { loadEnv } from "./config/env.ts";
 import { currentPricing } from "./services/pricing/pricing.service.ts";
+import { keepSeatsInUseOnce } from "./lib/seat-migration.ts";
 
 // India product: host region (US/EU) must not leak into Date/toLocale* fallbacks.
 // Per-clinic IANA zones still win wherever we pass timeZone explicitly.
@@ -21,6 +22,10 @@ try {
   const app = await buildApp(env);
   // Seat limits saved in Admin → Pricing, so background jobs see them before any sign-in.
   await currentPricing().catch(() => undefined);
+  // New plans (Nov 2026) have fewer seats: owners already using more keep them as free seats.
+  await keepSeatsInUseOnce("plans-2026-11-seats").catch((error) => {
+    process.stderr.write(`keeping seats in use failed: ${error instanceof Error ? error.message : "unknown"}\n`);
+  });
   await app.listen({ port: env.PORT, host: "0.0.0.0" });
   process.stdout.write(`ClinicTurn API listening on ${env.PORT}\n`);
 

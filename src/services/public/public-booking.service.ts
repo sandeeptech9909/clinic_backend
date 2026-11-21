@@ -85,7 +85,8 @@ export function createPublicBookingService(
           photoUrl: doctor.photoUrl ?? null,
           consultationFee: doctor.consultationFee ?? null,
           labCounter: doctor.labCounter ?? null,
-          days: (await booking.getAvailableDays(clinic.id, doctor.id, undefined, { forPatients: true })).slice(0, 7),
+          // This month and next: the page shows the first few and the rest on a tap.
+          days: await booking.getAvailableDays(clinic.id, doctor.id, undefined, { forPatients: true }),
         })),
       );
       return {

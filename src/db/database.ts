@@ -178,6 +178,9 @@ export async function pingDatabase() {
 }
 
 async function ensureIndexes() {
+  await collection<Document & { _id: string }>("feedback").createIndex({ clinicId: 1, createdAt: -1 });
+  await collection<Document & { _id: string }>("feedback").createIndex({ clinicId: 1, appointmentId: 1 });
+  await collection<Document & { _id: string }>("rx_templates").createIndex({ clinicId: 1, doctorId: 1, useCount: -1 });
   await collection<Document & { _id: string }>("consent_log").createIndex({ clinicId: 1, patientId: 1, createdAt: 1 });
   await collection<Document & { _id: string }>("consent_log").createIndex({ clinicId: 1, phoneLast4: 1 });
   await collection<Document & { _id: string }>("audits").createIndex({ clinicId: 1, entity: 1, entityId: 1, createdAt: -1 });

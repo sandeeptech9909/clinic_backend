@@ -47,6 +47,49 @@ export function registerBillingRoutes(app: AppInstance, controller: BillingContr
     },
   );
 
+  const seatCounts = z.object({ doctors: z.number(), reception: z.number(), collectors: z.number(), branches: z.number() });
+  const seatSummarySchema = z.object({
+    kind: z.enum(["clinic", "lab"]),
+    plan: z.enum(["starter", "pro", "enterprise"]),
+    months: z.union([z.literal(1), z.literal(12)]),
+    kinds: z.array(z.enum(["doctors", "reception", "collectors", "branches"])),
+    planSeats: seatCounts,
+    extraSeats: seatCounts,
+    bonusSeats: seatCounts,
+    total: seatCounts,
+    inUse: seatCounts,
+    prices: z.object({ doctor: z.number(), reception: z.number(), collector: z.number(), branch: z.number() }),
+    planMonthly: z.number(),
+    extrasMonthly: z.number(),
+    renewal: z.number(),
+    canBuy: z.boolean(),
+    whyNot: z.string().nullable(),
+  });
+
+  // Settings → Plan → Extra seats (owner only).
+  app.get("/billing/seats", { schema: { response: { 200: seatSummarySchema } } }, async (request) =>
+    controller.seats(request.headers.authorization),
+  );
+
+  app.put(
+    "/billing/seats",
+    {
+      schema: {
+        body: z.object({
+          doctors: z.number().int().min(0).max(500).optional(),
+          reception: z.number().int().min(0).max(500).optional(),
+          collectors: z.number().int().min(0).max(500).optional(),
+          branches: z.number().int().min(0).max(100).optional(),
+        }),
+        response: { 200: z.object({ applied: z.boolean(), url: z.string().nullable(), summary: seatSummarySchema }) },
+      },
+    },
+    async (request) => {
+      await assertRateLimit(`billing:ip:${clientIp(request)}`, 12, 10 * 60_000);
+      return controller.changeSeats(request.headers.authorization, request.body);
+    },
+  );
+
   app.post(
     "/billing/razorpay/webhook",
     { schema: { body: z.unknown(), response: { 200: z.object({ ok: z.literal(true) }) } } },

@@ -82,11 +82,16 @@ export async function applyPlanCompliance(clinicId: string): Promise<PlanComplia
   }
 
   // Downgrade: keep the first N active seats (by name), deactivate the rest so booking limits apply.
-  if (activeDoctors > limits.maxDoctors) {
+  // Seats are shared by all branches, so what the other branches use is not free here.
+  const { orgSeatUse } = await import("./seat-use.ts");
+  const use = await orgSeatUse(clinic);
+  // A branch always keeps at least one doctor, so it can still see its patients.
+  const seatsHere = Math.max(1, limits.maxDoctors - (use.doctors - (use.byClinic.get(clinicId)?.doctors ?? activeDoctors)));
+  if (activeDoctors > seatsHere) {
     const keepActiveIds = doctors
       .filter((d) => d.isActive)
       .sort((a, b) => a.name.localeCompare(b.name))
-      .slice(0, limits.maxDoctors)
+      .slice(0, seatsHere)
       .map((d) => d.id);
     const counters = (await listDoctors(clinicId)).filter((d) => d.labCounter && d.isActive).map((d) => d.id);
     await enforceDoctorActiveSeats(clinicId, [...keepActiveIds, ...counters]);
@@ -114,7 +119,7 @@ export async function applyPlanCompliance(clinicId: string): Promise<PlanComplia
     clearedGoogleReview,
     clearedDoctorLines,
     activeDoctors,
-    maxDoctors: limits.maxDoctors,
-    seatsExceeded: activeDoctors > limits.maxDoctors,
+    maxDoctors: seatsHere,
+    seatsExceeded: activeDoctors > seatsHere,
   };
 }

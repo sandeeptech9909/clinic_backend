@@ -1,4 +1,5 @@
 import { assertOwnWhatsAppLine } from "../../lib/whatsapp-line.ts";
+import { assertSeatFree } from "../../lib/seat-use.ts";
 import { randomUUID } from "node:crypto";
 import {
   PLAN_LIMITS,
@@ -151,14 +152,8 @@ export function createAdminClinicService(doctors?: ReturnType<typeof createDocto
       requireSuperadmin(staff);
       const clinic = await findClinicById(clinicId);
       if (!clinic) throw new AppError(404, "Clinic not found");
-      const currentDoctors = await listDoctors(clinicId);
-      const limits = planLimitsFor(clinic);
-      if (currentDoctors.length >= limits.maxDoctors) {
-        throw new AppError(
-          400,
-          `The ${limits.label} plan allows max ${limits.maxDoctors} doctor seat(s). Upgrade clinic plan to Pro or Enterprise.`,
-        );
-      }
+      // Same seat rule as the owner: shared by all branches, with extra and free seats.
+      await assertSeatFree(clinicId, "doctors");
       const id = randomUUID();
       const phone = input.whatsappPhone?.trim() ? toE164(input.whatsappPhone, clinic.country || "IN") : null;
       const email = input.email?.trim().toLowerCase() || null;
@@ -648,18 +643,7 @@ export function createAdminClinicService(doctors?: ReturnType<typeof createDocto
           );
         }
       }
-      if (input.isActive && !doc.isActive) {
-        const clinic = await findClinicById(clinicId);
-        const limits = planLimitsFor(clinic);
-        const currentDoctors = await listDoctors(clinicId);
-        const activeCount = currentDoctors.filter((d) => d.isActive).length;
-        if (activeCount >= limits.maxDoctors) {
-          throw new AppError(
-            400,
-            `Cannot activate doctor: The ${limits.label} plan allows a maximum of ${limits.maxDoctors} active doctor(s). Currently ${activeCount} are active.`,
-          );
-        }
-      }
+      if (input.isActive && !doc.isActive && !doc.labCounter) await assertSeatFree(clinicId, "doctors");
       await updateDoctor({
         clinicId,
         doctorId,
@@ -701,13 +685,8 @@ export function createAdminClinicService(doctors?: ReturnType<typeof createDocto
       requireSuperadmin(staff);
       const clinic = await findClinicById(clinicId);
       if (!clinic) throw new AppError(404, "Clinic not found");
-      if (input.role === "receptionist") {
-        const limits = planLimitsFor(clinic);
-        const reception = (await listClinicStaff(clinic.id)).filter((person) => person.role === "receptionist").length;
-        if (reception >= limits.maxReceptionists) {
-          throw new AppError(400, `The ${limits.label} plan includes ${limits.maxReceptionists} reception login(s). Move the clinic to a bigger plan first.`);
-        }
-      }
+      if (input.role === "receptionist") await assertSeatFree(clinicId, "reception");
+      if (input.role === "doctor") await assertSeatFree(clinicId, "doctors");
       if (input.password.length < 8) throw new AppError(400, "Password needs at least 8 characters");
       const email = input.email.trim().toLowerCase();
       if (await findStaffByEmail(email)) throw new AppError(409, "That email is already used");
@@ -716,15 +695,6 @@ export function createAdminClinicService(doctors?: ReturnType<typeof createDocto
         await transaction(async () => {
           let doctorId: string | null = null;
           if (input.role === "doctor") {
-            const clinic = await findClinicById(clinicId);
-            const limits = planLimitsFor(clinic);
-            const currentDoctors = await listDoctors(clinicId);
-            if (currentDoctors.length >= limits.maxDoctors) {
-              throw new AppError(
-                400,
-                `The ${limits.label} plan allows max ${limits.maxDoctors} doctor seat(s). Upgrade clinic plan to add more doctors.`,
-              );
-            }
             doctorId = randomUUID();
             await insertDoctorForStaff({
               id: doctorId,

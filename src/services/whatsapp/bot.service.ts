@@ -1,4 +1,5 @@
 import { PLAN_LIMITS, planLimitsFor } from "../../domain.ts";
+import { recordFeedback, setFeedbackComment } from "../../repositories/feedback.repository.ts";
 type Messages = ReturnType<typeof botText>;
 import { recordConsent } from "../clinic/patient-privacy.service.ts";
 import {
@@ -314,7 +315,7 @@ async function replyFor(booking: BookingService, clinic: ClinicRecord, phone: st
   if (keyword === "fees") return withActions(lang, await feesReply(clinic), ["book", "location"]);
   if ((keyword === "rate_great" || keyword === "rate_good" || keyword === "rate_bad") && (await findPatientsByPhone(clinic.id, phone)).length > 0) {
     const label = keyword === "rate_great" ? "Excellent" : keyword === "rate_good" ? "Good" : "Not happy";
-    return ratingReply(clinic, phone, keyword !== "rate_bad", label, lang);
+    return ratingReply(clinic, phone, keyword === "rate_great" ? 5 : keyword === "rate_good" ? 4 : 2, label, lang);
   }
 
   const conversation = await freshConversation(clinic.id, phone);
@@ -327,6 +328,32 @@ async function replyFor(booking: BookingService, clinic: ClinicRecord, phone: st
     if (context.acknowledged) return "";
     await saveConversation({ clinicId: clinic.id, phoneE164: phone, state: "DESK_CHAT", context: { acknowledged: "1" } });
     return t.deskGotIt;
+  }
+
+  // After a low rating: this message is what went wrong. It goes to the clinic team, not the bot.
+  // Only a short command ("book", "status", "cancel visit") is not a note: a sentence that happens
+  // to say "token" or "time" is still the patient's words.
+  const shortCommand = text.trim().split(/\s+/).length <= 3 && Boolean(typedIntent(text));
+  if (state === "FEEDBACK_NOTE" && context.feedbackId && !shortCommand) {
+    await saveConversation({ clinicId: clinic.id, phoneE164: phone, state: "START", context: {} });
+    const note = text.trim();
+    if (note) {
+      const saved = await setFeedbackComment(clinic.id, context.feedbackId, note);
+      if (saved && planLimitsFor(clinic).allowStaffInbox) {
+        const { pushClinicInbox } = await import("../inbox.notify.ts");
+        await pushClinicInbox({
+          clinicId: clinic.id,
+          type: "support",
+          title: "Patient feedback",
+          body: `${saved.patientName}${saved.doctorName ? ` (${saved.doctorName})` : ""}: "${note.slice(0, 200)}"`,
+          href: "/app/feedback",
+        });
+      }
+    }
+    // Every patient may review the clinic publicly, not only the happy ones (Google does not allow asking only them).
+    const reviewUrl = planLimitsFor(clinic).allowGoogleReview ? clinic.googleReviewUrl : null;
+    const review = reviewUrl ? `\n\nIf you wish, you can also share your experience on Google:\n${reviewUrl}` : "";
+    return withActions(lang, `*Thank you* 🙏\n\nYour message has reached the ${clinic.name} team. They may call you to make it right.${review}`, ["book", "help"]);
   }
 
   const choosing = ["CHOOSE_DOCTOR", "CHOOSE_DAY", "CANCEL_PICK", "CHANGE_PICK", "ROW_PICK"].includes(state);
@@ -430,30 +457,30 @@ async function faqFor(
   const trimmed = text.trim();
   // Someone who was never a patient here is not rating a visit, whatever digit they sent.
   if (/^[1-5*⭐]/.test(trimmed) && (await findPatientsByPhone(clinic.id, phone)).length === 0) return undefined;
-  if (/^(5|4|\*{4,5}|⭐{4,5}|5\s*stars?|4\s*stars?)$/i.test(trimmed)) return ratingReply(clinic, phone, true, trimmed, lang);
-  if (/^(1|2|3|\*{1,3}|⭐{1,3}|1\s*stars?|2\s*stars?|3\s*stars?)$/i.test(trimmed)) return ratingReply(clinic, phone, false, trimmed, lang);
+  if (/^([1-5]|\*{1,5}|⭐{1,5}|[1-5]\s*stars?)$/i.test(trimmed)) {
+    const stars = /^[1-5]/.test(trimmed) ? Number(trimmed[0]) : [...trimmed].filter((char) => char === "*" || char === "⭐").length;
+    return ratingReply(clinic, phone, stars, trimmed, lang);
+  }
   return undefined;
 }
 
-/** A happy patient is asked for a public review; an unhappy one reaches the desk privately. */
-async function ratingReply(clinic: ClinicRecord, phone: string, happy: boolean, rating: string, lang: BotLanguage): Promise<BotReply> {
-  if (happy) {
+/**
+ * Saves the rating against the patient's latest visit. A happy patient is asked for a public review;
+ * an unhappy one is asked what went wrong, and that reaches the clinic team privately.
+ */
+async function ratingReply(clinic: ClinicRecord, phone: string, stars: number, rating: string, lang: BotLanguage): Promise<BotReply> {
+  const saved = await recordFeedback({ clinicId: clinic.id, phoneE164: phone, rating: stars, today: getClinicToday(clinic.timezone) });
+  if (stars >= 4) {
     const reviewUrl = planLimitsFor(clinic).allowGoogleReview ? clinic.googleReviewUrl : null;
     if (reviewUrl) {
       return `*Thank you for your rating* 🌟\n\nWe are glad your visit went well. Could you spare 15 seconds to share a review on Google? It helps other patients find ${clinic.name}.\n\n${reviewUrl}`;
     }
     return `*Thank you for your rating* 🌟\n\nWe truly appreciate your trust. Wishing you and your family good health.`;
   }
-  const canForward = planLimitsFor(clinic).allowStaffInbox;
-  if (canForward) await forwardLowRating(clinic, phone, rating);
-  const followUp = canForward
-    ? `Your feedback has been shared with the ${clinic.name} team, and they may reach out to understand what went wrong.`
-    : `Please tell the ${clinic.name} team what went wrong.`;
-  return withActions(
-    lang,
-    `*Thank you for your feedback* 🙏\n\nWe are sorry your visit did not meet your expectations. ${followUp}`,
-    ["help"],
-  );
+  if (planLimitsFor(clinic).allowStaffInbox) await forwardLowRating(clinic, phone, rating);
+  // The next message is the patient's own words about what went wrong.
+  await saveConversation({ clinicId: clinic.id, phoneE164: phone, state: "FEEDBACK_NOTE", context: { feedbackId: saved.id } });
+  return `*Thank you for telling us* 🙏\n\nWe are sorry your visit did not go well. What went wrong? Please write it in one message; only the ${clinic.name} team will read it.`;
 }
 
 /** Puts a patient's tap in the desk inbox, with who they are and their visit today. */
@@ -488,7 +515,7 @@ async function forwardLowRating(clinic: ClinicRecord, phone: string, rating: str
     type: "support",
     title: "Low patient rating",
     body: `${who} (${maskPhone(phone, clinic.country)}) rated their visit: ${rating}. Please follow up.`,
-    href: "/app/patients",
+    href: "/app/feedback",
   });
 }
 

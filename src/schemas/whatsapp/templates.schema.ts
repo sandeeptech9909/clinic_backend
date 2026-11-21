@@ -45,6 +45,7 @@ export const templatesListResponseSchema = z.object({
   missingMustHave: z.number(),
   missingTotal: z.number(),
   needsAction: z.number(),
+  ownLineLiveAt: z.string().nullable().default(null),
 });
 
 export const activateTemplateResponseSchema = z.object({

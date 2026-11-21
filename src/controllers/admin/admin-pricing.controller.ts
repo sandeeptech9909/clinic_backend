@@ -10,7 +10,15 @@ export function createAdminPricingController(pricing: PricingService, actor: Act
     get: async (header: string | undefined) => pricing.forAdmin(await actor(header)),
     update: async (
       header: string | undefined,
-      body: { plans: PricingRecord["plans"]; labPlans?: PricingRecord["plans"]; packs: PricingRecord["packs"]; marketingCredits: number },
+      body: {
+        plans: PricingRecord["plans"];
+        labPlans?: PricingRecord["plans"];
+        packs: PricingRecord["packs"];
+        marketingCredits: number;
+        extraSeats?: PricingRecord["extraSeats"];
+        metaAlerts?: PricingRecord["metaAlerts"];
+      },
     ) => pricing.update(await actor(header), body),
+    reset: async (header: string | undefined) => pricing.resetToDefaults(await actor(header)),
   };
 }

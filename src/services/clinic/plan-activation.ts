@@ -1,4 +1,4 @@
-import { planExpiresAtFromMonths, TRIAL_DAYS, type BillingPeriodMonths, type ClinicPlan } from "../../domain.ts";
+import { planExpiresAtFromMonths, TRIAL_DAYS, type BillingPeriodMonths, type ClinicPlan, type SeatCounts } from "../../domain.ts";
 import { collection } from "../../db/database.ts";
 import { AppError } from "../../lib/errors.ts";
 import { applyPlanCompliance } from "../../lib/plan-compliance.ts";
@@ -44,9 +44,16 @@ export async function applyPaidPlan(
   billingMonths: BillingPeriodMonths,
   askedBy: string,
   payment?: PaymentRecord,
+  /** The extra seats paid with this plan. Left out: worked out (kept on renewal, people in use on a change). */
+  seats?: SeatCounts | null,
 ) {
   const clinic = await findClinicById(clinicId);
   if (!clinic) throw new AppError(404, "Clinic not found");
+  // Extra seats live on the owner's main clinic; decided before the plan changes.
+  const { orgPrimaryOf } = await import("../../lib/org-branches.ts");
+  const { applyExtraSeats, extrasForPlan } = await import("./extra-seats.service.ts");
+  const primary = (await orgPrimaryOf(clinicId)) ?? clinic;
+  const nextSeats = seats ?? (await extrasForPlan(primary, plan));
   // Claim signup completion before writing plan fields so choosePlan cannot send a second ops mail.
   const claimedSignup = clinic.needsPlanChoice ? await claimPlanChoice(clinicId) : false;
   const firstSignupPayment = Boolean(payment && claimedSignup);
@@ -72,6 +79,7 @@ export async function applyPaidPlan(
         }
       : {}),
   });
+  await applyExtraSeats(primary.id, nextSeats);
   await applyPlanCompliance(clinicId);
   const label = plan === "enterprise" ? "Enterprise" : plan === "pro" ? "Pro" : "Starter";
   // Said plainly, so nobody reads "1 month" as the free trial being cut short.

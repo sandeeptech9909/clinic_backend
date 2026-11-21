@@ -4,6 +4,13 @@ export const creditPackIdSchema = z.enum(["credits_1k", "credits_5k", "credits_2
 
 export const creditSummarySchema = z.object({
   month: z.string(),
+  /** Sends from its own WhatsApp number (live): Meta bills the clinic, these credits do not apply. */
+  ownNumber: z.boolean(),
+  /** Own number: the Meta balance estimate from what the owner noted and the messages sent. */
+  metaFunds: z
+    .object({ addedInr: z.number(), spentInr: z.number(), leftInr: z.number(), addedAt: z.string(), blockedAt: z.string().nullable() })
+    .nullable(),
+  metaAlerts: z.object({ firstInr: z.number(), lastInr: z.number() }),
   allowance: z.number(),
   used: z.number(),
   planLeft: z.number(),

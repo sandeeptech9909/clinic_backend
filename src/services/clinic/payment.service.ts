@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { type BillingPeriodMonths, type ClinicPlan, type CreditPackId, type StaffRecord } from "../../domain.ts";
-import { creditPack, planPrice, quoteManualCredits } from "../pricing/pricing.service.ts";
+import { type BillingPeriodMonths, type ClinicPlan, type CreditPackId, type SeatCounts, type StaffRecord } from "../../domain.ts";
+import { creditPack, planPriceWithSeats, quoteManualCredits } from "../pricing/pricing.service.ts";
+import { applyExtraSeats, createExtraSeatsService, extrasForPlan } from "./extra-seats.service.ts";
+import { orgPrimaryOf } from "../../lib/org-branches.ts";
 import { clinicOf } from "../../lib/access.ts";
 import { AppError } from "../../lib/errors.ts";
 import { findClinicById, type ClinicRecord } from "../../repositories/clinic.repository.ts";
@@ -24,13 +26,42 @@ export async function createPaymentLink(
   returnTo: "onboarding" | "login" = "login",
 ): Promise<string> {
   if (!onlinePaymentAvailable(clinic)) throw new AppError(400, "Online payment is not available for this clinic. Ask ClinicTurn to renew.");
-  const amountPaise = (await planPrice(plan, months, clinic.kind)) * 100;
+  // The plan plus the extra seats the owner keeps on it (bought, or needed for people already in use).
+  const primary = (await orgPrimaryOf(clinic.id)) ?? clinic;
+  const seats = await extrasForPlan(primary, plan);
+  const amountPaise = (await planPriceWithSeats(plan, months, clinic.kind, seats)) * 100;
   const label = plan.charAt(0).toUpperCase() + plan.slice(1);
+  const extra = seatsLabel(seats);
   return openRazorpayLink(clinic, customer, {
     amountPaise,
-    description: `ClinicTurn ${label} plan, ${months === 12 ? "1 year" : "1 month"}`,
+    description: `ClinicTurn ${label} plan, ${months === 12 ? "1 year" : "1 month"}${extra ? ` + ${extra}` : ""}`,
     callbackPath: returnTo === "onboarding" ? "/onboarding/plan?paid=1" : "/login",
-    record: { kind: "plan", plan, months },
+    record: { kind: "plan", plan, months, seats },
+  });
+}
+
+/** "2 extra doctors, 1 extra reception" */
+export function seatsLabel(seats: Partial<SeatCounts> | null | undefined) {
+  const words = { doctors: ["doctor", "doctors"], reception: ["reception", "reception"], collectors: ["collector", "collectors"], branches: ["branch", "branches"] } as const;
+  return (Object.keys(words) as Array<keyof SeatCounts>)
+    .filter((key) => (seats?.[key] ?? 0) > 0)
+    .map((key) => `${seats![key]} extra ${seats![key] === 1 ? words[key][0] : words[key][1]}`)
+    .join(", ");
+}
+
+/** Extra seats bought during a paid period: the days left, at the period's price. */
+export async function createSeatsPaymentLink(
+  clinic: ClinicRecord,
+  seats: SeatCounts,
+  amountInr: number,
+  customer: { name: string; email: string },
+): Promise<string> {
+  if (!onlinePaymentAvailable(clinic)) throw new AppError(400, "Online payment is not set up yet. Ask ClinicTurn to add the seats.");
+  return openRazorpayLink(clinic, customer, {
+    amountPaise: amountInr * 100,
+    description: `ClinicTurn extra seats for the rest of this plan period (${seatsLabel(seats) || "seats"} in all)`,
+    callbackPath: "/app/settings#extra-seats",
+    record: { kind: "seats", plan: clinic.plan || "starter", months: clinic.billingPeriodMonths === 12 ? 12 : 1, seats },
   });
 }
 
@@ -73,7 +104,7 @@ async function openRazorpayLink(
     amountPaise: number;
     description: string;
     callbackPath: string;
-    record: { kind: "plan" | "credits"; plan: ClinicPlan; months: BillingPeriodMonths; credits?: number };
+    record: { kind: "plan" | "credits" | "seats"; plan: ClinicPlan; months: BillingPeriodMonths; credits?: number; seats?: SeatCounts };
   },
 ): Promise<string> {
   const amountPaise = input.amountPaise;
@@ -108,7 +139,13 @@ async function openRazorpayLink(
 }
 
 export function createPaymentService() {
+  const seats = createExtraSeatsService({ seatsPaymentLink: createSeatsPaymentLink });
   return {
+    /** Settings → Plan → Extra seats: what the owner has, uses and would pay. */
+    seatSummary: (staff: StaffRecord) => seats.summary(staff),
+    /** Fewer seats apply at once; more open a payment for the days left in the period. */
+    changeSeats: (staff: StaffRecord, wanted: Partial<SeatCounts>) => seats.change(staff, wanted),
+
     async paymentLink(staff: StaffRecord, plan: ClinicPlan, months: BillingPeriodMonths, returnTo: "onboarding" | "login" = "login") {
       if (staff.role !== "owner") throw new AppError(403, "Only the clinic owner can pay for a plan");
       const clinic = await findClinicById(clinicOf(staff));
@@ -162,10 +199,15 @@ export function createPaymentService() {
           });
           return { ok: true as const };
         }
+        if (row.kind === "seats") {
+          const primary = (await orgPrimaryOf(row.clinicId)) ?? (await findClinicById(row.clinicId));
+          if (primary && row.seats) await applyExtraSeats(primary.id, row.seats);
+          return { ok: true as const };
+        }
         await applyPaidPlan(row.clinicId, row.plan, row.months, "Paid online", {
           amount: row.amountPaise / 100,
           ref: paymentId ?? row.id,
-        });
+        }, row.seats);
       } catch (error) {
         // The money is taken: never leave the link "paid" with nothing given. Reopen the claim and
         // fail the request, so Razorpay redelivers the event and the next try applies it.

@@ -1,4 +1,5 @@
-import { isSharedWhatsAppPhone } from "../../lib/whatsapp-line.ts";
+import { isSharedWhatsAppPhone, ownLineLive } from "../../lib/whatsapp-line.ts";
+import { orgSeatUse } from "../../lib/seat-use.ts";
 import { createHmac, randomUUID } from "node:crypto";
 import { safeEqual } from "../../lib/crypto.ts";
 import { currentPricing, plansFor } from "../pricing/pricing.service.ts";
@@ -170,8 +171,9 @@ export function createAuthService(secret: string) {
         }
         if (staff.role === "receptionist" && clinic) await assertReceptionSeat(clinic);
         if (staff.role === "collector" && (clinic?.kind !== "lab" || !planLimitsFor(clinic).allowHomeCollection)) {
-          throw new AppError(403, "Collector logins need a lab on Pro or Enterprise.");
+          throw new AppError(403, "Collector logins are for labs with home collection.");
         }
+        if (staff.role === "collector" && clinic) await assertCollectorSeat(clinic);
         if (await hasDeliveredPendingVerification(staff.id)) {
           throw new AppError(403, "Verify the clinic email before signing in. Open the link we sent, or send a new one from registration.");
         }
@@ -231,8 +233,9 @@ export function createAuthService(secret: string) {
         }
         if (staff.role === "receptionist") await assertReceptionSeat(clinic);
         if (staff.role === "collector" && (clinic.kind !== "lab" || !planLimitsFor(clinic).allowHomeCollection)) {
-          throw new AppError(403, "Collector logins need a lab on Pro or Enterprise.");
+          throw new AppError(403, "Collector logins are for labs with home collection.");
         }
+        if (staff.role === "collector" && clinic) await assertCollectorSeat(clinic);
         if (staff.role === "doctor") return { ...staff, soloDesk: await runsDeskAlone(clinic.id) };
       }
       return staff;
@@ -757,7 +760,8 @@ export function createAuthService(secret: string) {
       if (!clinic) throw new AppError(404, "Clinic not found");
       const rawDoctors = await listDoctors(clinic.id);
       // A lab's collection counters are not doctor seats.
-      const activeDoctorCount = rawDoctors.filter((d) => d.isActive && !d.labCounter).length;
+      // Doctor seats are shared by every branch of the owner.
+      const activeDoctorCount = (await orgSeatUse(clinic)).doctors;
       const limits = planLimitsFor(clinic);
       const pricing = await currentPricing();
       const maxDoctors = limits.maxDoctors;
@@ -805,6 +809,8 @@ export function createAuthService(secret: string) {
           whatsappPhoneNumberId: staff.role === "owner" ? clinic.whatsappPhoneNumberId ?? null : null,
           whatsappBusinessAccountId: staff.role === "owner" ? clinic.whatsappBusinessAccountId ?? null : null,
           whatsappDisplayPhone: clinic.whatsappDisplayPhone ?? null,
+          /** Every message goes from the clinic's own number (Meta approved all its templates). */
+          whatsappOwnLineLive: ownLineLive(clinic),
           googleMapsUrl: clinic.googleMapsUrl ?? null,
           googleReviewUrl: clinic.googleReviewUrl ?? null,
           deskUpiVpa: clinic.deskUpiVpa ?? null,
@@ -1265,13 +1271,28 @@ export function publicStaff(staff: StaffRecord) {
 }
 
 /** Reception logins over the plan's seats (after a downgrade) stop working until the owner removes extras in Team. */
-async function assertReceptionSeat(clinic: { id: string; plan?: ClinicPlan | null; kind?: "clinic" | "lab" | null }) {
-  const limits = planLimitsFor(clinic);
-  const seats = (await listClinicStaff(clinic.id)).filter((person) => person.role === "receptionist").length;
+async function assertReceptionSeat(clinic: { id: string; orgId?: string | null; plan?: ClinicPlan | null; kind?: "clinic" | "lab" | null }) {
+  // Seats count across all branches, and include extra and free seats (read from the stored clinic).
+  const stored = (await findClinicById(clinic.id)) ?? clinic;
+  const limits = planLimitsFor(stored);
+  const seats = (await orgSeatUse({ id: clinic.id, orgId: stored.orgId ?? clinic.orgId ?? null })).reception;
   if (seats > limits.maxReceptionists) {
     throw new AppError(
       403,
-      `The ${limits.label} plan includes ${limits.maxReceptionists} reception login${limits.maxReceptionists === 1 ? "" : "s"}; this clinic has ${seats}. Ask the owner to remove the extra logins in Team, or move to a bigger plan.`,
+      `The ${limits.label} plan includes ${limits.maxReceptionists} reception login${limits.maxReceptionists === 1 ? "" : "s"} across all branches; there are ${seats}. Ask the owner to add an extra reception seat in Settings → Plan, or remove a login in Team.`,
+    );
+  }
+}
+
+/** Collector logins over the lab's seats (after a downgrade) stop working until the owner adds a seat or removes one. */
+async function assertCollectorSeat(clinic: { id: string; orgId?: string | null; plan?: ClinicPlan | null; kind?: "clinic" | "lab" | null }) {
+  const stored = (await findClinicById(clinic.id)) ?? clinic;
+  const limits = planLimitsFor(stored);
+  const seats = (await orgSeatUse({ id: clinic.id, orgId: stored.orgId ?? clinic.orgId ?? null })).collectors;
+  if (seats > limits.maxCollectors) {
+    throw new AppError(
+      403,
+      `The ${limits.label} plan includes ${limits.maxCollectors} collector login${limits.maxCollectors === 1 ? "" : "s"} across all branches; there are ${seats}. Ask the owner to add an extra collector seat in Settings → Plan, or remove a login in Team.`,
     );
   }
 }

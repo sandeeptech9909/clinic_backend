@@ -1,8 +1,9 @@
 import type { ClinicRecord } from "../repositories/clinic.repository.ts";
+import { ownLineLive } from "./whatsapp-line.ts";
 
-/** Digits for the WhatsApp line patients actually message (shared platform or dedicated). */
+/** Digits for the WhatsApp line patients actually message: the clinic's own once live, else the shared one. */
 export function clinicBookingWhatsAppDigits(clinic: ClinicRecord): string {
-  if (clinic.whatsappChannelType === "dedicated" && clinic.whatsappDisplayPhone) {
+  if (ownLineLive(clinic) && clinic.whatsappDisplayPhone) {
     return clinic.whatsappDisplayPhone.replace(/\D/g, "");
   }
   return (process.env.WHATSAPP_SHARED_PHONE || clinic.phone || "").replace(/\D/g, "");
@@ -11,7 +12,7 @@ export function clinicBookingWhatsAppDigits(clinic: ClinicRecord): string {
 /** WhatsApp link that starts a booking with this clinic's bot. */
 export function clinicBookingLink(clinic: ClinicRecord): string {
   const digits = clinicBookingWhatsAppDigits(clinic);
-  if (clinic.whatsappChannelType === "dedicated" && clinic.whatsappDisplayPhone) {
+  if (ownLineLive(clinic) && clinic.whatsappDisplayPhone) {
     return `https://wa.me/${digits}?text=${encodeURIComponent("Hi")}`;
   }
   return `https://wa.me/${digits}?text=${encodeURIComponent(`BOOK ${clinic.slug}`)}`;

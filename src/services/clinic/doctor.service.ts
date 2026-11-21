@@ -1,4 +1,5 @@
 import { cachedRead } from "../../lib/sync-cache.ts";
+import { assertSeatFree, orgSeatUse } from "../../lib/seat-use.ts";
 import { transaction } from "../../db/database.ts";
 import { PLAN_LIMITS, type StaffRecord, planLimitsFor } from "../../domain.ts";
 import { clinicOf } from "../../lib/access.ts";
@@ -79,18 +80,9 @@ export function createDoctorService(notifications: NotificationService) {
       }
       // A lab has collection counters (made from its hours) and staff logins, not doctors.
       if (clinic?.kind === "lab") throw new AppError(400, "Labs do not add doctors. Add reception or collector logins in Team.");
-      // A lab's collection counters are not doctor seats.
-      const currentDoctors = (await listDoctors(clinicId)).filter((row) => !row.labCounter);
       const limits = planLimitsFor(clinic);
-
-      // NOTE: creation counts every doctor, while activation/enforcement count active doctors only.
-      // Which one is intended is a business decision, so the existing behaviour is kept.
-      if (currentDoctors.length >= limits.maxDoctors) {
-        throw new AppError(
-          400,
-          `Your ${limits.label} plan allows max ${limits.maxDoctors} doctor seat(s). Change the plan in Settings to add more doctors.`,
-        );
-      }
+      // An active doctor holds a seat; seats are shared by all branches (a lab's counters never count).
+      await assertSeatFree(clinicId, "doctors");
 
       if (input.whatsappPhone?.trim() && !limits.allowDedicatedWhatsApp) {
         throw new AppError(400, `Dedicated doctor WhatsApp lines require Pro or Enterprise. Your ${limits.label} plan uses the shared reception line.`);
@@ -170,14 +162,18 @@ export function createDoctorService(notifications: NotificationService) {
       const limits = planLimitsFor(clinic);
       const doctors = await listDoctors(clinicId);
       const uniqueIds = [...new Set(keepActiveIds.map((id) => id.trim()).filter(Boolean))];
+      // Seats are shared by all branches: what the other branches use is not free here.
+      const use = clinic ? await orgSeatUse(clinic) : null;
+      const otherBranches = use ? use.doctors - (use.byClinic.get(clinicId)?.doctors ?? 0) : 0;
+      const seatsHere = Math.max(0, limits.maxDoctors - otherBranches);
 
       if (uniqueIds.length === 0) {
         throw new AppError(400, "Select at least one doctor to keep active.");
       }
-      if (uniqueIds.length > limits.maxDoctors) {
+      if (uniqueIds.length > seatsHere) {
         throw new AppError(
           400,
-          `Your ${limits.label} plan allows max ${limits.maxDoctors} active doctor seat(s). Select fewer doctors.`,
+          `Your ${limits.label} plan has ${seatsHere} doctor seat${seatsHere === 1 ? "" : "s"} free for this branch. Select fewer doctors, or add an extra doctor seat in Settings → Plan.`,
         );
       }
 
@@ -188,8 +184,8 @@ export function createDoctorService(notifications: NotificationService) {
         }
       }
 
-      const activeCount = doctors.filter((d) => d.isActive).length;
-      if (activeCount <= limits.maxDoctors) {
+      const activeCount = doctors.filter((d) => d.isActive && !d.labCounter).length;
+      if (activeCount <= seatsHere) {
         throw new AppError(400, "Doctor seats already match your plan. No changes needed.");
       }
 
@@ -199,7 +195,7 @@ export function createDoctorService(notifications: NotificationService) {
       return {
         ok: true as const,
         activeCount: uniqueIds.length,
-        maxDoctors: limits.maxDoctors,
+        maxDoctors: seatsHere,
         plan: clinic?.plan || "starter",
         compliance,
       };
@@ -234,16 +230,7 @@ export function createDoctorService(notifications: NotificationService) {
       // Only the owner puts a doctor on or off the roster; a doctor editing their profile keeps
       // whatever the owner chose (otherwise a removed doctor could switch themselves back on).
       const isActive = staff.role === "owner" ? input.isActive : existingDoc.isActive;
-      if (isActive && !existingDoc.isActive) {
-        const currentDoctors = await listDoctors(clinicId);
-        const activeCount = currentDoctors.filter((d) => d.isActive).length;
-        if (activeCount >= limits.maxDoctors) {
-          throw new AppError(
-            400,
-            `Cannot activate doctor: Your ${limits.label} plan permits a maximum of ${limits.maxDoctors} active doctor(s). Currently ${activeCount} are active. Please upgrade your plan or deactivate another doctor first.`,
-          );
-        }
-      }
+      if (isActive && !existingDoc.isActive && !existingDoc.labCounter) await assertSeatFree(clinicId, "doctors");
       if (input.whatsappPhone?.trim() && !limits.allowDedicatedWhatsApp) {
         throw new AppError(400, `Dedicated doctor WhatsApp lines require Pro or Enterprise. Your ${limits.label} plan uses the shared reception line.`);
       }

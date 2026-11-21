@@ -1,0 +1,95 @@
+import { z } from "zod/v4";
+import type { AppInstance } from "../types.ts";
+import type { StaffRecord } from "../../domain.ts";
+import type { createRxTemplateService, RxTemplateInput } from "../../services/clinic/rx-template.service.ts";
+
+type RxTemplateService = ReturnType<typeof createRxTemplateService>;
+type ActorFn = (header: string | undefined) => Promise<StaffRecord>;
+
+const item = z.object({
+  medicineName: z.string().max(200),
+  dosage: z.string().max(100),
+  duration: z.string().max(100),
+  instruction: z.string().max(300),
+});
+
+const template = z.object({
+  id: z.string(),
+  doctorId: z.string().nullable(),
+  name: z.string(),
+  diagnosis: z.string().nullable(),
+  advice: z.string().nullable(),
+  followUpDays: z.number().nullable(),
+  medicines: z.array(item),
+  useCount: z.number(),
+  updatedAt: z.string(),
+});
+
+const body = z.object({
+  name: z.string().max(80),
+  diagnosis: z.string().max(400).nullable().optional(),
+  advice: z.string().max(2000).nullable().optional(),
+  followUpDays: z.number().int().min(0).max(365).nullable().optional(),
+  medicines: z.array(item).max(30),
+  shared: z.boolean().optional(),
+  doctorId: z.string().nullable().optional(),
+});
+
+/** Prescription templates and "repeat last Rx" for the doctor's prescription screen. */
+export function registerRxTemplateRoutes(app: AppInstance, service: RxTemplateService, actor: ActorFn) {
+  app.get(
+    "/rx-templates",
+    { schema: { querystring: z.object({ doctorId: z.string().optional() }), response: { 200: z.object({ templates: z.array(template) }) } } },
+    async (request) => service.list(await actor(request.headers.authorization), request.query.doctorId),
+  );
+
+  app.post("/rx-templates", { schema: { body, response: { 200: template } } }, async (request) =>
+    service.create(await actor(request.headers.authorization), request.body as RxTemplateInput),
+  );
+
+  app.put(
+    "/rx-templates/:id",
+    { schema: { params: z.object({ id: z.string() }), body, response: { 200: template } } },
+    async (request) => service.update(await actor(request.headers.authorization), request.params.id, request.body as RxTemplateInput),
+  );
+
+  app.delete(
+    "/rx-templates/:id",
+    { schema: { params: z.object({ id: z.string() }), response: { 200: z.object({ ok: z.literal(true) }) } } },
+    async (request) => service.remove(await actor(request.headers.authorization), request.params.id),
+  );
+
+  app.post(
+    "/rx-templates/:id/used",
+    { schema: { params: z.object({ id: z.string() }), response: { 200: z.object({ ok: z.literal(true) }) } } },
+    async (request) => service.used(await actor(request.headers.authorization), request.params.id),
+  );
+
+  app.get(
+    "/appointments/:appointmentId/rx-help",
+    {
+      schema: {
+        params: z.object({ appointmentId: z.string() }),
+        response: {
+          200: z.object({
+            last: z
+              .object({
+                appointmentId: z.string(),
+                visitDate: z.string(),
+                doctorName: z.string().nullable(),
+                rx: z.object({
+                  diagnosis: z.string().nullable().optional(),
+                  advice: z.string().nullable().optional(),
+                  followUpDays: z.number().nullable().optional(),
+                  medicines: z.array(item),
+                }),
+              })
+              .nullable(),
+            frequent: z.array(item),
+          }),
+        },
+      },
+    },
+    async (request) => service.forVisit(await actor(request.headers.authorization), request.params.appointmentId),
+  );
+}

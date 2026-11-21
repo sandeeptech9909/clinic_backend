@@ -8,7 +8,7 @@ import type {
   ClinicSubscriptionStatus,
   ClinicAutomation,
 } from "../domain.ts";
-import { effectiveAutomation, type ClinicSeatOverrides } from "../domain.ts";
+import { effectiveAutomation, type ClinicSeatOverrides, type SeatCounts } from "../domain.ts";
 
 export type { ClinicPlan, ClinicStatus, ClinicCountry, ClinicCurrency, ClinicDateFormat, ClinicSubscriptionStatus };
 export type WhatsAppChannelType = "shared" | "dedicated";
@@ -36,6 +36,12 @@ export type ClinicRecord = {
   kind: "clinic" | "lab";
   /** Seats and messages agreed with this customer instead of the plan's (Admin). Null: the plan's. */
   seatOverrides: ClinicSeatOverrides | null;
+  /** Seats bought on top of the plan; charged with the plan every period. Kept on the main clinic, copied to branches. */
+  extraSeats: SeatCounts;
+  /** Seats given free (people already in use when the plans changed). Never charged. */
+  bonusSeats: SeatCounts;
+  /** Own WhatsApp number: Meta funds the owner said they added, and what the messages since have cost (estimate, ₹). */
+  metaFunds: MetaFunds | null;
   id: string;
   /** Shared across same-owner branches. Defaults to clinic id for single-location orgs. */
   orgId: string;
@@ -124,6 +130,8 @@ export type ClinicRecord = {
   whatsappPhoneNumberId: string | null;
   whatsappBusinessAccountId: string | null;
   whatsappDisplayPhone: string | null;
+  /** When Meta approved every template on the clinic's own number; until then the ClinicTurn number sends. */
+  whatsappOwnLineLiveAt: string | null;
   logoUrl: string | null;
   bannerUrl: string | null;
   country: ClinicCountry;
@@ -148,6 +156,9 @@ export type ClinicRecord = {
 type ClinicDoc = {
   kind?: "clinic" | "lab";
   seatOverrides?: ClinicSeatOverrides | null;
+  extraSeats?: Partial<SeatCounts> | null;
+  bonusSeats?: Partial<SeatCounts> | null;
+  metaFunds?: MetaFunds | null;
   _id: string;
   orgId?: string;
   orgPrimary?: boolean;
@@ -216,6 +227,7 @@ type ClinicDoc = {
   whatsappPhoneNumberId?: string | null;
   whatsappBusinessAccountId?: string | null;
   whatsappDisplayPhone?: string | null;
+  whatsappOwnLineLiveAt?: string | null;
   logoUrl?: string | null;
   bannerUrl?: string | null;
   country?: ClinicCountry;
@@ -278,6 +290,9 @@ function mapClinic(row: ClinicDoc): ClinicRecord {
     googleMapsUrl: row.googleMapsUrl ?? null,
     googleReviewUrl: row.googleReviewUrl ?? null,
     seatOverrides: row.seatOverrides && Object.keys(row.seatOverrides).length > 0 ? row.seatOverrides : null,
+    extraSeats: seatCounts(row.extraSeats),
+    bonusSeats: seatCounts(row.bonusSeats),
+    metaFunds: row.metaFunds ?? null,
     deskUpiVpa: row.deskUpiVpa ?? null,
     webBookingHoldEnabled: row.webBookingHoldEnabled === true,
     webBookingHoldAmountInr:
@@ -373,6 +388,7 @@ function mapClinic(row: ClinicDoc): ClinicRecord {
     whatsappPhoneNumberId: row.whatsappPhoneNumberId ?? null,
     whatsappBusinessAccountId: row.whatsappBusinessAccountId ?? null,
     whatsappDisplayPhone: row.whatsappDisplayPhone ?? null,
+    whatsappOwnLineLiveAt: row.whatsappOwnLineLiveAt ?? null,
     logoUrl: row.logoUrl ?? null,
     bannerUrl: row.bannerUrl ?? null,
     country,
@@ -500,6 +516,7 @@ export async function insertClinic(input: {
   whatsappPhoneNumberId?: string | null;
   whatsappBusinessAccountId?: string | null;
   whatsappDisplayPhone?: string | null;
+  whatsappOwnLineLiveAt?: string | null;
   logoUrl?: string | null;
   bannerUrl?: string | null;
   country?: ClinicCountry;
@@ -656,6 +673,7 @@ export async function updateClinic(
     whatsappPhoneNumberId?: string | null;
     whatsappBusinessAccountId?: string | null;
     whatsappDisplayPhone?: string | null;
+    whatsappOwnLineLiveAt?: string | null;
     logoUrl?: string | null;
     bannerUrl?: string | null;
     country?: ClinicCountry;
@@ -723,6 +741,23 @@ export async function updateClinic(
   if (input.whatsappPhoneNumberId !== undefined) updateFields.whatsappPhoneNumberId = input.whatsappPhoneNumberId;
   if (input.whatsappBusinessAccountId !== undefined) updateFields.whatsappBusinessAccountId = input.whatsappBusinessAccountId;
   if (input.whatsappDisplayPhone !== undefined) updateFields.whatsappDisplayPhone = input.whatsappDisplayPhone;
+  if (input.whatsappOwnLineLiveAt !== undefined) updateFields.whatsappOwnLineLiveAt = input.whatsappOwnLineLiveAt;
+  // A different own number or business account (or back to the shared line) starts over: the
+  // ClinicTurn number sends again until Meta approves the templates on the new account.
+  if (
+    input.whatsappOwnLineLiveAt === undefined &&
+    (input.whatsappPhoneNumberId !== undefined || input.whatsappBusinessAccountId !== undefined || input.whatsappChannelType === "shared")
+  ) {
+    const current = await collection<ClinicDoc>("clinics").findOne(
+      { _id: id },
+      { projection: { whatsappPhoneNumberId: 1, whatsappBusinessAccountId: 1, whatsappOwnLineLiveAt: 1 }, ...mongoOptions() },
+    );
+    const changed =
+      input.whatsappChannelType === "shared" ||
+      (input.whatsappPhoneNumberId !== undefined && (input.whatsappPhoneNumberId ?? null) !== (current?.whatsappPhoneNumberId ?? null)) ||
+      (input.whatsappBusinessAccountId !== undefined && (input.whatsappBusinessAccountId ?? null) !== (current?.whatsappBusinessAccountId ?? null));
+    if (changed && current?.whatsappOwnLineLiveAt) updateFields.whatsappOwnLineLiveAt = null;
+  }
   if (input.logoUrl !== undefined) updateFields.logoUrl = input.logoUrl;
   if (input.bannerUrl !== undefined) updateFields.bannerUrl = input.bannerUrl;
   if (input.country !== undefined) updateFields.country = input.country;
@@ -771,6 +806,69 @@ export async function claimPlanChoice(clinicId: string, chosenAt = new Date().to
       $or: [{ planChosenAt: null }, { planChosenAt: { $exists: false } }],
     },
     { $set: { planChosenAt: chosenAt } },
+    mongoOptions(),
+  );
+  return result.modifiedCount > 0;
+}
+
+export type MetaFunds = {
+  /** Rupees the owner added in Meta, as they told us. */
+  addedInr: number;
+  /** Estimated rupees spent on messages since then. */
+  spentInr: number;
+  addedAt: string;
+  /** Which warnings were already sent for this top-up. */
+  warnedFirst: boolean;
+  warnedLast: boolean;
+  /** Meta refused to send for a payment problem (error 131042), when it happened. */
+  blockedAt: string | null;
+};
+
+const SEAT_KEYS = ["doctors", "reception", "collectors", "branches"] as const;
+
+export function seatCounts(row: Partial<SeatCounts> | null | undefined): SeatCounts {
+  return Object.fromEntries(SEAT_KEYS.map((key) => [key, Math.max(0, Math.floor(row?.[key] ?? 0))])) as SeatCounts;
+}
+
+/** Seats bought and seats given free, on one clinic (the main clinic of an owner; copied to branches). */
+export async function setClinicSeats(id: string, input: { extraSeats?: Partial<SeatCounts>; bonusSeats?: Partial<SeatCounts> }) {
+  const $set: Record<string, SeatCounts> = {};
+  if (input.extraSeats) $set.extraSeats = seatCounts(input.extraSeats);
+  if (input.bonusSeats) $set.bonusSeats = seatCounts(input.bonusSeats);
+  if (Object.keys($set).length === 0) return;
+  await collection<ClinicDoc>("clinics").updateOne({ _id: id }, { $set }, mongoOptions());
+}
+
+export async function setMetaFunds(id: string, funds: MetaFunds | null) {
+  await collection<ClinicDoc>("clinics").updateOne({ _id: id }, { $set: { metaFunds: funds } }, mongoOptions());
+}
+
+/** Adds an estimated message cost; returns the funds after it, or null when none are tracked. */
+export async function spendMetaFunds(id: string, inr: number): Promise<MetaFunds | null> {
+  const row = await collection<ClinicDoc>("clinics").findOneAndUpdate(
+    { _id: id, metaFunds: { $type: "object" } },
+    { $inc: { "metaFunds.spentInr": inr } },
+    { ...mongoOptions(), returnDocument: "after" },
+  );
+  return row?.metaFunds ?? null;
+}
+
+/** Marks a warning as sent, once: true only for the caller that set it. */
+export async function claimMetaFundsWarning(id: string, which: "warnedFirst" | "warnedLast") {
+  const result = await collection<ClinicDoc>("clinics").updateOne(
+    { _id: id, [`metaFunds.${which}`]: false },
+    { $set: { [`metaFunds.${which}`]: true } },
+    mongoOptions(),
+  );
+  return result.modifiedCount > 0;
+}
+
+/** Records a Meta payment refusal once per problem: true only the first time. */
+export async function claimMetaFundsBlocked(id: string) {
+  const at = new Date().toISOString();
+  const result = await collection<ClinicDoc>("clinics").updateOne(
+    { _id: id, $or: [{ "metaFunds.blockedAt": null }, { metaFunds: null }, { metaFunds: { $exists: false } }] },
+    [{ $set: { metaFunds: { $mergeObjects: [{ addedInr: 0, spentInr: 0, addedAt: at, warnedFirst: true, warnedLast: true }, { $ifNull: ["$metaFunds", {}] }, { blockedAt: at }] } } }],
     mongoOptions(),
   );
   return result.modifiedCount > 0;

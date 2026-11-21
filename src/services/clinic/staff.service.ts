@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { assertSeatFree } from "../../lib/seat-use.ts";
 import { PLAN_LIMITS, type StaffRecord, planLimitsFor } from "../../domain.ts";
 import { clinicOf } from "../../lib/access.ts";
 import { AppError } from "../../lib/errors.ts";
@@ -68,23 +69,9 @@ export function createStaffService() {
       const limits = planLimitsFor(clinic);
       if (role === "collector" && clinic.kind !== "lab") throw new AppError(400, "Collector logins are for labs.");
       if (role === "collector" && !limits.allowHomeCollection) throw new AppError(400, "Collector logins come with home collection on Pro.");
-      if (role === "collector") {
-        const collectors = (await listClinicStaff(clinicId)).filter((person) => person.role === "collector").length;
-        if (collectors >= limits.maxCollectors) {
-          throw new AppError(400, `Your plan includes ${limits.maxCollectors} collector logins. Move to Enterprise for more.`);
-        }
-      }
-      if (role === "receptionist") {
-        const reception = (await listClinicStaff(clinicId)).filter((person) => person.role === "receptionist").length;
-        if (reception >= limits.maxReceptionists) {
-          throw new AppError(
-            400,
-            `Your ${limits.label} plan includes ${limits.maxReceptionists} reception login${limits.maxReceptionists === 1 ? "" : "s"}. ${
-              clinicPlanUpgradeHint(clinic.plan || "starter")
-            }`,
-          );
-        }
-      }
+      // Seats are shared by all of the owner's branches, with any extra or free seats.
+      if (role === "collector") await assertSeatFree(clinicId, "collectors");
+      if (role === "receptionist") await assertSeatFree(clinicId, "reception");
       // The same rules as the owner's password: a reception login can see every patient.
       const weak = clinicPasswordError(input.password);
       if (weak) throw new AppError(400, weak);

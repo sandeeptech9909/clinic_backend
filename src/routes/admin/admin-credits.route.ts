@@ -47,8 +47,16 @@ export function registerAdminCreditsRoutes(app: AppInstance, controller: AdminCr
     }),
     effective: seatsShape,
     inUse: z.object({ doctors: z.number(), reception: z.number(), collectors: z.number(), branches: z.number() }),
+    extraSeats: z.object({ doctors: z.number(), reception: z.number(), collectors: z.number(), branches: z.number() }),
+    bonusSeats: z.object({ doctors: z.number(), reception: z.number(), collectors: z.number(), branches: z.number() }),
+    prices: z.object({ doctor: z.number(), reception: z.number(), collector: z.number(), branch: z.number() }),
+    planMonthly: z.number(),
+    extrasMonthly: z.number(),
+    custom: z.boolean(),
   });
   const seat = z.number().int().min(0).max(1_000_000).nullable().optional();
+  const count = z.number().int().min(0).max(500).optional();
+  const seatGroup = z.object({ doctors: count, reception: count, collectors: count, branches: count }).optional();
 
   /** Seats agreed with one clinic or lab instead of its plan's. */
   app.get(
@@ -62,7 +70,7 @@ export function registerAdminCreditsRoutes(app: AppInstance, controller: AdminCr
     {
       schema: {
         params: z.object({ clinicId: z.string().uuid() }),
-        body: z.object({ doctors: seat, reception: seat, collectors: seat, branches: seat, messages: seat }),
+        body: z.object({ doctors: seat, reception: seat, collectors: seat, branches: seat, messages: seat, extraSeats: seatGroup, bonusSeats: seatGroup }),
         response: { 200: seatsResponse },
       },
     },

@@ -369,6 +369,20 @@ export async function countActive(doctorId: string, visitDate: string) {
   );
 }
 
+/** Active visits per day for one doctor between two dates (inclusive), in one query. */
+export async function countActiveByDate(doctorId: string, fromDate: string, toDate: string) {
+  const rows = await collection<AppointmentDoc>("appointments")
+    .aggregate<{ _id: string; count: number }>(
+      [
+        { $match: { doctorId, visitDate: { $gte: fromDate, $lte: toDate }, status: { $in: ACTIVE_STATUSES }, deletedAt: null } },
+        { $group: { _id: "$visitDate", count: { $sum: 1 } } },
+      ],
+      mongoOptions(),
+    )
+    .toArray();
+  return new Map(rows.map((row) => [row._id, row.count]));
+}
+
 /** Open visits still in the queue for this doctor (any day). */
 export async function countOpenAppointmentsForDoctor(doctorId: string) {
   return collection<AppointmentDoc>("appointments").countDocuments(

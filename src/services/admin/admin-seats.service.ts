@@ -1,49 +1,56 @@
-import { planLimitsFor, type ClinicSeatOverrides, type StaffRecord } from "../../domain.ts";
+import { planLimitsFor, planSeatsOnly, type ClinicSeatOverrides, type SeatCounts, type StaffRecord } from "../../domain.ts";
 import { AppError } from "../../lib/errors.ts";
-import { enforceOrgBranchCap } from "../../lib/org-branches.ts";
-import { findClinicById, listClinicsByOrgId, setClinicSeatOverrides } from "../../repositories/clinic.repository.ts";
-import { listDoctors } from "../../repositories/doctor.repository.ts";
-import { listClinicStaff } from "../../repositories/staff.repository.ts";
-import { currentPricing, monthlyMessages } from "../pricing/pricing.service.ts";
+import { enforceOrgBranchCap, orgPrimaryOf, syncOrgPlanFromPrimary } from "../../lib/org-branches.ts";
+import { orgSeatUse } from "../../lib/seat-use.ts";
+import { findClinicById, seatCounts, setClinicSeatOverrides, setClinicSeats } from "../../repositories/clinic.repository.ts";
+import { currentPricing, extraSeatPrices, extraSeatsPrice, monthlyMessages, planPrice } from "../pricing/pricing.service.ts";
 import { requireSuperadmin } from "./admin-clinic.service.ts";
 
 type SeatKey = "doctors" | "reception" | "collectors" | "branches" | "messages";
 const SEAT_KEYS: SeatKey[] = ["doctors", "reception", "collectors", "branches", "messages"];
+const COUNT_KEYS = ["doctors", "reception", "collectors", "branches"] as const;
 
 /**
- * Seats for one clinic or lab: what its plan gives, what was agreed with this customer instead,
- * and how many are in use, so the admin sees at a glance whether a change would leave anyone out.
+ * Seats for one clinic or lab (read from the owner's main clinic, since all branches share them):
+ * what the plan gives, a deal agreed instead, seats bought on top and seats given free, how many are
+ * in use, and what the owner pays each month for it.
  */
 async function seatsFor(clinicId: string) {
   await currentPricing();
-  const clinic = await findClinicById(clinicId);
+  const clinic = (await orgPrimaryOf(clinicId)) ?? (await findClinicById(clinicId));
   if (!clinic) throw new AppError(404, "Clinic not found");
-  const plan = planLimitsFor({ plan: clinic.plan, kind: clinic.kind });
-  const planSeats = {
-    doctors: plan.maxDoctors,
-    reception: plan.maxReceptionists,
-    collectors: plan.maxCollectors,
-    branches: plan.maxBranches,
-    messages: await monthlyMessages(clinic.plan || "starter", clinic.kind),
-  };
+  const kind: "clinic" | "lab" = clinic.kind === "lab" ? "lab" : "clinic";
+  const plan = clinic.plan || "starter";
+  const included = planSeatsOnly({ plan, kind });
+  const planSeats = { ...included, messages: await monthlyMessages(plan, kind) };
   const overrides = clinic.seatOverrides ?? {};
-  const effective = Object.fromEntries(SEAT_KEYS.map((key) => [key, overrides[key] ?? planSeats[key]])) as Record<SeatKey, number>;
-  const staff = await listClinicStaff(clinic.id);
-  const inUse = {
-    // A lab's collection counters are not doctor seats.
-    doctors: (await listDoctors(clinic.id)).filter((row) => row.isActive && !row.labCounter).length,
-    reception: staff.filter((person) => person.role === "receptionist").length,
-    collectors: staff.filter((person) => person.role === "collector").length,
-    // Branches count across the owner's locations; the limit is read from the main clinic.
-    branches: Math.max(1, (await listClinicsByOrgId(clinic.orgId || clinic.id)).length),
+  const limits = planLimitsFor(clinic);
+  const effective = {
+    doctors: limits.maxDoctors,
+    reception: limits.maxReceptionists,
+    collectors: limits.maxCollectors,
+    branches: limits.maxBranches,
+    messages: overrides.messages ?? planSeats.messages,
   };
+  const use = await orgSeatUse(clinic);
+  const extraSeats = seatCounts(clinic.extraSeats);
+  const bonusSeats = seatCounts(clinic.bonusSeats);
+  const planMonthly = await planPrice(plan, 1, kind);
+  const extrasMonthly = await extraSeatsPrice(kind, extraSeats, 1);
   return {
-    kind: clinic.kind,
-    plan: clinic.plan || "starter",
+    kind,
+    plan,
     planSeats,
     overrides: Object.fromEntries(SEAT_KEYS.map((key) => [key, overrides[key] ?? null])) as Record<SeatKey, number | null>,
     effective,
-    inUse,
+    inUse: { doctors: use.doctors, reception: use.reception, collectors: use.collectors, branches: use.branches },
+    extraSeats,
+    bonusSeats,
+    prices: await extraSeatPrices(kind),
+    planMonthly,
+    extrasMonthly,
+    /** Custom: the owner pays for seats beyond Enterprise's (or has a deal or free seats). */
+    custom: COUNT_KEYS.some((key) => extraSeats[key] > 0 || bonusSeats[key] > 0) || Object.keys(overrides).length > 0,
   };
 }
 
@@ -54,10 +61,17 @@ export function createAdminSeatsService() {
       return seatsFor(clinicId);
     },
 
-    /** Null for a seat means "the plan's". Saving all nulls clears the deal. */
-    async set(staff: StaffRecord, clinicId: string, input: Partial<Record<SeatKey, number | null>>) {
+    /**
+     * Null for a seat means "the plan's". Saving all nulls clears the deal. `extraSeats` are charged
+     * with the plan; `bonusSeats` are free.
+     */
+    async set(
+      staff: StaffRecord,
+      clinicId: string,
+      input: Partial<Record<SeatKey, number | null>> & { extraSeats?: Partial<SeatCounts>; bonusSeats?: Partial<SeatCounts> },
+    ) {
       requireSuperadmin(staff);
-      const clinic = await findClinicById(clinicId);
+      const clinic = (await orgPrimaryOf(clinicId)) ?? (await findClinicById(clinicId));
       if (!clinic) throw new AppError(404, "Clinic not found");
       const next: ClinicSeatOverrides = {};
       for (const key of SEAT_KEYS) {
@@ -69,7 +83,21 @@ export function createAdminSeatsService() {
         }
         next[key] = value;
       }
-      await setClinicSeatOverrides(clinic.id, next);
+      // Only extra or free seats sent: the agreed numbers stay as they are.
+      if (SEAT_KEYS.some((key) => input[key] !== undefined)) await setClinicSeatOverrides(clinic.id, next);
+      for (const group of [input.extraSeats, input.bonusSeats]) {
+        for (const value of Object.values(group ?? {})) {
+          if (!Number.isInteger(value) || value < 0 || value > 500) throw new AppError(400, "Enter a whole number of seats");
+        }
+      }
+      if (input.extraSeats || input.bonusSeats) {
+        await setClinicSeats(clinic.id, {
+          ...(input.extraSeats ? { extraSeats: { ...seatCounts(clinic.extraSeats), ...input.extraSeats } } : {}),
+          ...(input.bonusSeats ? { bonusSeats: { ...seatCounts(clinic.bonusSeats), ...input.bonusSeats } } : {}),
+        });
+      }
+      // Every branch reads the same seats.
+      await syncOrgPlanFromPrimary(clinic.id);
       // Fewer branches than the owner has: freeze the newest extras, as a plan change would.
       await enforceOrgBranchCap(clinic.id);
       return seatsFor(clinic.id);

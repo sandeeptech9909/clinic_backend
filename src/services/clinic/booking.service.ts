@@ -16,6 +16,7 @@ import { toE164 } from "../../lib/phone.ts";
 import { createTtlCache } from "../../lib/ttl-cache.ts";
 import {
   countActive,
+  countActiveByDate,
   findActiveForPatient,
   findAppointment,
   insertAppointment,
@@ -33,6 +34,7 @@ import {
   findDoctor,
   findLeave,
   getDelay, getPause,
+  listLeaves,
   listSchedules,
   type DoctorRecord,
 } from "../../repositories/doctor.repository.ts";
@@ -51,6 +53,8 @@ import { visitTimeLabel } from "../../whatsapp/template-catalog.ts";
 const ACTIVE = new Set(["booked", "arrived", "in_consultation"]);
 /** The furthest ahead any visit can be booked or moved to. */
 const MAX_DAYS_AHEAD = 180;
+/** Days the booking calendars offer: the rest of this month and all of the next. */
+export const BOOKING_DAYS_SHOWN = 62;
 /** Missed visits can still be moved to a new day; completed/cancelled cannot. */
 const RESCHEDULABLE = new Set(["booked", "arrived", "in_consultation", "no_show"]);
 const SOURCE_LABEL = { walkin: "Walk-in", whatsapp: "WhatsApp", web: "Desk booking" } as const;
@@ -466,7 +470,7 @@ export function createBookingService(notifications: NotificationService) {
       });
     },
 
-    async getAvailableDays(clinicId: string, doctorId: string, from?: string, options?: { forPatients?: boolean }) {
+    async getAvailableDays(clinicId: string, doctorId: string, from?: string, options?: { forPatients?: boolean; days?: number }) {
       const doctor = await requireDoctor(clinicId, doctorId);
       if (options?.forPatients && !doctor.onDuty) return [];
       const clinic = await findClinicById(clinicId);
@@ -487,13 +491,17 @@ export function createBookingService(notifications: NotificationService) {
       const holidayOpenDates = new Set(
         (clinic?.clinicHolidays ?? []).filter((row) => !row.closed).map((row) => row.date),
       );
-      for (let offset = 0; offset < 14; offset += 1) {
+      const span = Math.min(MAX_DAYS_AHEAD, Math.max(1, options?.days ?? BOOKING_DAYS_SHOWN));
+      // Leaves and bookings for the whole span in two queries, not two per day.
+      const leaveDates = new Set((await listLeaves(doctor.id)).map((row) => row.leaveDate));
+      const booked = await countActiveByDate(doctor.id, from, addDays(from, span - 1));
+      for (let offset = 0; offset < span; offset += 1) {
         const date = addDays(from, offset);
         if (closedHolidays.has(date)) continue;
         // Weekly closed weekday, unless a custom/half-day holiday overrides that date open.
         if (closedWeekdays.has(weekdayOf(date)) && !holidayOpenDates.has(date)) continue;
         const maxTokens = schedulesByWeekday.get(weekdayOf(date));
-        if (maxTokens === undefined || (await findLeave(doctor.id, date))) continue;
+        if (maxTokens === undefined || leaveDates.has(date)) continue;
         // Today is offered only while one of its shifts has not ended: nobody should book a closed OPD.
         if (date === now.date) {
           const shifts = allSchedules.filter((row) => row.weekday === weekdayOf(date));
@@ -511,7 +519,7 @@ export function createBookingService(notifications: NotificationService) {
             }
           }
         }
-        const remaining = maxTokens - (await countActive(doctor.id, date));
+        const remaining = maxTokens - (booked.get(date) ?? 0);
         if (remaining <= 0) continue;
         days.push({ date, remaining });
       }

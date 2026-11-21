@@ -6,13 +6,13 @@ import { readVisitChangeToken, signVisitChangeToken } from "../../lib/rebook-lin
 import { findAppointment, type AppointmentRecord } from "../../repositories/appointment.repository.ts";
 import { findClinicById, type ClinicRecord } from "../../repositories/clinic.repository.ts";
 import { findLabVisit } from "../../repositories/lab.repository.ts";
-import { slotStartMinutes, type createBookingService } from "../clinic/booking.service.ts";
+import { BOOKING_DAYS_SHOWN, slotStartMinutes, type createBookingService } from "../clinic/booking.service.ts";
 import type { NotificationService } from "../whatsapp/notification.service.ts";
 
 type BookingService = ReturnType<typeof createBookingService>;
 
 /** How many upcoming days the page offers. */
-const MAX_DAYS = 14;
+const MAX_DAYS = BOOKING_DAYS_SHOWN;
 
 /**
  * The page behind "Change date or time" on WhatsApp: the patient sees their visit and moves it to

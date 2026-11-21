@@ -14,4 +14,9 @@ export function registerAdminPricingRoutes(app: AppInstance, controller: AdminPr
     { schema: { body: pricingUpdateSchema, response: { 200: adminPricingSchema } } },
     async (request) => controller.update(request.headers.authorization, request.body),
   );
+
+  // Saves the code's default prices and seats over the stored list, after new prices ship.
+  app.post("/admin/pricing/reset", { schema: { response: { 200: adminPricingSchema } } }, async (request) =>
+    controller.reset(request.headers.authorization),
+  );
 }

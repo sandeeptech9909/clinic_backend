@@ -1,4 +1,6 @@
 import { type CreditPackId, type StaffRecord } from "../../domain.ts";
+import { metaFundsView } from "./meta-funds.service.ts";
+import { ownLineLive } from "../../lib/whatsapp-line.ts";
 import {
   creditPack,
   currentPricing,
@@ -27,7 +29,21 @@ import { requireSuperadmin } from "../admin/admin-clinic.service.ts";
 /** Below this share of the monthly allowance, with no bought credits, the owner hears once. */
 const LOW_SHARE = 0.2;
 
-type CreditClinic = Pick<ClinicRecord, "id" | "plan" | "timezone"> & { kind?: ClinicRecord["kind"]; seatOverrides?: ClinicRecord["seatOverrides"] };
+type CreditClinic = Pick<ClinicRecord, "id" | "plan" | "timezone"> & {
+  kind?: ClinicRecord["kind"];
+  seatOverrides?: ClinicRecord["seatOverrides"];
+  whatsappChannelType?: ClinicRecord["whatsappChannelType"];
+  whatsappPhoneNumberId?: ClinicRecord["whatsappPhoneNumberId"];
+  whatsappOwnLineLiveAt?: ClinicRecord["whatsappOwnLineLiveAt"];
+};
+
+/**
+ * A clinic sending from its own WhatsApp number (live: Meta approved its templates): Meta bills the clinic's own business account,
+ * so ClinicTurn credits are neither needed nor charged.
+ */
+export function sendsFromOwnNumber(clinic: CreditClinic) {
+  return ownLineLive(clinic);
+}
 
 function monthOf(clinic: CreditClinic) {
   return getClinicToday(clinic.timezone || "Asia/Kolkata").slice(0, 7);
@@ -44,6 +60,7 @@ async function balance(clinic: CreditClinic) {
 
 /** Whether one more automatic message may go out. A blocked message is counted for the clinic. */
 export async function creditGate(clinic: CreditClinic, template: string): Promise<boolean> {
+  if (sendsFromOwnNumber(clinic)) return true;
   const { month, available } = await balance(clinic);
   // Credits are charged only when Meta accepts a message, so messages still in the queue have
   // not been charged yet. Count them as spent, or a burst of bookings with one credit left
@@ -106,6 +123,10 @@ export async function creditSummary(clinic: CreditClinic) {
   const monthStart = new Date(`${month}-01T00:00:00+05:30`).toISOString();
   return {
     month,
+    /** Own WhatsApp number: Meta bills the clinic, these credits do not apply. */
+    ownNumber: sendsFromOwnNumber(clinic),
+    metaFunds: metaFundsView((await findClinicById(clinic.id))?.metaFunds ?? null),
+    metaAlerts: (await currentPricing()).metaAlerts!,
     allowance,
     used: state.used,
     planLeft,

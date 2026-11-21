@@ -1,5 +1,5 @@
 import { collection, mongoOptions } from "../db/database.ts";
-import type { ClinicPlan, CreditPackId } from "../domain.ts";
+import type { ClinicPlan, CreditPackId, ExtraSeatPrices } from "../domain.ts";
 
 export type PlanPrice = {
   monthly: number;
@@ -18,6 +18,10 @@ export type PricingRecord = {
   labPlans?: Record<ClinicPlan, PlanPrice>;
   packs: Array<{ id: CreditPackId; credits: number; priceInr: number }>;
   marketingCredits: number;
+  /** One seat more than the plan, per month, for clinics and labs. Missing: the code defaults. */
+  extraSeats?: Record<"clinic" | "lab", ExtraSeatPrices>;
+  /** Own WhatsApp number: warn the owner when the Meta balance estimate falls to these (₹). */
+  metaAlerts?: { firstInr: number; lastInr: number };
   updatedAt: string | null;
   updatedBy: string | null;
 };

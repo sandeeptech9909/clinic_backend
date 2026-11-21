@@ -1,11 +1,13 @@
 import { collection, mongoOptions } from "../db/database.ts";
-import type { BillingPeriodMonths, ClinicPlan } from "../domain.ts";
+import type { BillingPeriodMonths, ClinicPlan, SeatCounts } from "../domain.ts";
 
 export type PaymentRecord = {
   id: string;
   clinicId: string;
-  /** Platform plan/credits, or a clinic-owned visit advance. */
-  kind: "plan" | "credits" | "visit";
+  /** Platform plan/credits/extra seats, or a clinic-owned visit advance. */
+  kind: "plan" | "credits" | "visit" | "seats";
+  /** Plan or seats payment: the extra seats the clinic has once it is paid. */
+  seats: SeatCounts | null;
   plan: ClinicPlan;
   months: BillingPeriodMonths;
   credits: number;
@@ -20,8 +22,9 @@ export type PaymentRecord = {
 type PaymentDoc = {
   _id: string;
   clinicId: string;
-  kind?: "plan" | "credits" | "visit";
+  kind?: "plan" | "credits" | "visit" | "seats";
   credits?: number;
+  seats?: SeatCounts | null;
   appointmentId?: string | null;
   plan: ClinicPlan;
   months: BillingPeriodMonths;
@@ -36,10 +39,11 @@ type PaymentDoc = {
 export async function insertPayment(input: {
   id: string;
   clinicId: string;
-  kind?: "plan" | "credits" | "visit";
+  kind?: "plan" | "credits" | "visit" | "seats";
   plan: ClinicPlan;
   months: BillingPeriodMonths;
   credits?: number;
+  seats?: SeatCounts | null;
   appointmentId?: string | null;
   amountPaise: number;
   shortUrl?: string | null;
@@ -50,6 +54,7 @@ export async function insertPayment(input: {
       clinicId: input.clinicId,
       kind: input.kind ?? "plan",
       credits: input.credits ?? 0,
+      seats: input.seats ?? null,
       appointmentId: input.appointmentId ?? null,
       plan: input.plan,
       months: input.months,
@@ -74,6 +79,7 @@ export async function findPayment(id: string): Promise<PaymentRecord | undefined
     plan: row.plan,
     months: row.months,
     credits: row.credits ?? 0,
+    seats: row.seats ?? null,
     appointmentId: row.appointmentId ?? null,
     amountPaise: row.amountPaise,
     status: row.status,
@@ -108,6 +114,7 @@ export async function findOpenVisitPaymentLink(
     plan: row.plan,
     months: row.months,
     credits: row.credits ?? 0,
+    seats: row.seats ?? null,
     appointmentId: row.appointmentId ?? null,
     amountPaise: row.amountPaise,
     status: row.status,

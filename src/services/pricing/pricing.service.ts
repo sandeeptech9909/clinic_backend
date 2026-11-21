@@ -1,5 +1,10 @@
 import {
   CREDIT_PACKS,
+  EXTRA_SEAT_PRICES,
+  LAB_PLAN_ANNUAL_PRICES,
+  LAB_PLAN_LIMITS,
+  LAB_PLAN_PRICES,
+  META_BALANCE_ALERTS,
   MANUAL_CREDIT_MAX,
   MANUAL_CREDIT_MIN,
   MANUAL_CREDIT_MIN_INR,
@@ -13,6 +18,8 @@ import {
   type BillingPeriodMonths,
   type ClinicPlan,
   type CreditPackId,
+  type ExtraSeatPrices,
+  type SeatCounts,
   type StaffRecord,
 } from "../../domain.ts";
 import { AppError } from "../../lib/errors.ts";
@@ -39,12 +46,22 @@ export const DEFAULT_PRICING: PricingRecord = {
   ) as PricingRecord["plans"],
   packs: CREDIT_PACKS.map((pack) => ({ ...pack })),
   marketingCredits: MARKETING_CREDIT_COST,
+  extraSeats: { clinic: { ...EXTRA_SEAT_PRICES.clinic }, lab: { ...EXTRA_SEAT_PRICES.lab } },
+  metaAlerts: { ...META_BALANCE_ALERTS },
   updatedAt: null,
   updatedBy: null,
 };
-// Labs start on the clinic prices until Admin → Pricing sets their own.
+// A lab has its own prices, seats and messages.
 DEFAULT_PRICING.labPlans = Object.fromEntries(
-  PLANS.map((plan) => [plan, { ...DEFAULT_PRICING.plans[plan], ...defaultPlanSeats("lab", plan) }]),
+  PLANS.map((plan) => [
+    plan,
+    {
+      monthly: LAB_PLAN_PRICES[plan].INR,
+      annual: LAB_PLAN_ANNUAL_PRICES[plan].INR,
+      messages: LAB_PLAN_LIMITS[plan].monthlyMessageCredits,
+      ...defaultPlanSeats("lab", plan),
+    },
+  ]),
 ) as PricingRecord["plans"];
 
 const SEAT_KEYS = ["doctors", "reception", "collectors", "branches"] as const;
@@ -68,22 +85,17 @@ export async function currentPricing(): Promise<PricingRecord> {
   const value: PricingRecord = stored
     ? {
         plans: Object.fromEntries(PLANS.map((plan) => [plan, { ...DEFAULT_PRICING.plans[plan], ...stored.plans?.[plan] }])) as PricingRecord["plans"],
-        // A lab price not set yet follows the clinic price for that plan.
-        // Lab seats never follow the clinic's: a lab has its own defaults.
+        // A lab never follows the clinic's prices or seats: it has its own defaults.
         labPlans: Object.fromEntries(
-          PLANS.map((plan) => [
-            plan,
-            {
-              ...DEFAULT_PRICING.plans[plan],
-              ...stored.plans?.[plan],
-              ...stored.labPlans?.[plan],
-              ...defaultPlanSeats("lab", plan),
-              ...seatsOf(stored.labPlans?.[plan]),
-            },
-          ]),
+          PLANS.map((plan) => [plan, { ...DEFAULT_PRICING.labPlans![plan], ...stored.labPlans?.[plan] }]),
         ) as PricingRecord["plans"],
         packs: DEFAULT_PRICING.packs.map((pack) => ({ ...pack, ...stored.packs?.find((row) => row.id === pack.id), id: pack.id })),
         marketingCredits: stored.marketingCredits ?? DEFAULT_PRICING.marketingCredits,
+        extraSeats: {
+          clinic: { ...DEFAULT_PRICING.extraSeats!.clinic, ...stored.extraSeats?.clinic },
+          lab: { ...DEFAULT_PRICING.extraSeats!.lab, ...stored.extraSeats?.lab },
+        },
+        metaAlerts: { ...DEFAULT_PRICING.metaAlerts!, ...stored.metaAlerts },
         updatedAt: stored.updatedAt,
         updatedBy: stored.updatedBy,
       }
@@ -105,6 +117,37 @@ export function clearPricingCache() {
 export async function planPrice(plan: ClinicPlan, months: BillingPeriodMonths, kind: "clinic" | "lab" = "clinic") {
   const plans = plansFor(await currentPricing(), kind);
   return months === 12 ? plans[plan].annual : plans[plan].monthly;
+}
+
+/** Monthly price of one extra seat of each kind, for a clinic or a lab. */
+export async function extraSeatPrices(kind: "clinic" | "lab" | null | undefined): Promise<ExtraSeatPrices> {
+  return (await currentPricing()).extraSeats![kind === "lab" ? "lab" : "clinic"];
+}
+
+const PRICE_KEY = { doctors: "doctor", reception: "reception", collectors: "collector", branches: "branch" } as const;
+
+/** What these extra seats cost for a period: a month, or a year at 10 months. */
+export async function extraSeatsPrice(kind: "clinic" | "lab" | null | undefined, seats: Partial<SeatCounts> | null | undefined, months: BillingPeriodMonths) {
+  const prices = await extraSeatPrices(kind);
+  const monthly = (Object.keys(PRICE_KEY) as Array<keyof SeatCounts>).reduce(
+    (sum, key) => sum + Math.max(0, seats?.[key] ?? 0) * prices[PRICE_KEY[key]],
+    0,
+  );
+  return months === 12 ? monthly * 10 : monthly;
+}
+
+/** The plan plus the extra seats this clinic pays for, for one period. */
+export async function planPriceWithSeats(
+  plan: ClinicPlan,
+  months: BillingPeriodMonths,
+  kind: "clinic" | "lab" | null | undefined,
+  extraSeats: Partial<SeatCounts> | null | undefined,
+) {
+  return (await planPrice(plan, months, kind === "lab" ? "lab" : "clinic")) + (await extraSeatsPrice(kind, extraSeats, months));
+}
+
+export async function metaAlertLevels() {
+  return (await currentPricing()).metaAlerts!;
 }
 
 export async function monthlyMessages(plan: ClinicPlan, kind: "clinic" | "lab" = "clinic") {
@@ -180,6 +223,8 @@ export async function publicPricing() {
     labPlans: shown(plansFor(pricing, "lab")),
     packs: pricing.packs,
     marketingCredits: pricing.marketingCredits,
+    extraSeats: pricing.extraSeats!,
+    metaAlerts: pricing.metaAlerts!,
     updatedAt: pricing.updatedAt,
   };
 }
@@ -193,11 +238,45 @@ export function createPricingService() {
       return { ...(await publicPricing()), metaCost: META_COST_INR, updatedBy: (await currentPricing()).updatedBy };
     },
 
+    /**
+     * Saves the code's default plan prices, seats, messages and extra-seat prices over the stored list
+     * (after a price change ships). Credit packs and the marketing rate are not plan prices: they stay.
+     */
+    async resetToDefaults(staff: StaffRecord) {
+      requireSuperadmin(staff);
+      const current = await currentPricing();
+      const { updatedAt: _a, updatedBy: _b, ...defaults } = structuredClone(DEFAULT_PRICING);
+      await savePricing({ ...defaults, packs: current.packs, marketingCredits: current.marketingCredits, updatedBy: staff.email });
+      clearPricingCache();
+      await currentPricing();
+      // Fewer seats on a plan never cut off people already working: they keep them free.
+      const { keepSeatsInUse } = await import("../../lib/seat-migration.ts");
+      await keepSeatsInUse();
+      return this.forAdmin(staff);
+    },
+
     async update(
       staff: StaffRecord,
-      input: { plans: PricingRecord["plans"]; labPlans?: PricingRecord["plans"]; packs: PricingRecord["packs"]; marketingCredits: number },
+      input: {
+        plans: PricingRecord["plans"];
+        labPlans?: PricingRecord["plans"];
+        packs: PricingRecord["packs"];
+        marketingCredits: number;
+        extraSeats?: PricingRecord["extraSeats"];
+        metaAlerts?: PricingRecord["metaAlerts"];
+      },
     ) {
       requireSuperadmin(staff);
+      const current = await currentPricing();
+      for (const [who, prices] of Object.entries(input.extraSeats ?? {})) {
+        for (const [seat, price] of Object.entries(prices)) {
+          if (!Number.isInteger(price) || price < 0) throw new AppError(400, `Enter a whole rupee price for an extra ${who} ${seat}`);
+        }
+      }
+      if (input.metaAlerts && !(input.metaAlerts.firstInr > input.metaAlerts.lastInr && input.metaAlerts.lastInr >= 0)) {
+        throw new AppError(400, "The first Meta balance warning must be above the last one");
+      }
+      input = { ...input, extraSeats: input.extraSeats ?? current.extraSeats, metaAlerts: input.metaAlerts ?? current.metaAlerts };
       for (const [who, list] of [["clinic", input.plans], ["lab", input.labPlans]] as const) {
         if (!list) continue;
         for (const plan of PLANS) {
@@ -221,6 +300,9 @@ export function createPricingService() {
       }
       await savePricing({ ...input, updatedBy: staff.email });
       clearPricingCache();
+      await currentPricing();
+      const { keepSeatsInUse } = await import("../../lib/seat-migration.ts");
+      await keepSeatsInUse();
       return this.forAdmin(staff);
     },
   };

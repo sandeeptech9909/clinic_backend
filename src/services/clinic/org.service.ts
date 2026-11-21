@@ -1,3 +1,4 @@
+import { setClinicSeats } from "../../repositories/clinic.repository.ts";
 import { randomUUID } from "node:crypto";
 import { PLAN_LIMITS, type StaffRecord, planLimitsFor } from "../../domain.ts";
 import { clinicOf } from "../../lib/access.ts";
@@ -139,6 +140,8 @@ export function createOrgService(options: {
         }
       }
 
+      // The owner's seats (bought and free) are shared: the new branch reads the same limits.
+      await setClinicSeats(id, { extraSeats: primary.extraSeats, bonusSeats: primary.bonusSeats });
       await setStaffClinicId(staff.id, id);
       const nextStaff = { ...staff, clinicId: id };
       return {

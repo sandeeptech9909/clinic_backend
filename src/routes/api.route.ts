@@ -1,4 +1,8 @@
 import { AppError } from "../lib/errors.ts";
+import { registerFeedbackRoutes } from "./clinic/feedback.route.ts";
+import { createFeedbackService } from "../services/clinic/feedback.service.ts";
+import { registerRxTemplateRoutes } from "./clinic/rx-template.route.ts";
+import { createRxTemplateService } from "../services/clinic/rx-template.service.ts";
 import { registerClientErrorRoutes } from "./clinic/client-error.route.ts";
 import { registerSyncRoutes } from "./clinic/sync.route.ts";
 import { registerAdminClinicCareRoutes } from "./admin/admin-clinic-care.route.ts";
@@ -189,6 +193,8 @@ export function registerApiRoutes(app: AppInstance, services: Services) {
 
   registerReportRoutes(app, createReportService(), actor);
   registerReferralRoutes(app, createReferralService(), actor);
+  registerRxTemplateRoutes(app, createRxTemplateService(), actor);
+  registerFeedbackRoutes(app, createFeedbackService(), actor);
   registerSyncRoutes(app, anyActor);
   registerClientErrorRoutes(app, actor);
 

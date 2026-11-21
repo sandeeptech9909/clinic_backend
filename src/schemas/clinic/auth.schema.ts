@@ -48,6 +48,7 @@ export const settingsResponseSchema = staffSchema.extend({
       activeDoctorCount: z.number().default(1),
       isDowngradedExceeded: z.boolean().default(false),
       whatsappChannelType: z.enum(["shared", "dedicated"]).default("shared"),
+      whatsappOwnLineLive: z.boolean().default(false),
       whatsappPhoneNumberId: z.string().nullable().optional(),
       whatsappBusinessAccountId: z.string().nullable().optional(),
       whatsappDisplayPhone: z.string().nullable().optional(),

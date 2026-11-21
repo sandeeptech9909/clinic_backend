@@ -2,6 +2,7 @@ import { PLAN_LIMITS, planLimitsFor } from "../domain.ts";
 import {
   findClinicById,
   listClinicsByOrgId,
+  setClinicSeats,
   updateClinic,
   type ClinicRecord,
 } from "../repositories/clinic.repository.ts";
@@ -36,7 +37,15 @@ export async function syncOrgPlanFromPrimary(clinicId: string) {
       planExpiresAt: billPrimary.planExpiresAt,
       billingPeriodMonths: billPrimary.billingPeriodMonths,
     });
+    // Seats are the owner's, across every branch: each branch reads the same limits.
+    await setClinicSeats(branch.id, { extraSeats: billPrimary.extraSeats, bonusSeats: billPrimary.bonusSeats });
   }
+}
+
+/** The main (billing) clinic of an owner's branches, or the clinic itself. */
+export async function orgPrimaryOf(clinicId: string): Promise<ClinicRecord | null> {
+  const org = await resolveOrg(clinicId);
+  return org ? ((await findClinicById(org.primary.id)) ?? org.primary) : null;
 }
 
 /**

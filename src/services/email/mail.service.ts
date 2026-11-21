@@ -856,6 +856,31 @@ export async function sendSystemAlertEmail(input: { to: string; subject: string;
 }
 
 /** Tells the owner WhatsApp credits are low or used up, with where to add more. */
+/** Own WhatsApp number: the Meta balance (our estimate) is low, or Meta stopped sending for payment. */
+export async function sendMetaFundsAlertEmail(input: {
+  to: string;
+  clinicId: string;
+  clinicName: string;
+  level: "first" | "last" | "blocked";
+  leftInr: number;
+  settingsUrl: string;
+}): Promise<boolean> {
+  const name = singleLine(input.clinicName);
+  const subject =
+    input.level === "blocked"
+      ? `${name}: WhatsApp messages stopped, Meta payment needed`
+      : input.level === "last"
+        ? `${name}: WhatsApp balance almost empty`
+        : `${name}: WhatsApp balance running low`;
+  const line =
+    input.level === "blocked"
+      ? "Meta stopped sending your clinic's WhatsApp messages because of a payment problem. Add money or fix the payment method (and tax details) in Meta Business Settings → WhatsApp → Payments. Reminders and turn alerts are not reaching patients until then."
+      : `About ₹${Math.max(0, Math.round(input.leftInr))} is left in your Meta WhatsApp balance (our estimate from messages sent). Add money in Meta Business Settings → WhatsApp → Payments so patients keep getting messages, then note the amount in ClinicTurn Settings.`;
+  const text = `${line}\nSettings: ${input.settingsUrl}`;
+  const html = `<p>${escapeHtml(line)}</p><p><a href="${escapeHtml(input.settingsUrl)}">Open Settings</a></p>`;
+  return dispatchMail({ clinicId: input.clinicId, to: input.to, subject, template: "general", html, text, storeHtml: true });
+}
+
 export async function sendCreditAlertEmail(input: {
   to: string;
   clinicId: string;

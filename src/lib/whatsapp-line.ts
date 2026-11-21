@@ -31,3 +31,22 @@ export function assertOwnWhatsAppLine(input: {
     throw new AppError(400, "A clinic's own number needs its Meta Phone number ID. Add it, or keep the shared ClinicTurn number.");
   }
 }
+
+type OwnLineFields = {
+  whatsappChannelType?: "shared" | "dedicated" | null;
+  whatsappPhoneNumberId?: string | null;
+  whatsappOwnLineLiveAt?: string | null;
+};
+
+/** The clinic has entered its own number (it may still be waiting for Meta to approve templates). */
+export function ownLineConfigured(clinic: OwnLineFields | null | undefined) {
+  return clinic?.whatsappChannelType === "dedicated" && Boolean(clinic.whatsappPhoneNumberId?.trim());
+}
+
+/**
+ * Every message goes from the clinic's own number: it is set up and Meta approved all its
+ * templates. Until then the ClinicTurn number sends; after it, the ClinicTurn number is never used.
+ */
+export function ownLineLive(clinic: OwnLineFields | null | undefined) {
+  return ownLineConfigured(clinic) && Boolean(clinic?.whatsappOwnLineLiveAt);
+}

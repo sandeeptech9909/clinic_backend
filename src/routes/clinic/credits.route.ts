@@ -12,6 +12,18 @@ export function registerCreditsRoutes(app: AppInstance, controller: CreditsContr
     controller.summary(request.headers.authorization),
   );
 
+  // Own WhatsApp number: the owner notes what they added in Meta, so we can warn before it runs out.
+  app.put(
+    "/clinic/credits/meta-funds",
+    {
+      schema: {
+        body: z.object({ addedInr: z.number().int().min(1).max(10_00_000) }),
+        response: { 200: creditSummarySchema },
+      },
+    },
+    async (request) => controller.metaFunds(request.headers.authorization, request.body.addedInr),
+  );
+
   app.post(
     "/clinic/credits/payment-link",
     {

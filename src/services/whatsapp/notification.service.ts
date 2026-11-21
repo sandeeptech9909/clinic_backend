@@ -1,4 +1,6 @@
 import { collection, mongoOptions } from "../../db/database.ts";
+import { chargeOwnNumberMessage, ownNumberPaymentBlocked } from "../clinic/meta-funds.service.ts";
+import { ownLineLive } from "../../lib/whatsapp-line.ts";
 import type { InteractiveReply } from "../../whatsapp/provider.ts";
 import { UnrecoverableError } from "bullmq";
 import { findAppointment } from "../../repositories/appointment.repository.ts";
@@ -16,7 +18,6 @@ import {
   readActiveTemplateVersion,
 } from "../../repositories/whatsapp-template-active.repository.ts";
 import { renderTemplate, type WhatsAppProvider } from "../../whatsapp/provider.ts";
-import { isMissingTemplateError } from "../../whatsapp/cloud.ts";
 import {
   adaptTemplateParams,
   catalogByName,
@@ -154,10 +155,8 @@ export function createNotificationService(
         await markMessageFailed(message.id, "Missing patient destination");
         throw new UnrecoverableError("Missing patient destination");
       }
-      const from =
-        clinic?.whatsappChannelType === "dedicated" && clinic.whatsappPhoneNumberId
-          ? { fromPhoneNumberId: clinic.whatsappPhoneNumberId }
-          : {};
+      // The clinic's own number once Meta approved its templates; the ClinicTurn number until then.
+      const from = ownLineLive(clinic) && clinic?.whatsappPhoneNumberId ? { fromPhoneNumberId: clinic.whatsappPhoneNumberId } : {};
       // The professional layout: the *_pro version with every value the sender had.
       const next = template ? catalogByName(template)?.next : undefined;
       const fullParams =
@@ -195,19 +194,20 @@ export function createNotificationService(
             : {}),
           ...(message.interactive ? { interactive: message.interactive } : {}),
         };
-        let sent: Awaited<ReturnType<WhatsAppProvider["send"]>>;
-        try {
-          sent = await provider.send({ ...outbound, ...from });
-        } catch (error) {
-          // A clinic's own number whose templates Meta has not approved yet: the ClinicTurn number
-          // carries the message meanwhile, so the patient still gets it. Their reply routes back by
-          // the last clinic that wrote to them.
-          if (!template || !from.fromPhoneNumberId || !isMissingTemplateError(error)) throw error;
-          sent = await provider.send(outbound);
-        }
+        // A live own number never falls back to the ClinicTurn number; a failure shows in Messages.
+        const sent = await provider.send({ ...outbound, ...from });
+        // Sent from the clinic's own number: Meta bills the clinic, so no ClinicTurn credit.
+        const viaOwnNumber = Boolean(from.fromPhoneNumberId);
         await markMessageSent(message.id, sent.id, sent.templateUsed ? { sentTemplate: sent.templateUsed } : undefined);
         // Only automatic messages cost a credit; replies to a patient's own message are free.
-        if (template && clinic) {
+        // Own number: Meta bills the clinic; keep its balance estimate and warn when it runs low.
+        if (template && clinic && viaOwnNumber) {
+          await chargeOwnNumberMessage(clinic, template).catch((error) => {
+            console.error(`meta funds charge failed ${message.id}: ${error instanceof Error ? error.message : "unknown"}`);
+          });
+        }
+        // A clinic's own number is billed by Meta to the clinic; the ClinicTurn number costs a credit.
+        if (template && clinic && !viaOwnNumber) {
           try {
             await chargeSentMessage(clinic, template);
           } catch (error) {
@@ -216,6 +216,10 @@ export function createNotificationService(
         }
       } catch (error) {
         const reason = error instanceof Error ? error.message.slice(0, 180) : "Send failed";
+        // Meta stopped the clinic's own number for a payment problem: tell the owner at once.
+        if (clinic && from.fromPhoneNumberId && (error as { metaCode?: string }).metaCode === "131042") {
+          await ownNumberPaymentBlocked(clinic).catch(() => undefined);
+        }
         await markMessageFailed(message.id, reason);
         const current = await findOutbound(messageId);
         if (current?.status === "failed") {
@@ -254,17 +258,14 @@ export function createNotificationService(
     /** Answers a sender we cannot tie to a clinic. There is no clinic to log the message against. */
     /**
      * A one-time code, sent at once and never kept: it does not go into the message log the desk
-     * reads. A clinic's own number is tried first, then the ClinicTurn number.
+     * reads. From the clinic's own number once it is live, else the ClinicTurn number.
      */
     async sendOtp(clinicId: string, to: string, code: string) {
       const clinic = await findClinicById(clinicId);
       const message = { to, text: renderTemplate("booking_otp", [code]), templateName: "booking_otp", templateParams: [code], otpCode: code };
-      if (clinic?.whatsappChannelType === "dedicated" && clinic.whatsappPhoneNumberId) {
-        try {
-          return await provider.send({ ...message, fromPhoneNumberId: clinic.whatsappPhoneNumberId });
-        } catch (error) {
-          if (!isMissingTemplateError(error)) throw error;
-        }
+      // The clinic's own number once live, with no fallback; the ClinicTurn number until then.
+      if (ownLineLive(clinic) && clinic?.whatsappPhoneNumberId) {
+        return provider.send({ ...message, fromPhoneNumberId: clinic.whatsappPhoneNumberId });
       }
       return provider.send(message);
     },

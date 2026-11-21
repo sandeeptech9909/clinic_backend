@@ -9,7 +9,7 @@ import {
 import { clearPricingCache } from "../pricing/pricing.service.ts";
 import type { StaffRecord } from "../../domain.ts";
 import { AppError } from "../../lib/errors.ts";
-import { findClinicById } from "../../repositories/clinic.repository.ts";
+import { findClinicById, updateClinic } from "../../repositories/clinic.repository.ts";
 import { requireSuperadmin } from "../admin/admin-clinic.service.ts";
 import {
   createMessageTemplate,
@@ -92,6 +92,8 @@ export type TemplatesListResult = {
   missingMustHave: number;
   missingTotal: number;
   needsAction: number;
+  /** Clinic's own number: when it went live (every template approved), else null. */
+  ownLineLiveAt: string | null;
 };
 
 type SubmitAction = "created" | "updated" | "unchanged";
@@ -376,6 +378,12 @@ async function listMerged(
       canActivateNext: false,
     };
   });
+  // A clinic's own number goes live once Meta approved every template it sends: from then on all
+  // its messages leave from that number and the ClinicTurn number is no longer used for it.
+  let ownLineLiveAt: string | null = null;
+  if (scope === "clinic" && target.clinicId) {
+    ownLineLiveAt = await markOwnLineLiveIfApproved(target.clinicId, connected, templates);
+  }
   // Clinic / ops care whether the LIVE (sending) must-haves exist — not the next redesign.
   // A clinic's own account starts empty: the professional (*_pro) copies count as missing too.
   const missing = templates.filter(
@@ -396,7 +404,27 @@ async function listMerged(
     missingMustHave: missing.filter((row) => row.mustHave).length,
     missingTotal: missing.length,
     needsAction: templates.filter(needsResubmit).length,
+    ownLineLiveAt,
   };
+}
+
+/** Every template's sending (live) version approved on the clinic's own account. */
+export function allTemplatesApproved(templates: Array<{ liveStatus?: string; status: string }>) {
+  return templates.length > 0 && templates.every((row) => (row.liveStatus ?? row.status) === "APPROVED");
+}
+
+async function markOwnLineLiveIfApproved(
+  clinicId: string,
+  connected: boolean,
+  templates: Array<{ liveStatus?: string; status: string }>,
+) {
+  const clinic = await findClinicById(clinicId);
+  if (!clinic) return null;
+  if (clinic.whatsappOwnLineLiveAt) return clinic.whatsappOwnLineLiveAt;
+  if (!connected || !clinic.whatsappPhoneNumberId || !allTemplatesApproved(templates)) return null;
+  const now = new Date().toISOString();
+  await updateClinic(clinicId, { whatsappOwnLineLiveAt: now });
+  return now;
 }
 
 /** Prefer submitting the next (pro) Meta name so live APPROVED templates stay untouched. */
