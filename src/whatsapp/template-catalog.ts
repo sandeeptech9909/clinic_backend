@@ -782,22 +782,27 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
     body: "Namaste {{1}}, Dr. {{2}} recommended a follow-up consultation. Notes: {{3}}. Tap here to book your slot: {{4}}\nWe look forward to seeing you.",
     examples: ["Asha", "Mehta", "Routine Health Review", BOOK_LINK],
     next: {
-      metaName: "follow_up_recall_pro",
+      // Meta moved follow_up_recall_pro to MARKETING (its "we look forward to seeing you" and
+      // Stop button read as promotion). This version only states the doctor's instruction from
+      // the patient's own visit, so it stays UTILITY. Until Meta approves it the UTILITY
+      // follow_up_recall goes out (TEMPLATE_SEND_FALLBACKS), never the MARKETING _pro one.
+      metaName: "follow_up_recall_v2",
+      category: "UTILITY",
       body: [
-        "*Follow-up due*",
+        "*Follow-up reminder*",
         "",
         "Namaste {{1}},",
-        "Dr. {{2}} recommended a follow-up consultation.",
+        "At your last visit, Dr. {{2}} asked you to come back for a follow-up check.",
         "",
-        "Notes: {{3}}",
+        "Doctor's note: {{3}}",
         "",
-        "Tap Book follow-up, or book here:",
+        "To book this follow-up, tap Book follow-up or use this link:",
         "{{4}}",
         "",
-        "We look forward to seeing you.",
+        "Reply here if you have any questions about this follow-up.",
       ].join("\n"),
       examples: ["Asha", "Mehta", "Routine Health Review", BOOK_LINK],
-      buttons: [BTN_FOLLOW_UP, BTN_STOP],
+      buttons: [BTN_FOLLOW_UP],
     },
     outreach: false,
     mustHave: false,
@@ -959,6 +964,8 @@ export const TEMPLATE_NAME_ALIASES: Record<string, string> = {
   delay_notice_v2: "delay_update",
   chamber_handoff: "chamber_refer",
   chamber_handoff_v2: "chamber_refer",
+  // Retired after Meta moved it to MARKETING; old messages still name it.
+  follow_up_recall_pro: "follow_up_recall",
 };
 
 /** Live Meta aliases still APPROVED on some accounts — try after the primary live name. */
@@ -966,6 +973,8 @@ export const TEMPLATE_SEND_FALLBACKS: Record<string, string[]> = {
   visit_booked: ["visit_confirmed"],
   // A redesigned *_pro version not approved yet: the previous approved one, with the same values.
   visit_booked_pro_v2: ["visit_booked_pro"],
+  // Not follow_up_recall_pro: Meta made that one MARKETING. The UTILITY live version, same values.
+  follow_up_recall_v2: ["follow_up_recall"],
   // A new lab's first bookings, before Meta approves lab_booked: the clinic booking confirmation.
   lab_booked: ["visit_booked_pro_v2", "visit_booked_pro", "visit_booked"],
   // A new lab's reminders and cancellations, before Meta approves the lab versions.
