@@ -200,7 +200,13 @@ async function readGraph<T>(response: Response): Promise<T> {
     throw new AppError(502, "The WhatsApp token is invalid or expired. Update WHATSAPP_TOKEN on the API.");
   }
   if (response.status === 403 || error.code === 10 || error.code === 200) {
-    throw new AppError(502, "The WhatsApp token cannot manage templates on this account (needs whatsapp_business_management).");
+    // Keep Meta's own words: the same code covers a missing permission and rules such as
+    // "verify your business before one-time-code templates", and only Meta's text tells them apart.
+    const code = [error.code, error.error_subcode].filter((part) => part != null).join("/");
+    throw new AppError(
+      502,
+      `Meta refused this (code ${code || response.status}): ${message.replace(/\.$/, "")}. If other templates submit fine, the token is OK and this is a Meta rule for this template.`,
+    );
   }
   if (response.status === 404 || error.code === 803) {
     throw new AppError(400, "Meta could not find this WhatsApp Business Account. Check the WABA ID.");

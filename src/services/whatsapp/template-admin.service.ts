@@ -263,6 +263,9 @@ function sameButtons(catalog: string[], meta: string[]) {
 
 function versionOutdated(version: TemplateVersionDef, hit: MetaTemplateRow | undefined) {
   if (!hit) return false;
+  // A one-time-code template has Meta's own wording and Copy code button, stored in Meta's shape:
+  // it can never match our text, and Meta does not let it be edited, so it is never "outdated".
+  if (version.buttons?.some((button) => button.type === "OTP")) return false;
   const metaBody = metaBodyText(hit);
   const bodyOutdated = Boolean(metaBody && !sameBody(metaBody, version.body));
   const buttonsOutdated = !sameButtons(versionButtonKeys(version), metaButtonLabels(hit));
