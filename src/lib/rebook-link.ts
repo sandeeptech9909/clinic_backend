@@ -66,32 +66,64 @@ export function readVisitChangeToken(token: string | null | undefined, now = Dat
   }
 }
 
-/**
- * Proof that a booking page checked a WhatsApp number with a code, for 30 minutes. `verified`
- * is false only when the code could not be sent (the template is not approved yet).
- */
-export type PhoneProof = { clinicId: string; phone: string; verified: boolean };
 const PROOF_MS = 30 * 60 * 1000;
 
-function signProof(body: string, key: string) {
+/** Proof that a booking page checked a WhatsApp number with a code, for 30 minutes. */
+export type PhoneProof = { clinicId: string; phone: string };
+
+function signPhoneBody(body: string, key: string) {
   return createHmac("sha256", `phone-proof:${key}`).update(body).digest("base64url");
 }
 
 export function signPhoneProof(input: PhoneProof, now = Date.now()): string {
   const key = secret() || "local-only";
-  const body = Buffer.from(JSON.stringify({ c: input.clinicId, ph: input.phone, v: input.verified ? 1 : 0, e: now + PROOF_MS })).toString("base64url");
-  return `${body}.${signProof(body, key)}`;
+  const body = Buffer.from(JSON.stringify({ c: input.clinicId, ph: input.phone, e: now + PROOF_MS })).toString("base64url");
+  return `${body}.${signPhoneBody(body, key)}`;
 }
 
 export function readPhoneProof(token: string | null | undefined, now = Date.now()): PhoneProof | null {
   const key = secret() || "local-only";
   const [body, signature] = (token ?? "").split(".");
-  if (!body || !signature || !safeEqual(signature, signProof(body, key))) return null;
+  if (!body || !signature || !safeEqual(signature, signPhoneBody(body, key))) return null;
   try {
-    const payload = JSON.parse(Buffer.from(body, "base64url").toString()) as { c?: string; ph?: string; v?: number; e?: number };
+    const payload = JSON.parse(Buffer.from(body, "base64url").toString()) as { c?: string; ph?: string; e?: number };
     if (!payload.c || !payload.ph || !payload.e || payload.e <= now) return null;
-    return { clinicId: payload.c, phone: payload.ph, verified: payload.v === 1 };
+    return { clinicId: payload.c, phone: payload.ph };
   } catch {
     return null;
   }
+}
+
+/**
+ * Proof that a booking page checked an email address with a code, for 30 minutes. The web
+ * booking code goes by email, so it needs no WhatsApp template.
+ */
+export type EmailProof = { clinicId: string; email: string };
+
+function signEmailBody(body: string, key: string) {
+  return createHmac("sha256", `email-proof:${key}`).update(body).digest("base64url");
+}
+
+export function signEmailProof(input: EmailProof, now = Date.now()): string {
+  const key = secret() || "local-only";
+  const body = Buffer.from(JSON.stringify({ c: input.clinicId, em: input.email, e: now + PROOF_MS })).toString("base64url");
+  return `${body}.${signEmailBody(body, key)}`;
+}
+
+export function readEmailProof(token: string | null | undefined, now = Date.now()): EmailProof | null {
+  const key = secret() || "local-only";
+  const [body, signature] = (token ?? "").split(".");
+  if (!body || !signature || !safeEqual(signature, signEmailBody(body, key))) return null;
+  try {
+    const payload = JSON.parse(Buffer.from(body, "base64url").toString()) as { c?: string; em?: string; e?: number };
+    if (!payload.c || !payload.em || !payload.e || payload.e <= now) return null;
+    return { clinicId: payload.c, email: payload.em };
+  } catch {
+    return null;
+  }
+}
+
+/** One spelling of an email address, so the code and the booking compare the same text. */
+export function normalizeEmail(input: string | null | undefined) {
+  return (input ?? "").trim().toLowerCase();
 }

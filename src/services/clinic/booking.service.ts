@@ -84,6 +84,8 @@ export type BookingInput = {
   deskMove?: boolean;
   /** Booking page: the WhatsApp number was checked with a code (false: the code could not be sent). */
   phoneVerified?: boolean | null;
+  /** Booking page: the email the code went to. */
+  email?: string | null;
   /** A moved visit keeps where it was first booked. */
   online?: boolean;
   /** A walk-in who does not want WhatsApp messages: no ticket, no alerts. */
@@ -369,6 +371,7 @@ async function bookInside(notifications: NotificationService, input: BookingInpu
     vitals: input.vitals ?? null,
     online: input.online ?? input.selfBooked === true,
     phoneVerified: input.phoneVerified ?? null,
+    email: input.email ?? null,
     noWhatsApp: input.noWhatsApp === true,
   });
   // Re-check after insert so concurrent bookings inside a transaction cannot both overfill the day.

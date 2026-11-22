@@ -257,17 +257,11 @@ export function createNotificationService(
     },
     /** Answers a sender we cannot tie to a clinic. There is no clinic to log the message against. */
     /**
-     * A one-time code, sent at once and never kept: it does not go into the message log the desk
-     * reads. From the clinic's own number once it is live, else the ClinicTurn number.
+     * The booking page's one-time code. Always from the ClinicTurn number, even for a clinic live
+     * on its own number, and never kept in the message log the desk reads.
      */
-    async sendOtp(clinicId: string, to: string, code: string) {
-      const clinic = await findClinicById(clinicId);
-      const message = { to, text: renderTemplate("booking_otp", [code]), templateName: "booking_otp", templateParams: [code], otpCode: code };
-      // The clinic's own number once live, with no fallback; the ClinicTurn number until then.
-      if (ownLineLive(clinic) && clinic?.whatsappPhoneNumberId) {
-        return provider.send({ ...message, fromPhoneNumberId: clinic.whatsappPhoneNumberId });
-      }
-      return provider.send(message);
+    async sendOtp(to: string, code: string) {
+      return provider.send({ to, text: renderTemplate("booking_otp", [code]), templateName: "booking_otp", templateParams: [code], otpCode: code });
     },
     async replyUnrouted(to: string, text: string) {
       try {

@@ -435,6 +435,23 @@ export async function sendClinicVerifyEmail(input: {
   });
 }
 
+/** The 6-digit code a patient types on the web booking page. The code itself is never stored. */
+export async function sendBookingCodeEmail(input: { to: string; clinicId: string; clinicName: string; code: string }): Promise<boolean> {
+  const clinicName = singleLine(input.clinicName);
+  const code = input.code.replace(/\D/g, "").slice(0, 6);
+  const subject = `${code} is your booking code for ${clinicName}`;
+  const html = `
+<!DOCTYPE html>
+<html lang="en"><body style="font-family: sans-serif; color: #0f172a;">
+  <p>Your code to book a visit at <strong>${escapeHtml(clinicName)}</strong>:</p>
+  <p style="font-size:28px;font-weight:700;letter-spacing:6px;margin:8px 0 16px;">${escapeHtml(code)}</p>
+  <p>Type it on the booking page. It works for 10 minutes. Do not share it with anyone.</p>
+  <p style="color:#64748b;font-size:13px;">If you did not try to book a visit, you can ignore this email.</p>
+</body></html>`.trim();
+  const text = `Your code to book a visit at ${clinicName}: ${code}\n\nType it on the booking page. It works for 10 minutes. Do not share it with anyone.`;
+  return dispatchMail({ clinicId: input.clinicId, to: input.to, subject, template: "booking_code", liftSuppression: true, html, text, storeHtml: false });
+}
+
 /** A clinic the platform team set up: the owner chooses their own password from this link. */
 export async function sendClinicInviteEmail(input: {
   to: string;

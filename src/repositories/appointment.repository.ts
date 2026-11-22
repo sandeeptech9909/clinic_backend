@@ -56,8 +56,10 @@ export type AppointmentRecord = {
   patientReplyAt?: string | null;
   /** The patient booked it themselves on the booking page (not the desk). */
   online?: boolean;
-  /** Online bookings: whether the WhatsApp number was checked with a code. null for older rows. */
+  /** Online bookings: whether the patient was checked (an emailed code, or a WhatsApp link). null for older rows. */
   phoneVerified?: boolean | null;
+  /** Online bookings: the email the booking code went to. */
+  email?: string | null;
   /** A walk-in who asked for no WhatsApp messages about this visit. */
   noWhatsApp?: boolean;
   /** Desk marked that money on a cancelled/no-show was refunded outside ClinicTurn. */
@@ -495,11 +497,13 @@ export async function insertAppointment(input: {
   vitals?: PatientVitals | null;
   online?: boolean;
   phoneVerified?: boolean | null;
+  email?: string | null;
   noWhatsApp?: boolean;
 }) {
   await collection<AppointmentDoc>("appointments").insertOne(
     {
       ...(input.online ? { online: true, phoneVerified: input.phoneVerified ?? null } : {}),
+      ...(input.online && input.email ? { email: input.email } : {}),
       ...(input.noWhatsApp ? { noWhatsApp: true } : {}),
       _id: input.id,
       clinicId: input.clinicId,

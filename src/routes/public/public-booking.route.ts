@@ -11,6 +11,10 @@ type PublicBookingService = ReturnType<typeof createPublicBookingService>;
 type VisitChangeService = ReturnType<typeof createVisitChangeService>;
 
 const slugParams = z.object({ clinicSlug: z.string().min(1).max(60) });
+const contactBody = z.object({
+  phone: z.string().trim().max(20).nullable().optional(),
+  email: z.string().trim().max(120).nullable().optional(),
+});
 
 const bookBody = z.object({
   doctorId: z.string().min(1).max(64),
@@ -30,6 +34,8 @@ const bookBody = z.object({
     .optional(),
   referredBy: z.string().trim().max(80).nullable().optional(),
   rebookToken: z.string().max(600).nullable().optional(),
+  email: z.string().trim().max(120).nullable().optional(),
+  emailProof: z.string().max(600).nullable().optional(),
   phoneProof: z.string().max(600).nullable().optional(),
   patientId: z.string().max(64).nullable().optional(),
   consent: z.literal(true, { error: "Please agree to the clinic storing your details" }),
@@ -76,23 +82,30 @@ export function registerPublicBookingRoutes(app: AppInstance, service: PublicBoo
   );
 }
 
-/** The code that checks a booking page's WhatsApp number. Tight limits stop it being used to spam numbers. */
+/** The booking page's code (WhatsApp once approved, email until then). Tight limits stop it being used for spam. */
 export function registerBookingOtpRoutes(app: AppInstance, service: ReturnType<typeof createBookingOtpService>) {
   app.post(
     "/public/book/:clinicSlug/otp",
-    { schema: { params: slugParams, body: z.object({ phone: z.string().trim().min(8).max(20) }) } },
+    { schema: { params: slugParams, body: contactBody } },
     async (request) => {
       await assertRateLimit(`otp-ip:${clientIp(request)}`, 10, 60 * 60_000);
-      await assertRateLimit(`otp-phone:${request.body.phone.replace(/\D/g, "").slice(-10)}`, 5, 60 * 60_000);
-      return service.send(request.params.clinicSlug, request.body.phone);
+      const phone = (request.body.phone ?? "").replace(/\D/g, "").slice(-10);
+      if (phone) await assertRateLimit(`otp-phone:${phone}`, 5, 60 * 60_000);
+      if (request.body.email) await assertRateLimit(`otp-email:${request.body.email.toLowerCase()}`, 5, 60 * 60_000);
+      return service.send(request.params.clinicSlug, request.body);
     },
   );
   app.post(
     "/public/book/:clinicSlug/otp/verify",
-    { schema: { params: slugParams, body: z.object({ phone: z.string().trim().min(8).max(20), code: z.string().trim().min(4).max(10) }) } },
+    {
+      schema: {
+        params: slugParams,
+        body: contactBody.extend({ by: z.enum(["whatsapp", "email"]), code: z.string().trim().min(4).max(10) }),
+      },
+    },
     async (request) => {
       await assertRateLimit(`otp-verify:${clientIp(request)}`, 30, 60 * 60_000);
-      return service.verify(request.params.clinicSlug, request.body.phone, request.body.code);
+      return service.verify(request.params.clinicSlug, request.body);
     },
   );
 }

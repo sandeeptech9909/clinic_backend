@@ -10,7 +10,7 @@ import type { LabService } from "../lab/lab.service.ts";
 import { getLabSettings, listLabTests, type LabTest } from "../../repositories/lab.repository.ts";
 import { findPatientsByPhone } from "../../repositories/patient.repository.ts";
 import { maskPhone } from "../../lib/phone.ts";
-import { readPhoneProof, readRebookToken } from "../../lib/rebook-link.ts";
+import { normalizeEmail, readEmailProof, readPhoneProof, readRebookToken } from "../../lib/rebook-link.ts";
 import { toE164 } from "../../lib/phone.ts";
 import { buildUpiPayUrl } from "../../lib/upi-pay.ts";
 import { clinicHasRazorpay, createVisitPaymentLink } from "../clinic/clinic-razorpay.service.ts";
@@ -40,7 +40,11 @@ export type PublicBookingInput = {
   rebookToken?: string | null;
   /** One of that number's patients; their saved details are used. */
   patientId?: string | null;
-  /** From the code sent to the WhatsApp number (see the booking OTP service). */
+  /** The patient's email: the booking code goes there (see the booking OTP service). */
+  email?: string | null;
+  /** From the code sent to that email. */
+  emailProof?: string | null;
+  /** From the code sent to the WhatsApp number (once Meta approved the code template). */
   phoneProof?: string | null;
   consent: true;
 };
@@ -55,7 +59,7 @@ export function createPublicBookingService(
   notifications: NotificationService,
   lab?: LabService,
   /** The live API checks every web booking's WhatsApp number with a code (or a link sent to it). */
-  options: { requirePhoneCheck?: boolean } = {},
+  options: { requirePhoneCheck?: boolean; codeChannel?: () => Promise<"whatsapp" | "email"> } = {},
 ) {
   async function openClinic(slug: string) {
     const clinic = await findClinicBySlug(slug.trim().toLowerCase());
@@ -116,6 +120,8 @@ export function createPublicBookingService(
           : null,
         whatsappLink: clinicBookingLink(clinic),
         pageUrl: clinicBookingPageUrl(clinic),
+        // Where the booking code goes: WhatsApp once Meta approved it, email until then.
+        codeBy: options.codeChannel ? await options.codeChannel() : ("email" as const),
       };
     },
 
@@ -174,15 +180,20 @@ export function createPublicBookingService(
         }
       }
       if (phone.replace(/\D/g, "").length < 8) throw new AppError(400, "Enter a WhatsApp number");
-      // A link sent to the number proves it already; otherwise the code sent to it must have been entered.
+      // A link sent to the WhatsApp number proves the patient already; otherwise the code sent to
+      // the number (WhatsApp) or to the email must have been entered.
       let phoneVerified: boolean | null = input.rebookToken ? true : null;
-      if (!input.rebookToken && (options.requirePhoneCheck || input.phoneProof)) {
-        const proof = readPhoneProof(input.phoneProof);
+      let email: string | null = null;
+      if (!input.rebookToken && (options.requirePhoneCheck || input.emailProof || input.phoneProof)) {
+        const byPhone = readPhoneProof(input.phoneProof);
         const e164 = toE164(phone.replace(/\D/g, "").replace(/^91(?=\d{10}$)/, ""), clinic.country || "IN");
-        if (!proof || proof.clinicId !== clinic.id || proof.phone !== e164) {
-          throw new AppError(403, "Please verify your WhatsApp number with the code we send, then book.");
-        }
-        phoneVerified = proof.verified;
+        const phoneOk = byPhone !== null && byPhone.clinicId === clinic.id && byPhone.phone === e164;
+        const byEmail = readEmailProof(input.emailProof);
+        const typed = normalizeEmail(input.email);
+        const emailOk = byEmail !== null && byEmail.clinicId === clinic.id && byEmail.email === typed;
+        if (!phoneOk && !emailOk) throw new AppError(403, "Please verify with the code we send, then book.");
+        if (emailOk) email = typed;
+        phoneVerified = true;
       }
       const firstName = known ? known.firstName?.trim() || known.name.split(/\s+/)[0] || known.name : input.firstName.trim();
       const lastName = known ? known.lastName?.trim() || known.name.split(/\s+/).slice(1).join(" ") || null : input.lastName?.trim() || null;
@@ -246,6 +257,7 @@ export function createPublicBookingService(
         source: "web",
         selfBooked: true,
         phoneVerified,
+        email,
         consent: true,
         timeSlot,
         ...(holdAmount

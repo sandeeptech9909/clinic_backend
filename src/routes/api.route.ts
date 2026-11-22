@@ -200,8 +200,13 @@ export function registerApiRoutes(app: AppInstance, services: Services) {
 
   // Public Queue
   registerPublicQueueRoutes(app, publicQueueCtrl);
-  registerPublicBookingRoutes(app, createPublicBookingService(services.booking, services.notifications, labService, { requirePhoneCheck: true }));
-  registerBookingOtpRoutes(app, createBookingOtpService(services.notifications, { production: services.env.NODE_ENV === "production" }));
+  const bookingOtp = createBookingOtpService(services.notifications, { production: services.env.NODE_ENV === "production" });
+  registerPublicBookingRoutes(
+    app,
+    createPublicBookingService(services.booking, services.notifications, labService, { requirePhoneCheck: true, codeChannel: bookingOtp.channel }),
+  );
+  registerBookingOtpRoutes(app, bookingOtp);
+
   registerVisitChangeRoutes(app, createVisitChangeService(services.booking, services.notifications));
   registerLabRoutes(app, labService, anyActor);
   registerPublicPricingRoutes(app, publicPricingCtrl);

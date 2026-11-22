@@ -44,6 +44,11 @@ export type CatalogTemplate = {
   toLiveParams?: (fullParams: string[]) => string[];
   outreach: boolean;
   mustHave: boolean;
+  /**
+   * Always sent from the ClinicTurn number, never from a clinic's own: a clinic's own account
+   * does not need it, and its "all approved" check leaves it out.
+   */
+  platformOnly?: boolean;
   trigger: string;
   group: TemplateGroup;
   usedIn: string;
@@ -112,9 +117,10 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
     buttons: [{ type: "OTP", text: "Copy code" }],
     outreach: false,
     mustHave: true,
-    trigger: "A patient books on the booking page: the code checks the WhatsApp number is theirs",
+    platformOnly: true,
+    trigger: "A patient books on the booking page: the code checks the WhatsApp number is theirs. Until Meta approves it the code goes by email.",
     group: "booking",
-    usedIn: "Booking page (web) - verify the WhatsApp number",
+    usedIn: "Booking page (web) - verify the WhatsApp number (ClinicTurn number only)",
   },
   {
     name: "visit_booked",
@@ -1205,9 +1211,9 @@ export function templateAudience(name: string): "clinic" | "lab" | "both" {
 }
 
 /** The templates a clinic or a lab uses: a lab gets its own lab_* set, a clinic never sees them. */
-export function templatesForKind(kind: "clinic" | "lab" | null | undefined) {
-  if (!kind) return TEMPLATE_CATALOG;
-  return TEMPLATE_CATALOG.filter((row) =>
-    kind === "lab" ? !CLINIC_ONLY_TEMPLATES.has(row.name) : !row.name.startsWith("lab_"),
-  );
+export function templatesForKind(kind: "clinic" | "lab" | null | undefined, scope: "shared" | "clinic" = "shared") {
+  // A clinic's own account never sends the ClinicTurn-only templates (the booking code).
+  const rows = scope === "clinic" ? TEMPLATE_CATALOG.filter((row) => !row.platformOnly) : TEMPLATE_CATALOG;
+  if (!kind) return rows;
+  return rows.filter((row) => (kind === "lab" ? !CLINIC_ONLY_TEMPLATES.has(row.name) : !row.name.startsWith("lab_")));
 }

@@ -1,4 +1,5 @@
 import { canRunDesk } from "../../domain.ts";
+import { setOtpTemplateApproved } from "../public/otp-channel.ts";
 import type { Env } from "../../config/env.ts";
 import { saveTemplateCategories } from "../../repositories/pricing.repository.ts";
 import {
@@ -342,13 +343,15 @@ async function listMerged(
   viewerKind?: "clinic" | "lab",
 ): Promise<TemplatesListResult> {
   const target = await resolveTarget(env, scope, clinicId);
-  const catalog = templatesForKind(target.kind ?? viewerKind);
+  const catalog = templatesForKind(target.kind ?? viewerKind, scope);
   const token = env.WHATSAPP_TOKEN?.trim();
   let meta: MetaTemplateRow[] = [];
   let connectionError = !token ? "WHATSAPP_TOKEN is not set on the API, so messages use the mock sender." : target.error;
   if (!connectionError && token && target.wabaId) {
     try {
       meta = await listMessageTemplates(target.wabaId, token);
+      // The booking page sends its code on WhatsApp once this is approved on the ClinicTurn account.
+      if (scope === "shared") setOtpTemplateApproved(findOnMeta(meta, "booking_otp")?.status === "APPROVED");
       // Meta bills by the category it assigned, which can differ from what we submitted.
       if (scope === "shared") {
         await saveTemplateCategories(
@@ -447,7 +450,10 @@ async function submitOne(
   if (!def) throw new AppError(400, `${catalog.name} has no ${targetVersion} version`);
 
   const target = await requireConnection(env, scope, clinicId);
-  if (!templatesForKind(target.kind).some((row) => row.name === catalog.name)) {
+  if (catalog.platformOnly && scope === "clinic") {
+    throw new AppError(400, "This message always goes from the ClinicTurn number, so a clinic's own account does not need it.");
+  }
+  if (!templatesForKind(target.kind, scope).some((row) => row.name === catalog.name)) {
     throw new AppError(400, target.kind === "lab" ? "Labs do not send this message." : "Only labs send this message.");
   }
   const hit = findOnMeta(await listMessageTemplates(target.wabaId, target.token), def.metaName);
@@ -543,7 +549,7 @@ async function submitMissing(
 ) {
   const target = await requireConnection(env, scope, clinicId);
   // A lab's own number gets the lab set; a clinic's never gets lab_* (shared line: everything).
-  const catalog = templatesForKind(target.kind);
+  const catalog = templatesForKind(target.kind, scope);
   const wanted = names?.length ? names : mustHaveOnly ? MUST_HAVE_TEMPLATE_NAMES : catalog.map((row) => row.name);
   const kindNames = new Set(catalog.map((row) => row.name));
   const allowed = new Set(wanted.filter((name) => catalogByName(name) && kindNames.has(name)));
