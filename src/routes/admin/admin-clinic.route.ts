@@ -5,6 +5,7 @@ import {
   adminClinicResponseSchema,
   adminClinicsResponseSchema,
   adminDoctorsResponseSchema,
+  adminStaffResponseSchema,
 } from "../../schemas/admin/admin-clinic.schema.ts";
 import {
   createdAccountResponseSchema,
@@ -25,6 +26,10 @@ export function registerAdminClinicRoutes(app: AppInstance, controller: AdminCli
 
   app.get("/admin/doctors", { schema: { response: { 200: adminDoctorsResponseSchema } } }, async (request) =>
     controller.adminDoctors(header(request.headers.authorization)),
+  );
+
+  app.get("/admin/staff", { schema: { response: { 200: adminStaffResponseSchema } } }, async (request) =>
+    controller.adminStaff(header(request.headers.authorization)),
   );
 
   app.post(

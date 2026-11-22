@@ -9,6 +9,7 @@ export function createAdminClinicController(adminClinic: AdminClinicService, act
   return {
     adminClinics: async (header: string | undefined) => adminClinic.clinics(await actor(header)),
     adminDoctors: async (header: string | undefined) => adminClinic.doctors(await actor(header)),
+    adminStaff: async (header: string | undefined) => adminClinic.staffDirectory(await actor(header)),
     adminClinic: async (header: string | undefined, clinicId: string) => adminClinic.clinic(await actor(header), clinicId),
     resendOwnerInvite: async (header: string | undefined, clinicId: string) =>
       adminClinic.resendOwnerInvite(await actor(header), clinicId),

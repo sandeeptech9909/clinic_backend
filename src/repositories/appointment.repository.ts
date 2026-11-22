@@ -383,6 +383,14 @@ export async function countActiveByDate(doctorId: string, fromDate: string, toDa
   return new Map(rows.map((row) => [row._id, row.count]));
 }
 
+/** Every visit ever made, per clinic, in one query (the admin list shows who never got a booking). */
+export async function countVisitsByClinic() {
+  const rows = await collection<AppointmentDoc>("appointments")
+    .aggregate<{ _id: string; count: number }>([{ $match: { deletedAt: null } }, { $group: { _id: "$clinicId", count: { $sum: 1 } } }], mongoOptions())
+    .toArray();
+  return new Map(rows.map((row) => [row._id, row.count]));
+}
+
 /** Open visits still in the queue for this doctor (any day). */
 export async function countOpenAppointmentsForDoctor(doctorId: string) {
   return collection<AppointmentDoc>("appointments").countDocuments(

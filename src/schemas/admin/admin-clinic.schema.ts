@@ -1,6 +1,15 @@
 import { z } from "zod/v4";
 
 export const adminClinicSchema = z.object({
+  createdAt: z.string().nullable().optional(),
+  /** How far the signup got: unverified, no_plan, setup or ready. */
+  signupStage: z.enum(["unverified", "no_plan", "setup", "ready"]).optional(),
+  setupGaps: z.array(z.enum(["verify", "plan", "address", "hours", "doctor"])).optional(),
+  visitCount: z.number().optional(),
+  /** On the trial 3+ days with no doctor or no booking: worth a call. */
+  needsCall: z.boolean().optional(),
+  needsCallReason: z.string().nullable().optional(),
+  daysSinceSignup: z.number().optional(),
   id: z.string(),
   slug: z.string(),
   name: z.string(),
@@ -117,6 +126,9 @@ export const adminDoctorListItemSchema = z.object({
   id: z.string(),
   clinicId: z.string(),
   clinicName: z.string(),
+  clinicKind: z.enum(["clinic", "lab"]).default("clinic"),
+  /** When the doctor was added; null for older rows. */
+  createdAt: z.string().nullable().default(null),
   clinicSlug: z.string(),
   clinicPlan: z.enum(["starter", "pro", "enterprise"]).default("starter"),
   clinicCountry: z.enum(["IN"]).default("IN"),
@@ -157,5 +169,25 @@ export const adminDoctorListItemSchema = z.object({
 
 export const adminDoctorsResponseSchema = z.object({
   doctors: z.array(adminDoctorListItemSchema),
+});
+
+/** Every login that is not a doctor: owners, reception and lab collectors, with their clinic. */
+export const adminStaffResponseSchema = z.object({
+  staff: z.array(
+    z.object({
+      id: z.string(),
+      name: z.string(),
+      email: z.string(),
+      role: z.enum(["owner", "receptionist", "collector"]),
+      clinicId: z.string(),
+      clinicName: z.string(),
+      clinicSlug: z.string(),
+      clinicKind: z.enum(["clinic", "lab"]),
+      clinicPlan: z.enum(["starter", "pro", "enterprise"]),
+      passwordSet: z.boolean(),
+      deletedAt: z.string().nullable(),
+      createdAt: z.string().nullable(),
+    }),
+  ),
 });
 

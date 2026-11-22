@@ -56,7 +56,7 @@ export type TemplateLanguage = (typeof TEMPLATE_LANGUAGES)[number];
 export const SUBMIT_LANGUAGE: TemplateLanguage = "en";
 
 const QUEUE_LINK = "https://clinicturn.com/q/city-clinic/7f3c?n=12";
-const BOOK_LINK = "https://wa.me/917096986001?text=BOOK%20city-clinic";
+const BOOK_LINK = "https://wa.me/919909228051?text=BOOK%20city-clinic";
 const RX_LINK = "https://api.clinicturn.com/public/rx?n=example";
 
 const BTN_CANCEL = { type: "QUICK_REPLY" as const, text: "Cancel visit" };

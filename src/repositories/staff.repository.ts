@@ -12,6 +12,8 @@ type StaffDoc = {
   tokenVersion?: number;
   passwordSet?: boolean;
   deletedAt?: string | null;
+  /** When the login was made. Older rows have none. */
+  createdAt?: string;
 };
 
 type DoctorLink = { _id: string; staffId: string | null };
@@ -98,6 +100,7 @@ export async function insertStaff(input: {
       // Explicit true/false so doctor logins are never stuck in "registration pending".
       passwordSet: input.passwordSet !== false,
       tokenVersion: 0,
+      createdAt: new Date().toISOString(),
     },
     mongoOptions(),
   );
@@ -138,6 +141,8 @@ export async function listClinicStaff(clinicId: string) {
     name: row.name,
     email: row.email,
     role: row.role,
+    /** False until an invited or newly registered owner chooses their password. */
+    passwordSet: row.passwordSet !== false,
   }));
 }
 
@@ -154,6 +159,7 @@ export async function listDirectory(options?: { includeArchived?: boolean }) {
     deletedAt: row.deletedAt ?? null,
     /** False until an invited or newly registered owner chooses their password. */
     passwordSet: row.passwordSet !== false,
+    createdAt: row.createdAt ?? null,
   }));
 }
 

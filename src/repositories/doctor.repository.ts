@@ -4,6 +4,8 @@ import { AppError } from "../lib/errors.ts";
 export type DoctorRecord = {
   id: string;
   clinicId: string;
+  /** When the doctor was added; null for rows from before dates were kept. */
+  createdAt: string | null;
   staffId: string | null;
   /** On a lab: this "doctor" is a collection counter, at the lab or at the patient's home. */
   labCounter: "visit" | "home" | null;
@@ -39,6 +41,8 @@ export type ScheduleRecord = {
 type DoctorDoc = {
   _id: string;
   clinicId: string;
+  /** When the doctor was added. Older rows have none. */
+  createdAt?: string;
   staffId: string | null;
   labCounter?: "visit" | "home" | null;
   name: string;
@@ -83,6 +87,7 @@ function mapDoctor(row: DoctorDoc): DoctorRecord {
   return {
     id: row._id,
     clinicId: row.clinicId,
+    createdAt: row.createdAt ?? null,
     staffId: row.staffId,
     labCounter: row.labCounter ?? null,
     name: row.name,
@@ -169,6 +174,7 @@ export async function insertDoctorForStaff(input: {
     {
       _id: input.id,
       clinicId: input.clinicId,
+      createdAt: new Date().toISOString(),
       staffId: input.staffId,
       name: input.name.trim(),
       specialty: input.specialty,
@@ -212,6 +218,7 @@ export async function insertDoctor(input: {
     {
       _id: input.id,
       clinicId: input.clinicId,
+      createdAt: new Date().toISOString(),
       staffId: null,
       name: input.name,
       specialty: input.specialty,

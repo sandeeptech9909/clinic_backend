@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
 import type { ClinicRecord } from "../../repositories/clinic.repository.ts";
 import { insertOutboxEmail, type OutboxEmailDoc } from "../../repositories/mail-outbox.repository.ts";
@@ -313,8 +315,10 @@ function inboxAccepted(event: string) {
   return event !== "bounced" && event !== "suppressed" && event !== "complained";
 }
 
+type MailAttachment = { filename: string; content: string };
+
 async function postToResend(
-  body: { from: string; to: string[]; subject: string; html: string; text: string },
+  body: { from: string; to: string[]; subject: string; html: string; text: string; attachments?: MailAttachment[] },
   lift = false,
 ) {
   if (!process.env.RESEND_API_KEY) return false;
@@ -362,6 +366,8 @@ async function dispatchMail(input: {
   storeHtml: boolean;
   /** Ask Resend to try again when an earlier bounce blocked this inbox. */
   liftSuppression?: boolean;
+  /** Files sent with the mail (base64 content). */
+  attachments?: MailAttachment[];
 }): Promise<boolean> {
   let delivered = false;
   if (process.env.RESEND_API_KEY) {
@@ -371,6 +377,7 @@ async function dispatchMail(input: {
       subject: input.subject,
       html: input.html,
       text: input.text,
+      ...(input.attachments?.length ? { attachments: input.attachments } : {}),
     }, input.liftSuppression === true);
   }
 
@@ -879,6 +886,141 @@ export async function sendMetaFundsAlertEmail(input: {
   const text = `${line}\nSettings: ${input.settingsUrl}`;
   const html = `<p>${escapeHtml(line)}</p><p><a href="${escapeHtml(input.settingsUrl)}">Open Settings</a></p>`;
   return dispatchMail({ clinicId: input.clinicId, to: input.to, subject, template: "general", html, text, storeHtml: true });
+}
+
+/** The own-WhatsApp setup guide, read once and sent as a PDF attachment. */
+let setupGuidePdf: string | null = null;
+function whatsAppSetupGuide(): MailAttachment | null {
+  try {
+    setupGuidePdf ??= readFileSync(fileURLToPath(new URL("../../assets/whatsapp-setup-guide.pdf", import.meta.url))).toString("base64");
+    return { filename: "ClinicTurn-WhatsApp-setup-guide.pdf", content: setupGuidePdf };
+  } catch {
+    console.error("[EMAIL SERVICE] WhatsApp setup guide PDF is missing");
+    return null;
+  }
+}
+
+/**
+ * Once a month to owners who can use their own WhatsApp number but have not connected it: how to
+ * do it themselves (guide attached), or ask Sandeep to set it up with them.
+ */
+export async function sendWhatsAppSetupGuideEmail(input: {
+  to: string;
+  clinicId: string;
+  ownerName: string;
+  clinicName: string;
+  settingsUrl: string;
+  /** The number is saved but Meta has not approved every template yet. */
+  started: boolean;
+}): Promise<boolean> {
+  const name = singleLine(input.ownerName.split(" ")[0] || input.ownerName);
+  const clinic = singleLine(input.clinicName);
+  const subject = input.started
+    ? `${clinic}: finish connecting your own WhatsApp number`
+    : `${clinic}: send WhatsApp messages from your clinic's own number`;
+  const guide = whatsAppSetupGuide();
+  const opening = input.started
+    ? `Your clinic's own WhatsApp number is saved in ClinicTurn, but Meta has not approved all your message templates yet, so messages still go from the ClinicTurn number. Open Messages → Message templates and send any that are not approved.`
+    : `Your ClinicTurn plan lets ${clinic} send every booking, reminder and prescription from your clinic's own WhatsApp number, with your clinic's name on every chat. Patients just say "Hi"; no booking code to type.`;
+  const steps = [
+    "Create a Meta Business account and add your clinic's number in WhatsApp Manager.",
+    "Add a payment card in Meta and share the account with ClinicTurn (full control).",
+    "In ClinicTurn, open Settings → WhatsApp, paste the two IDs, check the connection and save.",
+    "Send the message templates for approval. You go live by yourself once all are approved.",
+  ];
+  const help = "Prefer help? Sandeep Prajapati will set it up with you on a call: call or WhatsApp +91 99092 28051.";
+  const text = [
+    `Hello ${name},`,
+    "",
+    opening,
+    "",
+    "You can do it yourself in about an hour, using the step-by-step guide attached to this email (8 pages, simple English):",
+    ...steps.map((step, index) => `${index + 1}. ${step}`),
+    "",
+    `The guide is also in ClinicTurn: Settings → WhatsApp → Setup guide. ${input.settingsUrl}`,
+    "",
+    help,
+    "",
+    "You get this email once a month until your own number is connected.",
+    "ClinicTurn",
+  ].join("\n");
+  const html = `
+<p>Hello ${escapeHtml(name)},</p>
+<p>${escapeHtml(opening)}</p>
+<p>You can do it yourself in about an hour, using the step-by-step guide attached to this email (8 pages, simple English):</p>
+<ol>${steps.map((step) => `<li>${escapeHtml(step)}</li>`).join("")}</ol>
+<p>The guide is also in ClinicTurn: <a href="${escapeHtml(input.settingsUrl)}">Settings → WhatsApp → Setup guide</a>.</p>
+<p><b>Prefer help?</b> Sandeep Prajapati will set it up with you on a call: call or WhatsApp <b>+91 99092 28051</b>.</p>
+<p style="color:#56706a;font-size:12px">You get this email once a month until your own number is connected.</p>
+<p>ClinicTurn</p>`;
+  return dispatchMail({
+    clinicId: input.clinicId,
+    to: input.to,
+    subject,
+    template: "whatsapp_setup",
+    html,
+    text,
+    storeHtml: true,
+    ...(guide ? { attachments: [guide] } : {}),
+  });
+}
+
+/**
+ * A clinic owner verified their email but stopped before the clinic could take bookings: what is
+ * left (plan, address, hours, first doctor) and a link back in. Sent 1 hour and 24 hours after signup.
+ */
+export async function sendSetupReminderEmail(input: {
+  to: string;
+  clinicId: string;
+  ownerName: string;
+  clinicName: string;
+  kind: "clinic" | "lab";
+  gaps: Array<"plan" | "address" | "hours" | "doctor">;
+  loginUrl: string;
+  /** "first" at 1 hour, "second" at 24 hours. */
+  round: "first" | "second";
+}): Promise<boolean> {
+  const name = singleLine(input.ownerName.split(" ")[0] || input.ownerName);
+  const clinic = singleLine(input.clinicName);
+  const place = input.kind === "lab" ? "lab" : "clinic";
+  const words: Record<(typeof input.gaps)[number], string> = {
+    plan: "Choose a plan. Pro is free for 2 months, no card needed.",
+    address: `Add your ${place}'s address.`,
+    hours: `Set your ${place}'s opening hours.`,
+    doctor: input.kind === "lab" ? "Set your lab hours so patients can book tests." : "Add your first doctor, with their days and fee.",
+  };
+  const steps = input.gaps.map((gap) => words[gap]);
+  const subject =
+    input.round === "first"
+      ? `${clinic}: 2 minutes left to finish your ClinicTurn setup`
+      : `${clinic}: your ${place} is almost ready for bookings`;
+  const lead =
+    input.round === "first"
+      ? `Thank you for signing up ${clinic} on ClinicTurn. Your setup is not finished yet, so patients cannot book.`
+      : `Your ${place} is still not taking bookings on ClinicTurn. It takes about 2 minutes to finish.`;
+  const help = "Prefer help? Sandeep Prajapati will set it up with you on a call: call or WhatsApp +91 99092 28051.";
+  const text = [
+    `Hello ${name},`,
+    "",
+    lead,
+    "",
+    "What is left:",
+    ...steps.map((step, index) => `${index + 1}. ${step}`),
+    "",
+    `Sign in to continue where you left off: ${input.loginUrl}`,
+    "",
+    help,
+    "ClinicTurn",
+  ].join("\n");
+  const html = `
+<p>Hello ${escapeHtml(name)},</p>
+<p>${escapeHtml(lead)}</p>
+<p><b>What is left:</b></p>
+<ol>${steps.map((step) => `<li>${escapeHtml(step)}</li>`).join("")}</ol>
+<p><a href="${escapeHtml(input.loginUrl)}" style="display:inline-block;background:#0f6e66;color:#ffffff;text-decoration:none;font-weight:600;padding:10px 16px;border-radius:8px">Finish setup</a></p>
+<p><b>Prefer help?</b> Sandeep Prajapati will set it up with you on a call: call or WhatsApp <b>+91 99092 28051</b>.</p>
+<p>ClinicTurn</p>`;
+  return dispatchMail({ clinicId: input.clinicId, to: input.to, subject, template: "setup_reminder", html, text, storeHtml: true });
 }
 
 export async function sendCreditAlertEmail(input: {

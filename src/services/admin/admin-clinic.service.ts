@@ -1,4 +1,5 @@
 import { assertOwnWhatsAppLine } from "../../lib/whatsapp-line.ts";
+import { needsCall, signupStage } from "../../lib/signup-stage.ts";
 import { assertSeatFree } from "../../lib/seat-use.ts";
 import { randomUUID } from "node:crypto";
 import {
@@ -16,7 +17,7 @@ import { daysUntilPlanEnd, getEffectiveSubscriptionStatus, getTrialDaysRemaining
 import { hashPassword, temporaryPassword } from "../../lib/password.ts";
 import { toE164 } from "../../lib/phone.ts";
 import { formatClinicDate, getClinicToday, isValidIsoDate, isValidTimeZone, overlappingShiftDay, timeToMinutes } from "../../lib/dates.ts";
-import { listDoctorBookedFrom } from "../../repositories/appointment.repository.ts";
+import { countVisitsByClinic, listDoctorBookedFrom } from "../../repositories/appointment.repository.ts";
 import type { createDoctorService } from "../clinic/doctor.service.ts";
 import { sendDoctorLoginEmail, sendPlanDecisionEmail } from "../email/mail.service.ts";
 import { applyPaidPlan, paidPeriodStart } from "../clinic/plan-activation.ts";
@@ -86,6 +87,34 @@ export function createAdminClinicService(doctors?: ReturnType<typeof createDocto
       requireSuperadmin(staff);
       return { clinics: await clinicRows() };
     },
+    /** Owners, reception and lab collectors across all clinics (doctors have their own list). */
+    async staffDirectory(staff: StaffRecord) {
+      requireSuperadmin(staff);
+      const [people, clinics] = await Promise.all([listDirectory({ includeArchived: true }), listClinics()]);
+      const clinicMap = new Map(clinics.map((row) => [row.id, row]));
+      const rows = people.flatMap((person) => {
+        if (!person.clinicId || (person.role !== "owner" && person.role !== "receptionist" && person.role !== "collector")) return [];
+        const clinic = clinicMap.get(person.clinicId);
+        if (!clinic) return [];
+        return [
+          {
+            id: person.id,
+            name: person.name,
+            email: person.email,
+            role: person.role as "owner" | "receptionist" | "collector",
+            clinicId: clinic.id,
+            clinicName: clinic.name,
+            clinicSlug: clinic.slug,
+            clinicKind: clinic.kind === "lab" ? ("lab" as const) : ("clinic" as const),
+            clinicPlan: clinic.plan || "starter",
+            passwordSet: person.passwordSet,
+            deletedAt: person.deletedAt,
+            createdAt: person.createdAt,
+          },
+        ];
+      });
+      return { staff: rows };
+    },
     async doctors(staff: StaffRecord) {
       requireSuperadmin(staff);
       // A lab's collection counters are not doctors: they stay out of the doctor directory.
@@ -104,6 +133,8 @@ export function createAdminClinicService(doctors?: ReturnType<typeof createDocto
             id: doc.id,
             clinicId: doc.clinicId,
             clinicName: clinic?.name ?? "Unknown Clinic",
+            clinicKind: clinic?.kind === "lab" ? ("lab" as const) : ("clinic" as const),
+            createdAt: doc.createdAt ?? null,
             clinicSlug: clinic?.slug ?? "unknown",
             clinicPlan: clinic?.plan ?? "starter",
             clinicCountry: clinic?.country ?? "IN",
@@ -908,10 +939,11 @@ export function createAdminClinicService(doctors?: ReturnType<typeof createDocto
 }
 
 export async function clinicRows(onlyClinicId?: string) {
-  const [allClinics, directory, allDoctors] = await Promise.all([
+  const [allClinics, directory, allDoctors, visits] = await Promise.all([
     listClinics(),
     listDirectory({ includeArchived: true }),
     listAllDoctors(),
+    countVisitsByClinic(),
   ]);
   const clinics = onlyClinicId ? allClinics.filter((clinic) => clinic.id === onlyClinicId) : allClinics;
   // One read of staff and doctors for every clinic, grouped here, instead of one query per clinic.
@@ -930,8 +962,25 @@ export async function clinicRows(onlyClinicId?: string) {
       const livePeople = people.filter((row) => !row.deletedAt);
       const owner = livePeople.find((row) => row.role === "owner") ?? people.find((row) => row.role === "owner");
       const doctors = doctorsByClinic.get(clinic.id) ?? [];
+      // How far the signup got, and whether a trial is worth a call (no doctor or no booking).
+      const signup = signupStage({
+        needsPlanChoice: clinic.needsPlanChoice,
+        ownerPasswordSet: owner ? owner.passwordSet : true,
+        addressDone: Boolean(clinic.addressLine && clinic.city && clinic.state && clinic.pincode),
+        hoursDone: clinic.clinicHoursConfigured || (clinic.clinicWeeklyHours ?? []).length > 0,
+        doctorCount: doctors.length,
+      });
+      const visitCount = visits.get(clinic.id) ?? 0;
+      const call = needsCall({ stage: signup.stage, subscriptionStatus: getEffectiveSubscriptionStatus(clinic), createdAt: clinic.createdAt, visitCount });
       return {
         id: clinic.id,
+        createdAt: clinic.createdAt ?? null,
+        signupStage: signup.stage,
+        setupGaps: signup.gaps,
+        visitCount,
+        needsCall: call.yes,
+        needsCallReason: call.reason,
+        daysSinceSignup: call.days,
         slug: clinic.slug,
         name: clinic.name,
         address: clinic.address,

@@ -1,4 +1,6 @@
 import { clinicOpenWindowsForDate, slotStartMinutes } from "../clinic/booking.service.ts";
+import { sendSetupReminders } from "./setup-reminders.ts";
+import { sendMonthlyWhatsAppSetupGuide } from "./whatsapp-setup-guide.ts";
 import { findLabVisit } from "../../repositories/lab.repository.ts";
 import { preparationLine, testNames, timeLine, whenLine, whereLine } from "../lab/lab-messages.ts";
 import { doctorNameWithoutTitle, type ClinicAutomation } from "../../domain.ts";
@@ -344,6 +346,18 @@ export function createCronService(
         } catch {
           console.error(`cron failed for clinic ${clinicId}`);
         }
+      }
+      try {
+        // New owners who verified but stopped: what is left, 1 hour and 24 hours after signup.
+        await sendSetupReminders(now);
+      } catch {
+        console.error("cron setup reminders failed");
+      }
+      try {
+        // Monthly, from 11 am India time: own-WhatsApp setup guide to owners not live on their number.
+        await sendMonthlyWhatsAppSetupGuide(now);
+      } catch {
+        console.error("cron whatsapp setup guide failed");
       }
       try {
         await purgeAbandonedUnverifiedSignups(now);
