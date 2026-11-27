@@ -123,6 +123,9 @@ export const patientExportResponseSchema = z.object({
     guardianName: z.string().nullable(),
     registeredAt: z.string(),
     recallEveryMonths: z.number().nullable(),
+    allergies: z.array(z.string()).optional(),
+    conditions: z.array(z.string()).optional(),
+    bloodGroup: z.string().nullable().optional(),
   }),
   consent: z.array(consentRow.extend({ actor: z.string() })),
   visits: z.array(
@@ -138,6 +141,7 @@ export const patientExportResponseSchema = z.object({
       paymentMode: z.string().nullable(),
       vitals: z.unknown(),
       prescription: z.unknown(),
+      doctorNotes: z.string().nullable().optional(),
       followUpDate: z.string().nullable(),
       bookedAt: z.string(),
     }),
@@ -156,4 +160,72 @@ export const patientExportResponseSchema = z.object({
 export const patientAccessLogResponseSchema = z.object({
   access: z.array(z.object({ action: z.string(), by: z.string(), at: z.string() })),
   consent: z.array(consentRow.extend({ by: z.string() })),
+});
+
+const vitalsShape = z.object({
+  bpSystolic: z.number().nullable().optional(),
+  bpDiastolic: z.number().nullable().optional(),
+  pulse: z.number().nullable().optional(),
+  weightKg: z.number().nullable().optional(),
+  temperatureF: z.number().nullable().optional(),
+  spo2: z.number().nullable().optional(),
+});
+
+export const patientMedicalSchema = z.object({
+  allergies: z.array(z.string()),
+  conditions: z.array(z.string()),
+  bloodGroup: z.string().nullable(),
+  note: z.string().nullable(),
+  updatedAt: z.string().nullable(),
+  updatedByName: z.string().nullable(),
+});
+
+export const patientMedicalBodySchema = z.object({
+  allergies: z.array(z.string().max(60)).max(30),
+  conditions: z.array(z.string().max(60)).max(30),
+  bloodGroup: z.string().max(4).nullable(),
+  note: z.string().max(500).nullable(),
+});
+
+export const patientHistoryResponseSchema = z.object({
+  patient: z.object({ id: z.string(), name: z.string(), age: z.number().nullable(), gender: z.enum(["male", "female", "other"]).nullable(), language: z.string() }),
+  medical: patientMedicalSchema,
+  visits: z.array(
+    z.object({
+      id: z.string(),
+      visitDate: z.string(),
+      status: z.string(),
+      doctorId: z.string(),
+      doctorName: z.string(),
+      vitals: vitalsShape.nullable(),
+      rx: z
+        .object({
+          complaints: z.string().nullable().optional(),
+          diagnosis: z.string().nullable().optional(),
+          advice: z.string().nullable().optional(),
+          followUpDays: z.number().nullable().optional(),
+          medicines: z.array(
+            z.object({
+              medicineName: z.string(),
+              dosage: z.string(),
+              duration: z.string(),
+              instruction: z.string(),
+              pattern: z.string().nullable().optional(),
+              timing: z.string().nullable().optional(),
+              days: z.number().nullable().optional(),
+            }),
+          ),
+          language: z.string().optional(),
+        })
+        .nullable(),
+      notes: z.string().nullable(),
+    }),
+  ),
+  vitalsTrend: z.array(vitalsShape.extend({ visitDate: z.string() })),
+  summary: z.object({
+    visitCount: z.number(),
+    firstVisit: z.string().nullable(),
+    lastVisit: z.string().nullable(),
+    lastDiagnosis: z.string().nullable(),
+  }),
 });

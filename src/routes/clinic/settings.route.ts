@@ -1,5 +1,6 @@
 import { clinicHolidaysSchema, clinicWeeklyHoursSchema } from "../../schemas/clinic/hours.schema.ts";
 import { z } from "zod/v4";
+import { CARE_TOOLS } from "../../lib/care-tools.ts";
 import type { AppInstance } from "../types.ts";
 import { createWhatsAppConnectionService } from "../../services/clinic/whatsapp-connection.service.ts";
 import { optionalHttpUrl, timeZoneField } from "../../lib/validation.ts";
@@ -38,6 +39,7 @@ export function registerSettingsRoutes(app: AppInstance, controller: SettingsCon
           clinicWeeklyHours: clinicWeeklyHoursSchema.optional(),
           clinicHolidays: clinicHolidaysSchema.optional(),
           facilities: z.string().max(500).nullable().optional(),
+          careTools: z.array(z.enum(CARE_TOOLS)).max(10).nullable().optional(),
           emergencyPhone: z.string().max(32).nullable().optional(),
           whatsappDisplayPhone: z.string().max(32).nullable().optional(),
           whatsappPhoneNumberId: z.string().max(64).nullable().optional(),

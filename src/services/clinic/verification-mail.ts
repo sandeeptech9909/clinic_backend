@@ -38,7 +38,7 @@ export async function deliverVerification(input:
   let preview: DeliveredVerification["preview"];
   if (!sent && mailPreviewMode()) {
     // Development only. Never logged where a real provider is configured.
-    console.log(`[AUTH] (dev, no mail provider) ${input.kind} for ${input.to}: code ${issued.code} · ${url}`);
+    console.log(`[AUTH] (dev, no mail provider) ${input.kind} for ${input.to}: ${input.kind === "signup" ? `code ${issued.code}` : url}`);
     sent = true;
     preview = { code: issued.code, url };
   }

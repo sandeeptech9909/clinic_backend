@@ -47,6 +47,7 @@ import { findPatientsByPhone, hasMessagingOptOut, setMessagingOptOut } from "../
 import { appointmentForSentMessage, claimInbound, latestSenderClinic, releaseInbound } from "../../repositories/message.repository.ts";
 import { slotStartMinutes, type createBookingService } from "../clinic/booking.service.ts";
 import type { NotificationService } from "./notification.service.ts";
+import { recordWhatsAppReading } from "../clinic/care.service.ts";
 
 type BookingService = ReturnType<typeof createBookingService>;
 type Context = Record<string, string>;
@@ -255,6 +256,13 @@ async function replyFor(booking: BookingService, clinic: ClinicRecord, phone: st
   }
   // A tap on a list row that names its visit works whenever it arrives, even from an old message.
   if (text.startsWith("do:")) return doAction(booking, clinic, phone, text, lang);
+  // "BP 130/85", "sugar 140": a home reading joins the patient's chart (diabetes and BP care).
+  const reading = await recordWhatsAppReading(clinic.id, phone, text);
+  if (reading) {
+    return reading.high
+      ? `Saved ${reading.text} for ${reading.patientName}. This reading is outside the usual range, so the clinic has been told. If you feel unwell, call the clinic or go to the nearest emergency.`
+      : `Saved ${reading.text} for ${reading.patientName}. Your doctor will see it on your chart. Send your next reading the same way.`;
+  }
   if (keyword === "language") return languageChoice(lang);
   // First message to this clinic: ask the language once, as two buttons, instead of a line of
   // instructions on every menu. A language chosen with another clinic, or a message written in

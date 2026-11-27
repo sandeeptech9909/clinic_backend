@@ -1,4 +1,5 @@
 import { collection, mongoOptions } from "../db/database.ts";
+import { forgetCachedLogins } from "../lib/login-cache.ts";
 import type {
   ClinicCountry,
   ClinicCurrency,
@@ -125,6 +126,8 @@ export type ClinicRecord = {
   /** True after the owner saves clinic hours at least once. */
   clinicHoursConfigured: boolean;
   facilities: string | null;
+  /** Specialty tools the owner chose; null follows the clinic's specialties. */
+  careTools: string[] | null;
   emergencyPhone: string | null;
   whatsappChannelType: WhatsAppChannelType;
   whatsappPhoneNumberId: string | null;
@@ -222,6 +225,7 @@ type ClinicDoc = {
   }>;
   clinicHoursConfigured?: boolean;
   facilities?: string | null;
+  careTools?: string[] | null;
   emergencyPhone?: string | null;
   whatsappChannelType?: WhatsAppChannelType;
   whatsappPhoneNumberId?: string | null;
@@ -383,6 +387,7 @@ function mapClinic(row: ClinicDoc): ClinicRecord {
       : [],
     clinicHoursConfigured: Boolean(row.clinicHoursConfigured),
     facilities: row.facilities ?? null,
+    careTools: Array.isArray(row.careTools) ? row.careTools : null,
     emergencyPhone: row.emergencyPhone ?? null,
     whatsappChannelType: row.whatsappChannelType || "shared",
     whatsappPhoneNumberId: row.whatsappPhoneNumberId ?? null,
@@ -511,6 +516,7 @@ export async function insertClinic(input: {
   clinicOpenTime?: string;
   clinicCloseTime?: string;
   facilities?: string | null;
+  careTools?: string[] | null;
   emergencyPhone?: string | null;
   whatsappChannelType?: WhatsAppChannelType;
   whatsappPhoneNumberId?: string | null;
@@ -607,6 +613,8 @@ export async function listClinicIds(): Promise<string[]> {
   return rows.map((row) => row._id);
 }
 
+const ACCESS_FIELDS = ["status", "deletedAt", "plan", "subscriptionStatus", "trialEndsAt", "planExpiresAt", "orgFrozen", "orgId", "kind", "extraSeats", "bonusSeats", "planChosenAt"];
+
 export async function updateClinic(
   id: string,
   input: {
@@ -668,6 +676,7 @@ export async function updateClinic(
     }>;
     clinicHoursConfigured?: boolean;
     facilities?: string | null;
+  careTools?: string[] | null;
     emergencyPhone?: string | null;
     whatsappChannelType?: WhatsAppChannelType;
     whatsappPhoneNumberId?: string | null;
@@ -694,6 +703,8 @@ export async function updateClinic(
     deletedAt?: string | null;
   },
 ) {
+  // Status, plan, trial, seats and branch changes decide who may sign in: no reused login check.
+  if (ACCESS_FIELDS.some((key) => key in input)) forgetCachedLogins();
   const updateFields: Record<string, unknown> = {};
   if (input.orgId !== undefined) updateFields.orgId = input.orgId;
   if (input.orgPrimary !== undefined) updateFields.orgPrimary = input.orgPrimary;
@@ -736,6 +747,7 @@ export async function updateClinic(
   if (input.clinicHolidays !== undefined) updateFields.clinicHolidays = input.clinicHolidays;
   if (input.clinicHoursConfigured !== undefined) updateFields.clinicHoursConfigured = input.clinicHoursConfigured;
   if (input.facilities !== undefined) updateFields.facilities = input.facilities;
+  if (input.careTools !== undefined) updateFields.careTools = input.careTools;
   if (input.emergencyPhone !== undefined) updateFields.emergencyPhone = input.emergencyPhone;
   if (input.whatsappChannelType !== undefined) updateFields.whatsappChannelType = input.whatsappChannelType;
   if (input.whatsappPhoneNumberId !== undefined) updateFields.whatsappPhoneNumberId = input.whatsappPhoneNumberId;

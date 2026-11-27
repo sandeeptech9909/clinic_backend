@@ -1,4 +1,5 @@
 import { collection, mongoOptions } from "../db/database.ts";
+import { forgetCachedLogins } from "../lib/login-cache.ts";
 import type { Role } from "../domain.ts";
 import type { StaffRecord } from "../domain.ts";
 
@@ -58,6 +59,7 @@ export async function findDeletedStaffByEmail(email: string): Promise<StaffRecor
 }
 
 export async function restoreStaffLogin(staffId: string, input: { name: string; passwordHash: string }) {
+  forgetCachedLogins(staffId);
   await collection<StaffDoc>("staff").updateOne(
     { _id: staffId },
     {
@@ -107,6 +109,7 @@ export async function insertStaff(input: {
 }
 
 export async function softDeleteStaff(staffId: string, deletedAt: string) {
+  forgetCachedLogins(staffId);
   const result = await collection<StaffDoc>("staff").updateOne(
     { _id: staffId, deletedAt: null },
     { $set: { deletedAt }, $inc: { tokenVersion: 1 } },
@@ -116,6 +119,7 @@ export async function softDeleteStaff(staffId: string, deletedAt: string) {
 }
 
 export async function rotatePassword(staffId: string, passwordHash: string): Promise<number> {
+  forgetCachedLogins(staffId);
   await collection<StaffDoc>("staff").updateOne(
     { _id: staffId },
     { $set: { passwordHash, passwordSet: true }, $inc: { tokenVersion: 1 } },
@@ -127,6 +131,7 @@ export async function rotatePassword(staffId: string, passwordHash: string): Pro
 
 /** Owner branch switch: point the same login at another clinic in the org. */
 export async function setStaffClinicId(staffId: string, clinicId: string) {
+  forgetCachedLogins(staffId);
   await collection<StaffDoc>("staff").updateOne(
     { _id: staffId, deletedAt: null },
     { $set: { clinicId } },

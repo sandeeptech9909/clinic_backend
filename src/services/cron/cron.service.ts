@@ -40,6 +40,7 @@ import { outreachFlagOn } from "../../whatsapp/template-catalog.ts";
 import { sendPlanExpiryNotices } from "./plan-expiry.ts";
 import { purgeAbandonedUnverifiedSignups } from "./purge-unverified-signups.ts";
 import { runEnterpriseAutomations } from "./enterprise-automations.ts";
+import { sendCareReminders } from "./care-reminders.ts";
 
 /** Someone who booked a moment ago just got a confirmation. A reminder on top of it is noise. */
 const REMINDER_MIN_LEAD_MS = 2 * 60 * 60 * 1000;
@@ -200,6 +201,7 @@ async function sendClinicMessages(
   }
 
   await sendOutreach(notifications, clinic, local);
+  await sendCareReminders(notifications, clinic, local);
 
   await notifications.deliverQueued(clinic.id);
   // Only mark recalled when WhatsApp actually sent — failed rows stay pending for retry.

@@ -11,6 +11,9 @@ const item = z.object({
   dosage: z.string().max(100),
   duration: z.string().max(100),
   instruction: z.string().max(300),
+  pattern: z.string().max(20).nullable().optional(),
+  timing: z.enum(["after_food", "before_food", "empty_stomach", "bedtime", "with_food"]).nullable().optional(),
+  days: z.number().int().min(1).max(365).nullable().optional(),
 });
 
 const template = z.object({

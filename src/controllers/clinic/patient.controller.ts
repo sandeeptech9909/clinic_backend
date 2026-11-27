@@ -1,13 +1,20 @@
 import type { StaffRecord } from "../../domain.ts";
 import type { createQueueService } from "../../services/clinic/queue.service.ts";
 import type { createPatientPrivacyService } from "../../services/clinic/patient-privacy.service.ts";
+import type { createPatientHistoryService } from "../../services/clinic/patient-history.service.ts";
 
 type QueueService = ReturnType<typeof createQueueService>;
 type PrivacyService = ReturnType<typeof createPatientPrivacyService>;
+type HistoryService = ReturnType<typeof createPatientHistoryService>;
 type ActorFn = (header: string | undefined) => Promise<StaffRecord>;
 
-export function createPatientController(queue: QueueService, actor: ActorFn, privacy: PrivacyService) {
+export function createPatientController(queue: QueueService, actor: ActorFn, privacy: PrivacyService, history: HistoryService) {
   return {
+    history: async (header: string | undefined, patientId: string) => history.history(await actor(header), patientId),
+    setMedical: async (header: string | undefined, patientId: string, input: Parameters<HistoryService["setMedical"]>[2]) =>
+      history.setMedical(await actor(header), patientId, input),
+    setVisitNotes: async (header: string | undefined, appointmentId: string, notes: string) =>
+      history.setVisitNotes(await actor(header), appointmentId, notes),
     exportPatient: async (header: string | undefined, patientId: string) =>
       privacy.exportPatient(await actor(header), patientId),
     accessLog: async (header: string | undefined, patientId: string) =>

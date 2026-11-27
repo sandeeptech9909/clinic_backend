@@ -47,6 +47,8 @@ export type AppointmentRecord = {
   referredBy?: { name: string; phone: string | null } | null;
   vitals?: PatientVitals | null;
   digitalRx?: DigitalRx | null;
+  /** The doctor's own notes for this visit (not sent to the patient). */
+  clinicalNotes?: string | null;
   rescheduledFromDate?: string | null;
   rescheduledFromToken?: number | null;
   rescheduledToDate?: string | null;
@@ -113,6 +115,7 @@ type AppointmentDoc = {
   referredBy?: { name: string; phone: string | null } | null;
   vitals?: PatientVitals | null;
   digitalRx?: DigitalRx | null;
+  clinicalNotes?: string | null;
   rescheduledFromDate?: string | null;
   rescheduledFromToken?: number | null;
   rescheduledToDate?: string | null;
@@ -1031,4 +1034,34 @@ export async function clinicDayTotals(clinicId: string, date: string, nextDate: 
       mongoOptions(),
     ),
   };
+}
+
+export async function updateClinicalNotes(appointmentId: string, notes: string | null) {
+  await collection<AppointmentDoc>("appointments").updateOne({ _id: appointmentId }, { $set: { clinicalNotes: notes } }, mongoOptions());
+}
+
+/**
+ * One patient's medical visits, newest first: only this patient (not others on the same phone),
+ * only visits that happened or are happening, with what the doctor recorded.
+ */
+export async function listMedicalVisits(clinicId: string, patientId: string, limit = 30) {
+  const rows = await collection<AppointmentDoc>("appointments")
+    .find({ clinicId, patientId, status: { $in: ["done", "in_consultation", "arrived"] } }, mongoOptions())
+    .sort({ visitDate: -1, createdAt: -1 })
+    .limit(limit)
+    .toArray();
+  const doctors = await collection<DoctorDoc>("doctors")
+    .find({ _id: { $in: [...new Set(rows.map((row) => row.doctorId))] } }, mongoOptions())
+    .toArray();
+  const names = new Map(doctors.map((row) => [row._id, row.name]));
+  return rows.map((row) => ({
+    id: row._id,
+    visitDate: row.visitDate,
+    status: row.status,
+    doctorId: row.doctorId,
+    doctorName: names.get(row.doctorId) ?? row.digitalRx?.doctorName ?? "",
+    vitals: row.vitals ?? null,
+    rx: row.digitalRx ?? null,
+    notes: row.clinicalNotes ?? null,
+  }));
 }

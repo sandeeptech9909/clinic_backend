@@ -1,4 +1,5 @@
 import { createRequire } from "node:module";
+import { localDoseLine } from "../../lib/rx-language.ts";
 import PDFDocument from "pdfkit";
 import type { ClinicRecord } from "../../repositories/clinic.repository.ts";
 import type { AppointmentRecord } from "../../repositories/appointment.repository.ts";
@@ -40,6 +41,8 @@ export function renderPrescriptionPdf(input: {
   clinic: ClinicRecord;
   appointment: AppointmentRecord;
   rx: DigitalRx;
+  /** The patient's ABHA number or address, printed under the name when known. */
+  abha?: { number: string | null; address: string | null } | null;
 }): Promise<Buffer> {
   const { clinic, appointment, rx } = input;
   return new Promise((resolve, reject) => {
@@ -71,6 +74,7 @@ export function renderPrescriptionPdf(input: {
     doc.moveDown(0.6);
 
     write(`Patient: ${appointment.patientName}${appointment.patientAge !== null ? `, ${appointment.patientAge} yrs` : ""}`);
+    if (input.abha?.number || input.abha?.address) write(`ABHA: ${[input.abha.number, input.abha.address].filter(Boolean).join(" · ")}`, 10, "#5b6f6a");
     write(`Doctor: ${rx.doctorName ?? appointment.doctorName}`);
     write(`Date: ${formatClinicDate(appointment.visitDate, clinic.dateFormat, { monthStyle: "short" })}`);
 
@@ -84,6 +88,9 @@ export function renderPrescriptionPdf(input: {
       const detail = [medicine.dosage, medicine.duration, medicine.instruction].map((part) => part.trim()).filter(Boolean).join(" · ");
       write(`${index + 1}. ${medicine.medicineName}`);
       if (detail) write(`    ${detail}`, 10, "#5b6f6a");
+      // The same dose in the patient's language, from the structured dose (not a translation guess).
+      const local = localDoseLine(medicine, rx.language);
+      if (local) write(`    ${local}`, 11, "#0f766e");
     });
     if (rx.advice?.trim()) {
       heading("Advice");

@@ -1,4 +1,5 @@
 import { collection, mongoOptions, transaction } from "../db/database.ts";
+import { forgetCachedLogins } from "../lib/login-cache.ts";
 import { AppError } from "../lib/errors.ts";
 import type { ClinicStatus } from "../domain.ts";
 
@@ -28,6 +29,7 @@ export async function applyClinicAccessHold(clinicId: string, next: ClinicStatus
       { $set: { isActive: false, heldByClinic: true } },
       mongoOptions(),
     );
+    forgetCachedLogins();
     await db("staff").updateMany({ clinicId }, { $inc: { tokenVersion: 1 } }, mongoOptions());
   }
 }
@@ -68,6 +70,7 @@ export async function softDeleteClinic(clinicId: string, reason: string) {
       mongoOptions(),
     );
     // Keep the org owner login alive — they may still need to switch to a sibling branch.
+    forgetCachedLogins();
     await db("staff").updateMany(
       { clinicId, role: { $ne: "owner" }, ...notDeleted() },
       { $set: { deletedAt: now, archivedWithClinic: now }, $inc: { tokenVersion: 1 } },
@@ -116,6 +119,7 @@ export async function restoreClinic(clinicId: string) {
       ],
       mongoOptions(),
     );
+    forgetCachedLogins();
     await db("staff").updateMany(
       { clinicId, archivedWithClinic: stamp },
       { $set: { deletedAt: null, archivedWithClinic: null } },
@@ -184,6 +188,7 @@ export async function softDeleteDoctor(clinicId: string, doctorId: string) {
     if (doctor.staffId) {
       const linked = await db("staff").findOne({ _id: doctor.staffId, clinicId }, mongoOptions());
       if (linked && linked.role !== "owner") {
+        forgetCachedLogins();
         await db("staff").updateOne(
           { _id: doctor.staffId, clinicId, ...notDeleted() },
           { $set: { deletedAt: now, archivedWithDoctor: now }, $inc: { tokenVersion: 1 } },
@@ -220,6 +225,7 @@ export async function restoreDoctor(clinicId: string, doctorId: string) {
     if (doctor.staffId) {
       const linked = await db("staff").findOne({ _id: doctor.staffId, clinicId }, mongoOptions());
       if (linked && linked.role !== "owner" && linked.archivedWithDoctor === stamp) {
+        forgetCachedLogins();
         await db("staff").updateOne(
           { _id: doctor.staffId },
           { $set: { deletedAt: null, archivedWithDoctor: null } },
@@ -265,6 +271,7 @@ export async function softDeleteStaff(clinicId: string, staffId: string) {
       { staffId, clinicId, ...notDeleted() },
       mongoOptions(),
     );
+    forgetCachedLogins();
     await db("staff").updateOne(
       { _id: staffId },
       { $set: { deletedAt: now, archivedWithDoctor: doctor ? now : null }, $inc: { tokenVersion: 1 } },
@@ -299,6 +306,7 @@ export async function restoreStaff(clinicId: string, staffId: string) {
     if (!staff?.deletedAt) throw new AppError(404, "Archived login not found");
     if (staff.archivedWithClinic) throw new AppError(409, "Restore the clinic first");
     const stamp = staff.archivedWithDoctor;
+    forgetCachedLogins();
     await db("staff").updateOne(
       { _id: staffId },
       { $set: { deletedAt: null, archivedWithDoctor: null } },

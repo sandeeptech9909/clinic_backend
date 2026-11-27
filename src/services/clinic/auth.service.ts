@@ -1,4 +1,8 @@
 import { isSharedWhatsAppPhone, ownLineLive } from "../../lib/whatsapp-line.ts";
+import { signupPhoneRequired, signupPhoneVerified } from "./signup-phone.service.ts";
+import { emailProblem, isGoogleMapsLink, nameProblem } from "../../lib/signup-checks.ts";
+import { cleanCareTools, effectiveCareTools, recommendedCareTools } from "../../lib/care-tools.ts";
+import { cachedLogin, forgetCachedLogins, rememberLogin } from "../../lib/login-cache.ts";
 import { orgSeatUse } from "../../lib/seat-use.ts";
 import { createHmac, randomUUID } from "node:crypto";
 import { safeEqual } from "../../lib/crypto.ts";
@@ -111,6 +115,53 @@ function readRegistrationCancel(token: string, secret: string): string | null {
 
 
 export function createAuthService(secret: string) {
+
+  /** Checks a sign-in token from scratch: the staff record, the clinic, seats. Used when not cached. */
+  async function resolveStaff(token: string): Promise<StaffRecord> {
+      // Seat limits saved in Admin → Pricing load with the price list (cached for 30 seconds).
+      await currentPricing();
+      const payload = readToken(token, secret);
+      let staff = await findStaffById(payload.staffId);
+      if (!staff) throw new AppError(401, "Sign in again");
+      if ((payload.v ?? 0) !== staff.tokenVersion) throw new AppError(401, "Sign in again");
+      if (payload.purpose === "setup") throw new AppError(401, "Choose a password to finish clinic setup");
+      if (staff.deletedAt) throw new AppError(401, "Sign in again");
+      // A suspended or deactivated clinic must lose access to tokens it already holds,
+      // not only the ability to sign in again.
+      if (staff.role !== "superadmin" && staff.clinicId) {
+        let clinic = await findClinicById(staff.clinicId);
+        if (staff.role === "owner" && (!clinic || clinic.deletedAt || clinic.status !== "active")) {
+          const recoveredId = await recoverOwnerClinicId(staff.clinicId);
+          if (recoveredId && recoveredId !== staff.clinicId) {
+            await setStaffClinicId(staff.id, recoveredId);
+            staff = { ...staff, clinicId: recoveredId };
+            clinic = await findClinicById(recoveredId);
+          }
+        }
+        if (!clinic || clinic.deletedAt) throw new AppError(401, "Sign in again");
+        if (clinic.status !== "active") {
+          const statusWord = clinic.status === "suspended" ? "suspended" : "inactive";
+          throw new AppError(403, `This clinic account is currently ${statusWord}. Please contact your administrator.`);
+        }
+        if (clinic.orgFrozen && staff.role !== "owner") {
+          throw new AppError(
+            403,
+            "This branch is frozen on the current plan. Ask the owner to switch or upgrade.",
+          );
+        }
+        if (isTrialExpired(clinic)) {
+          throw new AppError(403, planAccessBlockedMessage(clinic));
+        }
+        if (staff.role === "receptionist") await assertReceptionSeat(clinic);
+        if (staff.role === "collector" && (clinic.kind !== "lab" || !planLimitsFor(clinic).allowHomeCollection)) {
+          throw new AppError(403, "Collector logins are for labs with home collection.");
+        }
+        if (staff.role === "collector" && clinic) await assertCollectorSeat(clinic);
+        if (staff.role === "doctor") return { ...staff, soloDesk: await runsDeskAlone(clinic.id) };
+      }
+      return staff;
+  }
+
   return {
     async login(email: string, password: string) {
       let staff = await findStaffByEmail(email.trim(), { includeDeleted: true });
@@ -197,47 +248,12 @@ export function createAuthService(secret: string) {
         }
       }
       if (!token) throw new AppError(401, "Sign in again");
-      // Seat limits saved in Admin → Pricing load with the price list (cached for 30 seconds).
-      await currentPricing();
-      const payload = readToken(token, secret);
-      let staff = await findStaffById(payload.staffId);
-      if (!staff) throw new AppError(401, "Sign in again");
-      if ((payload.v ?? 0) !== staff.tokenVersion) throw new AppError(401, "Sign in again");
-      if (payload.purpose === "setup") throw new AppError(401, "Choose a password to finish clinic setup");
-      if (staff.deletedAt) throw new AppError(401, "Sign in again");
-      // A suspended or deactivated clinic must lose access to tokens it already holds,
-      // not only the ability to sign in again.
-      if (staff.role !== "superadmin" && staff.clinicId) {
-        let clinic = await findClinicById(staff.clinicId);
-        if (staff.role === "owner" && (!clinic || clinic.deletedAt || clinic.status !== "active")) {
-          const recoveredId = await recoverOwnerClinicId(staff.clinicId);
-          if (recoveredId && recoveredId !== staff.clinicId) {
-            await setStaffClinicId(staff.id, recoveredId);
-            staff = { ...staff, clinicId: recoveredId };
-            clinic = await findClinicById(recoveredId);
-          }
-        }
-        if (!clinic || clinic.deletedAt) throw new AppError(401, "Sign in again");
-        if (clinic.status !== "active") {
-          const statusWord = clinic.status === "suspended" ? "suspended" : "inactive";
-          throw new AppError(403, `This clinic account is currently ${statusWord}. Please contact your administrator.`);
-        }
-        if (clinic.orgFrozen && staff.role !== "owner") {
-          throw new AppError(
-            403,
-            "This branch is frozen on the current plan. Ask the owner to switch or upgrade.",
-          );
-        }
-        if (isTrialExpired(clinic)) {
-          throw new AppError(403, planAccessBlockedMessage(clinic));
-        }
-        if (staff.role === "receptionist") await assertReceptionSeat(clinic);
-        if (staff.role === "collector" && (clinic.kind !== "lab" || !planLimitsFor(clinic).allowHomeCollection)) {
-          throw new AppError(403, "Collector logins are for labs with home collection.");
-        }
-        if (staff.role === "collector" && clinic) await assertCollectorSeat(clinic);
-        if (staff.role === "doctor") return { ...staff, soloDesk: await runsDeskAlone(clinic.id) };
-      }
+      // The same login asks many times a minute (queue, sync, lists). Checking it costs several
+      // database round trips (staff, clinic, seats), so a passed check is reused for a few seconds.
+      const cached = cachedLogin(token);
+      if (cached) return cached;
+      const staff = await resolveStaff(token);
+      rememberLogin(token, staff);
       return staff;
     },
     publicStaff,
@@ -255,6 +271,7 @@ export function createAuthService(secret: string) {
       if (!latest) throw new AppError(401, "Sign in again");
       const currentOk = await verifyPasswordAsync(currentPassword, latest.passwordHash);
       if (!currentOk) throw new AppError(401, "Current password is wrong");
+      forgetCachedLogins(latest.id);
       const tokenVersion = await rotatePassword(latest.id, hashPassword(nextPassword));
       return { token: signToken(latest.id, secret, tokenVersion), staff: publicStaff(latest) };
     },
@@ -296,6 +313,7 @@ export function createAuthService(secret: string) {
           "Reception logins cannot reset password by email. Ask the clinic owner to reset your login from Team.",
         );
       }
+      forgetCachedLogins(staff.id);
       const tokenVersion = await rotatePassword(staff.id, hashPassword(nextPassword));
       return { token: signToken(staff.id, secret, tokenVersion), staff: publicStaff(staff) };
     },
@@ -384,6 +402,7 @@ export function createAuthService(secret: string) {
           shifts?: Array<{ openTime: string; closeTime: string }>;
         }>;
         facilities?: string | null;
+        careTools?: string[] | null;
         emergencyPhone?: string | null;
         whatsappDisplayPhone?: string | null;
         whatsappPhoneNumberId?: string | null;
@@ -438,7 +457,13 @@ export function createAuthService(secret: string) {
       // Optional fields: omitted means "keep what is stored"; null or empty means "clear".
       const text = (value: string | null | undefined) => value?.trim() || null;
       if (input.specialty !== undefined) updates.specialty = text(input.specialty);
-      if (input.googleMapsUrl !== undefined) updates.googleMapsUrl = text(input.googleMapsUrl);
+      if (input.googleMapsUrl !== undefined) {
+        const maps = text(input.googleMapsUrl);
+        if (maps && !isGoogleMapsLink(maps)) {
+          throw new AppError(400, "That is not a Google Maps link. In Google Maps, open your clinic, tap Share, and paste the link (maps.app.goo.gl/…).", "invalid_maps_link");
+        }
+        updates.googleMapsUrl = maps;
+      }
       if (input.googleReviewUrl !== undefined) {
         updates.googleReviewUrl = limits.allowGoogleReview ? text(input.googleReviewUrl) : null;
       } else if (!limits.allowGoogleReview) {
@@ -671,6 +696,7 @@ export function createAuthService(secret: string) {
         updates.clinicHoursConfigured = true;
       }
       if (input.facilities !== undefined) updates.facilities = text(input.facilities);
+      if (input.careTools !== undefined) updates.careTools = cleanCareTools(input.careTools);
       if (input.emergencyPhone !== undefined) updates.emergencyPhone = text(input.emergencyPhone);
 
       if (input.logoUrl !== undefined) updates.logoUrl = text(input.logoUrl);
@@ -833,6 +859,9 @@ export function createAuthService(secret: string) {
           clinicHoursConfigured: clinic.clinicHoursConfigured ?? false,
           kind: clinic.kind,
           facilities: clinic.facilities ?? null,
+          careTools: effectiveCareTools(clinic),
+          careToolsRecommended: recommendedCareTools(clinic.specialty, clinic.kind),
+          careToolsCustom: Array.isArray(clinic.careTools),
           emergencyPhone: clinic.emergencyPhone ?? null,
           country: clinic.country,
           currency: clinic.currency,
@@ -925,6 +954,13 @@ export function createAuthService(secret: string) {
       phoneCountryCode?: string;
       plan?: ClinicPlan;
     }) {
+      // Made-up names and throwaway inboxes are refused before anything is created.
+      const clinicNameProblem = nameProblem(input.clinicName, "clinic");
+      if (clinicNameProblem) throw new AppError(400, clinicNameProblem, "invalid_name");
+      const ownerNameProblem = nameProblem(input.ownerName, "person");
+      if (ownerNameProblem) throw new AppError(400, ownerNameProblem, "invalid_name");
+      const ownerEmailProblem = emailProblem(input.ownerEmail);
+      if (ownerEmailProblem) throw new AppError(400, ownerEmailProblem, "invalid_email");
       // When a location is sent, check it first: a typo in the PIN should not cost a booking code check.
       const location = input.location ? clinicLocation(input.location) : null;
       let slug = await uniqueSlug(input.slug?.trim() || input.clinicName);
@@ -1101,9 +1137,15 @@ export function createAuthService(secret: string) {
       const staff = await findStaffById(payload.staffId);
       if (!staff || (payload.v ?? 0) !== staff.tokenVersion) throw new AppError(401, "Send a new verification link and try again.");
       if (staff.passwordSet) throw new AppError(409, "This clinic already has a password. Sign in.");
+      // Once Meta approves booking_otp, the clinic mobile is confirmed too before the account opens.
+      const clinic = staff.clinicId ? await findClinicById(staff.clinicId) : undefined;
+      if (clinic?.phone && (await signupPhoneRequired()) && !(await signupPhoneVerified(clinic.id, clinic.phone))) {
+        throw new AppError(409, "Confirm the clinic mobile with the WhatsApp code first.", "phone_unverified");
+      }
       return this.finishPassword(staff, password);
     },
     async finishPassword(staff: StaffRecord, password: string) {
+      forgetCachedLogins(staff.id);
       const tokenVersion = await rotatePassword(staff.id, hashPassword(password));
       const latest = await findStaffById(staff.id);
       if (!latest) throw new AppError(401, "Send a new verification link and try again.");

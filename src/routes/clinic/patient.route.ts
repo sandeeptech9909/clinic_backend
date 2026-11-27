@@ -11,6 +11,9 @@ import {
   revealResponseSchema,
   patientsPageQuerySchema,
   patientsPageResponseSchema,
+  patientHistoryResponseSchema,
+  patientMedicalBodySchema,
+  patientMedicalSchema,
 } from "../../schemas/clinic/patient.schema.ts";
 import { okResponseSchema } from "../../schemas/common.schema.ts";
 import type { createPatientController } from "../../controllers/clinic/patient.controller.ts";
@@ -89,6 +92,38 @@ export function registerPatientRoutes(app: AppInstance, controller: PatientContr
       },
     },
     async (request) => controller.setRecall(request.headers.authorization, request.params.patientId, request.body.everyMonths),
+  );
+
+  // The doctor's view: allergies, conditions, past visits with Rx and vitals.
+  app.get(
+    "/patients/:patientId/history",
+    { schema: { params: z.object({ patientId: z.string().max(64) }), response: { 200: patientHistoryResponseSchema } } },
+    async (request) => controller.history(request.headers.authorization, request.params.patientId),
+  );
+
+  app.put(
+    "/patients/:patientId/medical",
+    {
+      schema: {
+        params: z.object({ patientId: z.string().max(64) }),
+        body: patientMedicalBodySchema,
+        response: { 200: z.object({ ok: z.literal(true), medical: patientMedicalSchema }) },
+      },
+    },
+    async (request) => controller.setMedical(request.headers.authorization, request.params.patientId, request.body),
+  );
+
+  // The doctor's notes on one visit; saved as they type, shown in the history later.
+  app.put(
+    "/appointments/:appointmentId/notes",
+    {
+      schema: {
+        params: z.object({ appointmentId: z.string().max(64) }),
+        body: z.object({ notes: z.string().max(4000) }),
+        response: { 200: z.object({ ok: z.literal(true), notes: z.string().nullable() }) },
+      },
+    },
+    async (request) => controller.setVisitNotes(request.headers.authorization, request.params.appointmentId, request.body.notes),
   );
 
   app.post(

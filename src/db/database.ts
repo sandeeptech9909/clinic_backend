@@ -181,6 +181,15 @@ async function ensureIndexes() {
   await collection<Document & { _id: string }>("feedback").createIndex({ clinicId: 1, createdAt: -1 });
   await collection<Document & { _id: string }>("feedback").createIndex({ clinicId: 1, appointmentId: 1 });
   await collection<Document & { _id: string }>("rx_templates").createIndex({ clinicId: 1, doctorId: 1, useCount: -1 });
+  await collection<Document & { _id: string }>("patient_care").createIndex({ clinicId: 1, remindersOn: 1 });
+  await collection<Document & { _id: string }>("treatment_plans").createIndex({ clinicId: 1, patientId: 1, createdAt: -1 });
+  await collection<Document & { _id: string }>("treatment_plans").createIndex({ clinicId: 1, status: 1, nextDate: 1 });
+  await collection<Document & { _id: string }>("care_packages").createIndex({ clinicId: 1 });
+  await collection<Document & { _id: string }>("memberships").createIndex({ clinicId: 1, holderPatientId: 1 });
+  await collection<Document & { _id: string }>("memberships").createIndex({ clinicId: 1, createdAt: -1 });
+  await collection<Document & { _id: string }>("pharmacy_items").createIndex({ clinicId: 1, nameKey: 1 });
+  await collection<Document & { _id: string }>("pharmacy_moves").createIndex({ clinicId: 1, at: -1 });
+  await collection<Document & { _id: string }>("attendance").createIndex({ clinicId: 1, date: 1 });
   await collection<Document & { _id: string }>("consent_log").createIndex({ clinicId: 1, patientId: 1, createdAt: 1 });
   await collection<Document & { _id: string }>("consent_log").createIndex({ clinicId: 1, phoneLast4: 1 });
   await collection<Document & { _id: string }>("audits").createIndex({ clinicId: 1, entity: 1, entityId: 1, createdAt: -1 });

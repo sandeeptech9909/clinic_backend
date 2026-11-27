@@ -2,6 +2,10 @@ import { AppError } from "../lib/errors.ts";
 import { registerFeedbackRoutes } from "./clinic/feedback.route.ts";
 import { createFeedbackService } from "../services/clinic/feedback.service.ts";
 import { registerRxTemplateRoutes } from "./clinic/rx-template.route.ts";
+import { registerCareRoutes, registerClinicOpsRoutes, registerSignupPhoneRoutes } from "./clinic/care.route.ts";
+import { createSignupPhoneService } from "../services/clinic/signup-phone.service.ts";
+import { createCareService } from "../services/clinic/care.service.ts";
+import { createClinicOpsService } from "../services/clinic/clinic-ops.service.ts";
 import { createRxTemplateService } from "../services/clinic/rx-template.service.ts";
 import { registerClientErrorRoutes } from "./clinic/client-error.route.ts";
 import { registerSyncRoutes } from "./clinic/sync.route.ts";
@@ -27,6 +31,7 @@ import { createSettingsController } from "../controllers/clinic/settings.control
 import { createDoctorController } from "../controllers/clinic/doctor.controller.ts";
 import { createQueueController } from "../controllers/clinic/queue.controller.ts";
 import { createPatientController } from "../controllers/clinic/patient.controller.ts";
+import { createPatientHistoryService } from "../services/clinic/patient-history.service.ts";
 import { registerReportRoutes } from "./clinic/reports.route.ts";
 import { createReportService } from "../services/clinic/report.service.ts";
 import { createPatientPrivacyService } from "../services/clinic/patient-privacy.service.ts";
@@ -126,7 +131,7 @@ export function registerApiRoutes(app: AppInstance, services: Services) {
   });
   const doctorCtrl = createDoctorController(services.doctors, actor);
   const queueCtrl = createQueueController(services.queue, services.booking, actor);
-  const patientCtrl = createPatientController(services.queue, actor, createPatientPrivacyService());
+  const patientCtrl = createPatientController(services.queue, actor, createPatientPrivacyService(), createPatientHistoryService());
   const messageCtrl = createMessageController(services.queue, actor);
   const publicQueueCtrl = createPublicQueueController(services.queue, services.env.SESSION_SECRET);
   const uploadCtrl = createUploadController(createUploadService(services.storage), actor);
@@ -194,6 +199,8 @@ export function registerApiRoutes(app: AppInstance, services: Services) {
   registerReportRoutes(app, createReportService(), actor);
   registerReferralRoutes(app, createReferralService(), actor);
   registerRxTemplateRoutes(app, createRxTemplateService(), actor);
+  registerCareRoutes(app, createCareService(), actor);
+  registerClinicOpsRoutes(app, createClinicOpsService(), actor);
   registerFeedbackRoutes(app, createFeedbackService(), actor);
   registerSyncRoutes(app, anyActor);
   registerClientErrorRoutes(app, actor);
@@ -206,6 +213,10 @@ export function registerApiRoutes(app: AppInstance, services: Services) {
     createPublicBookingService(services.booking, services.notifications, labService, { requirePhoneCheck: true, codeChannel: bookingOtp.channel }),
   );
   registerBookingOtpRoutes(app, bookingOtp);
+  registerSignupPhoneRoutes(
+    app,
+    createSignupPhoneService(services.notifications, { secret: services.env.SESSION_SECRET, production: services.env.NODE_ENV === "production" }),
+  );
 
   registerVisitChangeRoutes(app, createVisitChangeService(services.booking, services.notifications));
   registerLabRoutes(app, labService, anyActor);

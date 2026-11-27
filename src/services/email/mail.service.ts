@@ -406,23 +406,37 @@ async function dispatchMail(input: {
 export async function sendClinicVerifyEmail(input: {
   to: string;
   clinicName: string;
+  /** Only when there is no code (an old request): then the email carries the link instead. */
   verifyUrl: string;
-  /** The 6-digit code typed on the registration page; the link is the fallback. */
+  /** The 6-digit code typed on the registration page. With a code the email has no link: one way to verify, not two. */
   code?: string;
 }): Promise<boolean> {
   const clinicName = singleLine(input.clinicName);
   const code = input.code?.replace(/\D/g, "").slice(0, 6);
   const subject = code ? `${code} is your ClinicTurn code` : "Verify your ClinicTurn clinic";
+  const action = code
+    ? `<div style="margin:22px 0;padding:18px;border:1px solid #d5e7e4;border-radius:14px;background:#f3faf8;text-align:center;">
+        <div style="font-size:12px;letter-spacing:1.5px;text-transform:uppercase;color:#4b6b67;">Your code</div>
+        <div style="font-size:34px;font-weight:700;letter-spacing:10px;color:#0f766e;margin-top:6px;font-family:ui-monospace,Menlo,monospace;">${escapeHtml(code)}</div>
+      </div>
+      <p style="margin:0 0 6px;">Type this code on the registration page to confirm your email.</p>`
+    : `<p><a href="${escapeHtml(input.verifyUrl)}" style="display:inline-block;background:#0f766e;color:#ffffff;text-decoration:none;padding:12px 18px;border-radius:10px;font-weight:600;">Verify and choose a password</a></p>`;
   const html = `
 <!DOCTYPE html>
-<html lang="en"><body style="font-family: sans-serif; color: #0f172a;">
-  <p>Confirm <strong>${escapeHtml(clinicName)}</strong> on ClinicTurn.</p>
-  ${code ? `<p>Your code:</p><p style="font-size:28px;font-weight:700;letter-spacing:6px;margin:8px 0 16px;">${escapeHtml(code)}</p><p>Type it on the registration page. Or open the link below on any device:</p>` : ""}
-  <p><a href="${escapeHtml(input.verifyUrl)}" style="display:inline-block;background:#0f766e;color:#ffffff;text-decoration:none;padding:12px 18px;border-radius:8px;font-weight:600;">Verify and choose a password</a></p>
-  <p>This code and link expire in 15 minutes. If you did not start a ClinicTurn clinic, you can ignore this email.</p>
-  <p style="color:#64748b;font-size:13px;">${escapeHtml(input.verifyUrl)}</p>
+<html lang="en"><body style="margin:0;background:#f4f7f7;font-family:-apple-system,Segoe UI,Roboto,sans-serif;color:#0f172a;">
+  <div style="max-width:480px;margin:0 auto;padding:28px 16px;">
+    <div style="font-size:18px;font-weight:700;color:#0f766e;margin-bottom:14px;">ClinicTurn</div>
+    <div style="background:#ffffff;border:1px solid #e3ecea;border-radius:16px;padding:24px;">
+      <p style="margin:0 0 4px;font-size:16px;font-weight:600;">Confirm ${escapeHtml(clinicName)}</p>
+      <p style="margin:0;color:#475569;font-size:14px;">You are setting up your clinic on ClinicTurn.</p>
+      ${action}
+      <p style="margin:14px 0 0;color:#64748b;font-size:13px;">It expires in 15 minutes. If you did not start a ClinicTurn clinic, ignore this email.</p>
+    </div>
+  </div>
 </body></html>`.trim();
-  const text = `${code ? `Your ClinicTurn code: ${code}\n\n` : ""}Confirm ${clinicName} and choose the clinic password.\n${input.verifyUrl}\nThis expires in 15 minutes.`;
+  const text = code
+    ? `Your ClinicTurn code: ${code}\n\nType it on the registration page to confirm ${clinicName}. It expires in 15 minutes.`
+    : `Confirm ${clinicName} and choose the clinic password.\n${input.verifyUrl}\nThis expires in 15 minutes.`;
   return dispatchMail({
     clinicId: null,
     to: input.to,

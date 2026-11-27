@@ -49,7 +49,14 @@ export type PrescriptionItem = {
   dosage: string;
   duration: string;
   instruction: string;
+  /** Doses morning-afternoon-night as "1-0-1" (or "1-1-1-1", "SOS"); lets the PDF say it in the patient's language. */
+  pattern?: string | null;
+  timing?: RxTiming | null;
+  days?: number | null;
 };
+
+export type RxTiming = "after_food" | "before_food" | "empty_stomach" | "bedtime" | "with_food";
+export type RxLanguage = "en" | "hi" | "gu";
 
 export type DigitalRx = {
   rxId?: string;
@@ -61,6 +68,8 @@ export type DigitalRx = {
   followUpDays?: number | null;
   medicines: PrescriptionItem[];
   instructions?: string | null;
+  /** The language of the patient's dose instructions on the PDF (English is always printed too). */
+  language?: RxLanguage;
   createdAt?: string;
 };
 

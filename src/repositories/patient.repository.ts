@@ -31,7 +31,20 @@ export type PatientRecord = {
   guardianName: string | null;
   recallEveryMonths: number | null;
   nextRecallDate: string | null;
+  medical: PatientMedical;
 };
+
+/** What the doctor must know before treating: allergies first, long-term conditions, blood group. */
+export type PatientMedical = {
+  allergies: string[];
+  conditions: string[];
+  bloodGroup: string | null;
+  note: string | null;
+  updatedAt: string | null;
+  updatedByName: string | null;
+};
+
+export const EMPTY_MEDICAL: PatientMedical = { allergies: [], conditions: [], bloodGroup: null, note: null, updatedAt: null, updatedByName: null };
 
 type PatientDoc = {
   _id: string;
@@ -52,6 +65,7 @@ type PatientDoc = {
   recallEveryMonths?: number | null;
   nextRecallDate?: string | null;
   messagingOptOutAt?: string | null;
+  medical?: Partial<PatientMedical> | null;
 };
 
 function mapPatient(row: PatientDoc): PatientRecord {
@@ -70,7 +84,17 @@ function mapPatient(row: PatientDoc): PatientRecord {
     guardianName: row.guardianName,
     recallEveryMonths: row.recallEveryMonths ?? null,
     nextRecallDate: row.nextRecallDate ?? null,
+    medical: { ...EMPTY_MEDICAL, ...(row.medical ?? {}) },
   };
+}
+
+export async function setPatientMedical(clinicId: string, patientId: string, medical: PatientMedical) {
+  const result = await collection<PatientDoc>("patients").updateOne(
+    { _id: patientId, clinicId, deletedAt: null },
+    { $set: { medical } },
+    mongoOptions(),
+  );
+  return result.matchedCount > 0;
 }
 
 export async function findPatientsByPhone(clinicId: string, phone: string) {

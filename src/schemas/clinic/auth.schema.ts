@@ -114,6 +114,9 @@ export const settingsResponseSchema = staffSchema.extend({
         .default([]),
       clinicHoursConfigured: z.boolean().default(false),
       facilities: z.string().nullable().optional(),
+      careTools: z.array(z.string()).default([]),
+      careToolsRecommended: z.array(z.string()).default([]),
+      careToolsCustom: z.boolean().default(false),
       emergencyPhone: z.string().nullable().optional(),
       logoUrl: z.string().nullable().optional(),
       bannerUrl: z.string().nullable().optional(),
@@ -200,7 +203,7 @@ export const registerClinicBodySchema = z.object({
   ownerName: z.string().trim().min(2).max(120),
   ownerEmail: emailField,
   phone: z.string().min(8).max(32),
-  specialty: z.string().max(120).nullable().optional(),
+  specialty: z.string().max(500).nullable().optional(),
   /** Optional: signup stays short and the owner adds the address from the clinic profile. */
   location: z
     .object({

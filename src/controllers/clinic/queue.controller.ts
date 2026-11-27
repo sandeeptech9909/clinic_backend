@@ -5,6 +5,7 @@ import type {
   PaymentMode,
   PaymentStatus,
   PrescriptionItem,
+  RxLanguage,
   StaffRecord,
 } from "../../domain.ts";
 import { clinicOf } from "../../lib/access.ts";
@@ -184,7 +185,7 @@ export function createQueueController(queue: QueueService, booking: BookingServi
     savePrescription: async (
       header: string | undefined,
       appointmentId: string,
-      rx: { diagnosis?: string; advice?: string; followUpDays?: number; medicines: PrescriptionItem[] },
+      rx: { diagnosis?: string; advice?: string; followUpDays?: number; medicines: PrescriptionItem[]; language?: RxLanguage },
     ) => queue.savePrescription(await actor(header), appointmentId, rx),
   };
 }

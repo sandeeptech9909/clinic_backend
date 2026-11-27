@@ -6,6 +6,7 @@ import { registerWriteSync } from "./services/sync/write-sync.ts";
 import { registerHttpHardening } from "./lib/http-hardening.ts";
 import { randomUUID } from "node:crypto";
 import cors from "@fastify/cors";
+import { compressReply } from "./lib/compress-reply.ts";
 import { PASSWORD_RULE_MESSAGES } from "./lib/validation.ts";
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "@fastify/type-provider-zod";
 import Fastify from "fastify";
@@ -115,6 +116,10 @@ export async function buildApp(env: Env) {
     if (!reply.hasHeader("Cache-Control")) reply.header("Cache-Control", "no-store");
   });
 
+  // Compress JSON and text replies: lists of patients, visits and templates shrink 5-10x, which
+  // matters on clinic Wi-Fi and phone data. Built-in zlib, so no extra dependency.
+  app.addHook("onSend", async (request, reply, payload) => compressReply(request, reply, payload));
+
   app.setErrorHandler((error, request, reply) => {
     if (error instanceof AppError) {
       return reply.status(error.statusCode).send({
@@ -157,6 +162,9 @@ export async function buildApp(env: Env) {
     methods: ["GET", "HEAD", "POST", "PATCH", "PUT", "DELETE"],
     allowedHeaders: ["Content-Type", "Authorization", "Cookie"],
     exposedHeaders: ["Set-Cookie", "X-Request-Id"],
+    // Every call carries a sign-in header, so the browser asks permission first (an extra round
+    // trip). Let it remember the answer for 2 hours (Chrome's ceiling) instead of every 5 seconds.
+    maxAge: 7200,
   });
 
   // Local static file serving for image uploads when R2 is not enabled.

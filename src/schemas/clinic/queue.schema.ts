@@ -15,6 +15,9 @@ export const prescriptionItemSchema = z.object({
   dosage: z.string().max(100).catch(""),
   duration: z.string().max(100).catch(""),
   instruction: z.string().max(300).catch(""),
+  pattern: z.string().max(20).nullable().optional().catch(null),
+  timing: z.enum(["after_food", "before_food", "empty_stomach", "bedtime", "with_food"]).nullable().optional().catch(null),
+  days: z.number().int().min(1).max(365).nullable().optional().catch(null),
 });
 
 export const digitalRxSchema = z.object({
@@ -28,6 +31,7 @@ export const digitalRxSchema = z.object({
   followUpDays: z.number().nullable().optional().catch(null),
   medicines: z.array(prescriptionItemSchema).catch([]).default([]),
   instructions: z.string().nullable().optional(),
+  language: z.enum(["en", "hi", "gu"]).optional().catch(undefined),
 });
 
 export const paymentModeSchema = z.enum(["cash", "upi", "card", "other"]);
@@ -151,6 +155,7 @@ export const savePrescriptionBodySchema = z.object({
   advice: z.string().max(2000).optional(),
   followUpDays: z.number().int().positive().max(365).optional(),
   medicines: z.array(prescriptionItemSchema).max(30),
+  language: z.enum(["en", "hi", "gu"]).optional(),
 });
 
 export const appointmentItemSchema = z.object({

@@ -115,6 +115,7 @@ export async function listPatientVisitRecords(clinicId: string, patientId: strin
     paymentMode?: string | null;
     vitals?: unknown;
     digitalRx?: unknown;
+    clinicalNotes?: string | null;
     followUpDate?: string | null;
     createdAt: string;
   }>("appointments")
@@ -137,6 +138,7 @@ export async function listPatientVisitRecords(clinicId: string, patientId: strin
     paymentMode: row.paymentMode ?? null,
     vitals: row.vitals ?? null,
     prescription: row.digitalRx ?? null,
+    doctorNotes: row.clinicalNotes ?? null,
     followUpDate: row.followUpDate ?? null,
     bookedAt: row.createdAt,
   }));

@@ -1,4 +1,5 @@
 import { AppError } from "./errors.ts";
+import { pincodeStateMismatch, stateForPincode } from "./pincode.ts";
 
 /** India's 28 states and 8 union territories. The clinic app's dropdown uses the same names. */
 export const INDIAN_STATES = [
@@ -61,6 +62,9 @@ export function clinicLocation(input: ClinicLocationInput): ClinicLocation {
   if (city.length < 2) throw new AppError(400, "Enter the clinic's city or town.");
   if (!state) throw new AppError(400, "Choose the clinic's state from the list.");
   if (!isIndianPincode(pincode)) throw new AppError(400, "Enter the 6-digit PIN code, like 380009.");
+  if (pincodeStateMismatch(pincode, state)) {
+    throw new AppError(400, `PIN ${pincode} is in ${stateForPincode(pincode)}, not ${state}. Check the PIN code or the state.`);
+  }
   const lower = addressLine.toLowerCase();
   // People often type the city into the street line too; do not repeat it.
   const parts = [addressLine, lower.includes(city.toLowerCase()) ? null : city, `${state} ${pincode}`].filter(Boolean);
