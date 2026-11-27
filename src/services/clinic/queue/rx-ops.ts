@@ -108,7 +108,15 @@ export function createRxOps(ctx: QueueContext) {
       if (!patient) return null;
       const { findPatientCare } = await import("../../../repositories/care.repository.ts");
       const abha = row.patientId ? (await findPatientCare(clinic.id, row.patientId)).abha : null;
-      return renderPrescriptionPdf({ clinic, appointment: row, rx: row.digitalRx, abha });
+      const { findDoctor } = await import("../../../repositories/doctor.repository.ts");
+      const doctor = await findDoctor(clinic.id, row.doctorId);
+      return renderPrescriptionPdf({
+        clinic,
+        appointment: row,
+        rx: row.digitalRx,
+        abha,
+        doctor: doctor ? { name: doctor.name, qualification: doctor.qualification, registrationNumber: doctor.registrationNumber, specialty: doctor.specialty } : null,
+      });
     },
   };
 }

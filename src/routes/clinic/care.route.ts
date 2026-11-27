@@ -4,6 +4,7 @@ import { lookupPincode } from "../../lib/pincode.ts";
 import type { StaffRecord } from "../../domain.ts";
 import type { createCareService } from "../../services/clinic/care.service.ts";
 import type { createClinicOpsService } from "../../services/clinic/clinic-ops.service.ts";
+import { createBillingReportService } from "../../services/clinic/billing-report.service.ts";
 import type { AppInstance } from "../types.ts";
 import type { createSignupPhoneService } from "../../services/clinic/signup-phone.service.ts";
 import { assertRateLimit } from "../../lib/rate-limit.ts";
@@ -144,6 +145,12 @@ export function registerCareRoutes(app: AppInstance, care: CareService, actor: A
     care.videoLink(await who(request), request.params.appointmentId),
   );
 
+  // The prescription PDF for the desk and the doctor: print it or hand it over.
+  app.get("/appointments/:appointmentId/prescription.pdf", { schema: { params: z.object({ appointmentId: id }) } }, async (request, reply) => {
+    const pdf = await care.prescriptionPdf(await who(request), request.params.appointmentId);
+    return reply.type("application/pdf").header("Content-Disposition", `inline; filename="prescription-${pdf.token}.pdf"`).send(pdf.bytes);
+  });
+
   app.get("/care/alerts", async (request) => care.alerts(await who(request)));
 
   app.get("/treatment-plans", async (request) => care.activePlans(await who(request)));
@@ -191,6 +198,7 @@ export function registerCareRoutes(app: AppInstance, care: CareService, actor: A
 
 /** Packages and memberships, pharmacy stock, and staff attendance. */
 export function registerClinicOpsRoutes(app: AppInstance, ops: OpsService, actor: ActorFn) {
+  const billing = createBillingReportService();
   const who = (request: { headers: { authorization?: string } }) => actor(request.headers.authorization);
   const packageBody = z.object({
     name: z.string().max(80),
@@ -214,6 +222,23 @@ export function registerClinicOpsRoutes(app: AppInstance, ops: OpsService, actor
     await who(request);
     return lookupPincode(request.params.pin);
   });
+
+  app.get(
+    "/billing",
+    {
+      schema: {
+        querystring: z.object({
+          from: date,
+          to: date,
+          doctorId: id.optional(),
+          status: z.enum(["paid", "pending", "free"]).optional(),
+          mode: z.enum(["cash", "upi", "card", "other", "online"]).optional(),
+          source: z.enum(["whatsapp", "walkin", "web"]).optional(),
+        }),
+      },
+    },
+    async (request) => billing.report(await who(request), request.query),
+  );
 
   app.get("/packages", async (request) => ops.packages(await who(request)));
   app.post("/packages", { schema: { body: packageBody } }, async (request) => ops.savePackage(await who(request), null, request.body));

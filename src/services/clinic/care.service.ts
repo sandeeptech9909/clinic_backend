@@ -35,6 +35,8 @@ import {
 import { findClinicById } from "../../repositories/clinic.repository.ts";
 import { findPatient, findPatientsByPhone } from "../../repositories/patient.repository.ts";
 import { findAppointment } from "../../repositories/appointment.repository.ts";
+import { findDoctor } from "../../repositories/doctor.repository.ts";
+import { renderPrescriptionPdf } from "./rx-pdf.service.ts";
 import { pushClinicInbox } from "./inbox-notify.service.ts";
 
 const MAX_GROWTH = 120;
@@ -329,6 +331,25 @@ export function createCareService() {
         createdBy: staff.name,
       });
       return { url: saved.url, appointmentId: appointment.id, patientId: appointment.patientId };
+    },
+
+    /** The visit's prescription as a PDF, with the clinic logo, doctor details and ABHA. */
+    async prescriptionPdf(staff: StaffRecord, appointmentId: string) {
+      const clinicId = assertDesk(staff);
+      const appointment = await findAppointment(clinicId, appointmentId);
+      if (!appointment) throw new AppError(404, "Visit not found");
+      if (!appointment.digitalRx) throw new AppError(404, "No prescription written for this visit yet");
+      if (staff.role === "doctor" && staff.doctorId && staff.doctorId !== appointment.doctorId) throw new AppError(403, "This is another doctor's patient");
+      const [clinic, doctor, care] = await Promise.all([findClinicById(clinicId), findDoctor(clinicId, appointment.doctorId), findPatientCare(clinicId, appointment.patientId)]);
+      if (!clinic) throw new AppError(404, "Clinic not found");
+      const bytes = await renderPrescriptionPdf({
+        clinic,
+        appointment,
+        rx: appointment.digitalRx,
+        abha: care.abha,
+        doctor: doctor ? { name: doctor.name, qualification: doctor.qualification, registrationNumber: doctor.registrationNumber, specialty: doctor.specialty } : null,
+      });
+      return { bytes, token: appointment.tokenNo };
     },
 
     async setReminders(staff: StaffRecord, patientId: string, on: boolean) {

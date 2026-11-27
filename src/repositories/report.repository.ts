@@ -14,6 +14,8 @@ type VisitRow = {
   paymentStatus?: string | null;
   paymentMode?: string | null;
   advancePaidInr?: number | null;
+  refundOutsideAt?: string | null;
+  paidOnline?: boolean | null;
   /** Present on diagnostic lab visits (sample booking payload). */
   lab?: unknown | null;
   rescheduledToDate?: string | null;
@@ -199,4 +201,28 @@ export async function claimAutomation(key: string) {
     if (typeof error === "object" && error !== null && "code" in error && error.code === 11000) return false;
     throw error;
   }
+}
+
+/** Every visit in the range with the patient and doctor names, for the billing report. */
+export async function billingVisits(clinicId: string, fromDate: string, toDate: string) {
+  const visits = await visitsBetween(clinicId, fromDate, toDate);
+  const doctors = await namesById("doctors", visits.map((row) => row.doctorId));
+  const patients = await namesById("patients", visits.map((row) => row.patientId));
+  return visits.map((visit) => ({
+    id: visit._id,
+    date: visit.visitDate,
+    token: visit.tokenNo,
+    doctorId: visit.doctorId,
+    doctorName: doctors.get(visit.doctorId)?.name ?? "",
+    patientName: patients.get(visit.patientId)?.name ?? "",
+    phoneLast4: (patients.get(visit.patientId)?.phoneE164 ?? "").slice(-4),
+    status: visit.status,
+    source: visit.source,
+    fee: visit.consultationFee ?? 0,
+    paymentStatus: (visit.paymentStatus ?? "pending") as string,
+    paymentMode: visit.paymentMode ?? null,
+    advance: visit.advancePaidInr ?? 0,
+    online: Boolean(visit.paidOnline),
+    refunded: Boolean(visit.refundOutsideAt),
+  }));
 }
