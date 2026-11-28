@@ -84,6 +84,12 @@ export function doctorNameWithoutTitle(name: string) {
   return name.replace(/^\s*dr\.?\s+/i, "").trim() || name;
 }
 
+/**
+ * The AI add-on, a subscription of its own: the owner switches it on, it runs only until
+ * `activeUntil`, and every AI call spends credits. Any of the three missing and AI stays off.
+ */
+export type ClinicAi = { enabled: boolean; activeUntil: string | null; credits: number };
+
 /** The pages each role opens by default in this clinic; a missing role uses ClinicTurn's defaults. */
 export type RoleAccess = { receptionist?: string[] | null; doctor?: string[] | null };
 

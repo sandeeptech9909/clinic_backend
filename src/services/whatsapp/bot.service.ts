@@ -33,6 +33,7 @@ import {
   findAppointmentById,
   latestNoShowForPhone,
   setPatientReply,
+  findLatestDoseVisit,
 } from "../../repositories/appointment.repository.ts";
 import {
   findClinicById,
@@ -48,6 +49,9 @@ import { appointmentForSentMessage, claimInbound, latestSenderClinic, releaseInb
 import { slotStartMinutes, type createBookingService } from "../clinic/booking.service.ts";
 import type { NotificationService } from "./notification.service.ts";
 import { recordWhatsAppReading } from "../clinic/care.service.ts";
+import { classifyPatientMessage, firstTimeToday, frontDeskText } from "./ai-front-desk.ts";
+import { labelLatestInbound, triageLatestInbound } from "./inbox-triage.ts";
+import { listDoseAnswers, recordDoseAnswer } from "../../repositories/recall.repository.ts";
 
 type BookingService = ReturnType<typeof createBookingService>;
 type Context = Record<string, string>;
@@ -248,6 +252,12 @@ async function replyFor(booking: BookingService, clinic: ClinicRecord, phone: st
     return t.resumed;
   }
 
+  // "Taken" / "Missed dose" on a medicine reminder: noted on the patient's record, nothing sent back.
+  if (keyword === "dose_taken" || keyword === "dose_missed") {
+    await doseAnswer(clinic, phone, keyword === "dose_taken");
+    return "";
+  }
+
   // The suspension reason is written for the clinic (often billing), so patients only get the next
   // step, in their language, the same as for an expired plan.
   if ((clinic.status && clinic.status !== "active") || isTrialExpired(clinic)) {
@@ -333,6 +343,8 @@ async function replyFor(booking: BookingService, clinic: ClinicRecord, phone: st
   // After "Talk to the clinic", what the patient types is for a person, who sees it in Messages.
   // The first message gets a short "it reached them"; after that the bot stays out of the way.
   if (state === "DESK_CHAT") {
+    // A person reads these: with the AI add-on, label it and sum up a long one for the desk.
+    await triageLatestInbound(clinic, phone, text);
     if (context.acknowledged) return "";
     await saveConversation({ clinicId: clinic.id, phoneE164: phone, state: "DESK_CHAT", context: { acknowledged: "1" } });
     return t.deskGotIt;
@@ -343,6 +355,7 @@ async function replyFor(booking: BookingService, clinic: ClinicRecord, phone: st
   // to say "token" or "time" is still the patient's words.
   const shortCommand = text.trim().split(/\s+/).length <= 3 && Boolean(typedIntent(text));
   if (state === "FEEDBACK_NOTE" && context.feedbackId && !shortCommand) {
+    await triageLatestInbound(clinic, phone, text);
     await saveConversation({ clinicId: clinic.id, phoneE164: phone, state: "START", context: {} });
     const note = text.trim();
     if (note) {
@@ -401,7 +414,12 @@ async function replyFor(booking: BookingService, clinic: ClinicRecord, phone: st
   if (state === "CANCEL_PICK") return cancelPick(booking, clinic, phone, text, context, lang);
   if (state === "CHANGE_PICK") return changePick(booking, clinic, phone, text, context, lang);
   if (state === "ROW_PICK") return rowPick(booking, clinic, phone, text, context, lang);
-  if (state === "START") return startMenu(clinic, phone, booking, lang);
+  if (state === "START") {
+    // Free text the keyword rules did not place: with the AI add-on on, find out what it wants.
+    const ai = await aiFrontDesk(booking, clinic, phone, text, lang);
+    if (ai !== undefined) return ai;
+    return startMenu(clinic, phone, booking, lang);
+  }
   if (state === "CHOOSE_DOCTOR") return chooseDoctor(booking, clinic, phone, text, context, lang);
   if (state === "CHOOSE_DAY") return chooseDay(booking, clinic, phone, text, context, lang);
   if (state === "ASK_NAME") return askName(clinic, phone, text, context, lang);
@@ -410,6 +428,62 @@ async function replyFor(booking: BookingService, clinic: ClinicRecord, phone: st
   if (state === "ASK_GUARDIAN") return askGuardian(clinic, phone, text, context, lang);
   if (state === "CONSENT") return confirmConsent(booking, clinic, phone, text, context, lang);
   return startMenu(clinic, phone, booking, lang);
+}
+
+/** How many missed doses in a row bring the desk a note (once, at that count). */
+const MISSED_DOSES_ALERT = 3;
+
+async function doseAnswer(clinic: ClinicRecord, phone: string, taken: boolean) {
+  const visit = await findLatestDoseVisit(clinic.id, phone, addDays(getClinicToday(clinic.timezone), -30));
+  if (!visit?.lastSlot) return;
+  await recordDoseAnswer({ clinicId: clinic.id, visitId: visit.id, patientId: visit.patientId, phone, slot: visit.lastSlot, taken });
+  if (taken) return;
+  const recent = (await listDoseAnswers(clinic.id, { patientId: visit.patientId, since: addDays(getClinicToday(clinic.timezone), -7) })).slice(0, MISSED_DOSES_ALERT);
+  if (recent.length === MISSED_DOSES_ALERT && recent.every((row) => !row.taken)) {
+    await tellDesk(clinic, phone, "Missed medicines", `has missed ${MISSED_DOSES_ALERT} doses in a row. A call may help them restart.`);
+  }
+}
+
+/**
+ * The AI front desk. AI only names what the patient wants; the reply is the bot's own: a booking
+ * question goes to booking, a health question gets "please book an appointment" (never advice),
+ * a possible emergency gets 108, and chit-chat gets no reply. The same note goes once a day at most.
+ * Undefined means AI was not used (add-on off, out of credits, daily cap): the bot answers as before.
+ */
+async function aiFrontDesk(booking: BookingService, clinic: ClinicRecord, phone: string, text: string, lang: BotLanguage): Promise<BotReply | undefined> {
+  const intent = await classifyPatientMessage(clinic, phone, text);
+  if (!intent) return undefined;
+  if (intent === "capped") return "";
+  const words = frontDeskText(lang);
+  switch (intent) {
+    case "book":
+      return bookingStart(clinic, phone, booking, lang);
+    case "status":
+      return statusReply(clinic, phone, lang);
+    case "cancel":
+      return cancelReply(clinic, phone, lang);
+    case "change":
+      return changeReply(booking, clinic, phone, lang);
+    case "timings":
+      return withActions(lang, await timingReply(clinic), ["book", "location"]);
+    case "fees":
+      return withActions(lang, await feesReply(clinic), ["book", "location"]);
+    case "location":
+      return withActions(lang, await addressReply(clinic), ["book", "timings"]);
+    case "emergency":
+      await labelLatestInbound(clinic, phone, "urgent", true);
+      // Always answered: this one is never held back by the once-a-day rule.
+      await tellDesk(clinic, phone, "Possible emergency", "wrote a message that may be an emergency. Please call them now.");
+      return words.emergency(clinic.emergencyPhone || clinic.phone || "");
+    case "medical":
+      await labelLatestInbound(clinic, phone, "medical", false);
+      return (await firstTimeToday(clinic, phone, "medical")) ? withActions(lang, words.medical, ["book", "timings"]) : "";
+    case "greeting":
+      return (await firstTimeToday(clinic, phone, "menu")) ? startMenu(clinic, phone, booking, lang) : "";
+    default:
+      // Off-topic: no reply, so the chat does not run on.
+      return "";
+  }
 }
 
 /** The questions of a new booking, where "cancel" means "stop this booking". */

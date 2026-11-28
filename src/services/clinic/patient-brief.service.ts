@@ -10,6 +10,8 @@ import { findPatientCare } from "../../repositories/care.repository.ts";
 import { findClinicById } from "../../repositories/clinic.repository.ts";
 import { findPatient } from "../../repositories/patient.repository.ts";
 import { recordPatientView } from "./patient-privacy.service.ts";
+import { listDoseAnswers } from "../../repositories/recall.repository.ts";
+import { listLabReports } from "../../repositories/lab-report.repository.ts";
 
 type Point = { at: string; value: number; value2: number | null; source: "visit" | "home" };
 type TrendKind = "bp" | "sugar" | "weight" | "pulse";
@@ -127,6 +129,22 @@ export function createPatientBriefService() {
         due.push(`Follow-up was due ${label(addDays(missedFollowUp.visitDate, missedFollowUp.rx!.followUpDays!))}, came late`);
       }
 
+      // Out-of-range values from lab reports of the last six months, newest first (AI-read: check the file).
+      const labFlags = (await listLabReports(clinicId, patient.id))
+        .filter((report) => report.status === "read" && (report.reportDate ?? report.uploadedAt.slice(0, 10)) >= addDays(today, -180))
+        .flatMap((report) =>
+          report.results
+            .filter((row) => row.flag === "high" || row.flag === "low")
+            .map((row) => ({ test: row.test, value: row.value, unit: row.unit, flag: row.flag as "high" | "low", date: report.reportDate ?? report.uploadedAt.slice(0, 10) })),
+        )
+        .filter((row, index, all) => all.findIndex((other) => other.test.toLowerCase() === row.test.toLowerCase()) === index)
+        .slice(0, 8);
+
+      // Answers to the medicine reminders in the last 14 days ("Taken" / "Missed dose").
+      const answers = await listDoseAnswers(clinicId, { patientId: patient.id, since: `${addDays(today, -14)}T00:00:00.000Z` });
+      const adherence = answers.length ? { taken: answers.filter((row) => row.taken).length, total: answers.length } : null;
+      if (adherence && adherence.total >= 3 && adherence.taken / adherence.total < 0.5) due.push(`Took only ${adherence.taken} of ${adherence.total} reminded doses in 14 days`);
+
       return {
         patient: { id: patient.id, name: patient.name, age: patient.age, gender: patient.gender ?? null },
         medical: {
@@ -142,6 +160,8 @@ export function createPatientBriefService() {
         currentMeds,
         trends,
         due,
+        adherence,
+        labFlags,
       };
     },
   };

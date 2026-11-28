@@ -406,14 +406,22 @@ export type BotKeyword =
   | "rate_great"
   | "rate_good"
   | "rate_bad"
-  | "language";
+  | "language"
+  | "dose_taken"
+  | "dose_missed";
 
 const KEYWORD_NAMES = new Set<string>([
   "menu", "status", "cancel", "change", "rebook", "stop", "start", "book", "followup", "onway", "late", "help",
-  "location", "timings", "fees", "rate_great", "rate_good", "rate_bad", "language",
+  "location", "timings", "fees", "rate_great", "rate_good", "rate_bad", "language", "dose_taken", "dose_missed",
 ]);
 
 const KEYWORDS: Record<string, BotKeyword> = {
+  // The medicine reminder's buttons, also typed.
+  "le li": "dose_taken",
+  "dawai le li": "dose_taken",
+  "ले ली": "dose_taken",
+  "nahi li": "dose_missed",
+  "नहीं ली": "dose_missed",
   menu: "menu",
   rejoin: "menu",
   "मेनू": "menu",

@@ -10,6 +10,8 @@ import type { createSignupPhoneService } from "../../services/clinic/signup-phon
 import { assertRateLimit } from "../../lib/rate-limit.ts";
 import { LOST_KINDS, createLostRevenueService } from "../../services/clinic/lost-revenue.service.ts";
 import { createPatientBriefService } from "../../services/clinic/patient-brief.service.ts";
+import { createRecallService } from "../../services/clinic/recall.service.ts";
+import { createLabReportService } from "../../services/clinic/lab-report.service.ts";
 import { createActivityService } from "../../services/clinic/activity.service.ts";
 import { ACTIVITY_GROUPS } from "../../lib/activity.ts";
 import type { NotificationService } from "../../services/whatsapp/notification.service.ts";
@@ -344,6 +346,8 @@ export function registerInsightRoutes(app: AppInstance, notifications: Notificat
   const brief = createPatientBriefService();
   const days = z.coerce.number().int();
 
+  const recall = createRecallService();
+  app.get("/recall", { schema: { querystring: z.object({ days: z.coerce.number().int() }) } }, async (request) => recall.report(await who(request), request.query.days));
   app.get("/lost-revenue", { schema: { querystring: z.object({ days }) } }, async (request) => lost.report(await who(request), request.query.days));
   app.post(
     "/lost-revenue/recall",
@@ -377,6 +381,41 @@ export function registerInsightRoutes(app: AppInstance, notifications: Notificat
       },
     },
     async (request) => activity.list(await who(request), request.query),
+  );
+
+  const labReports = createLabReportService();
+  const reportParams = patientParams.extend({ reportId: id });
+  app.get("/patients/:patientId/lab-reports", { schema: { params: patientParams } }, async (request) => labReports.list(await who(request), request.params.patientId));
+  app.post(
+    "/patients/:patientId/lab-reports",
+    {
+      // A 5 MB file as base64 is about 6.7 MB.
+      bodyLimit: 8 * 1024 * 1024,
+      schema: {
+        params: patientParams,
+        body: z.object({ fileName: z.string().max(120), mimeType: z.string().max(40), dataBase64: z.string().max(7_500_000) }),
+      },
+    },
+    async (request) => {
+      const staff = await who(request);
+      await assertRateLimit(`lab-upload:${staff.clinicId}`, 30, 60_000);
+      return labReports.upload(staff, request.params.patientId, request.body);
+    },
+  );
+  app.post("/patients/:patientId/lab-reports/:reportId/read", { schema: { params: reportParams } }, async (request) => {
+    const staff = await who(request);
+    await assertRateLimit(`lab-read:${staff.clinicId}`, 60, 60 * 60_000);
+    return labReports.readAgain(staff, request.params.patientId, request.params.reportId);
+  });
+  app.get("/patients/:patientId/lab-reports/:reportId/file", { schema: { params: reportParams } }, async (request, reply) => {
+    const file = await labReports.file(await who(request), request.params.patientId, request.params.reportId);
+    reply.header("Content-Type", file.mimeType);
+    reply.header("Content-Disposition", `inline; filename="${file.fileName}"`);
+    reply.header("Cache-Control", "private, no-store");
+    return reply.send(file.data);
+  });
+  app.delete("/patients/:patientId/lab-reports/:reportId", { schema: { params: reportParams } }, async (request) =>
+    labReports.remove(await who(request), request.params.patientId, request.params.reportId),
   );
 
   app.get(

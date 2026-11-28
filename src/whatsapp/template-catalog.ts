@@ -78,6 +78,8 @@ const BTN_COMING = { type: "QUICK_REPLY" as const, text: "Coming now" };
 const BTN_FIVE_MIN = { type: "QUICK_REPLY" as const, text: "Need 5 minutes" };
 const BTN_FOLLOW_UP = { type: "QUICK_REPLY" as const, text: "Book follow-up" };
 const BTN_ASK = { type: "QUICK_REPLY" as const, text: "Ask the clinic" };
+const BTN_DOSE_TAKEN = { type: "QUICK_REPLY" as const, text: "Taken" };
+const BTN_DOSE_MISSED = { type: "QUICK_REPLY" as const, text: "Missed dose" };
 const BTN_BOOK = { type: "QUICK_REPLY" as const, text: "Book a visit" };
 const BTN_RATE_GREAT = { type: "QUICK_REPLY" as const, text: "Excellent" };
 const BTN_RATE_GOOD = { type: "QUICK_REPLY" as const, text: "Good" };
@@ -105,6 +107,8 @@ export const TEMPLATE_BUTTON_KEYWORDS: Record<string, string> = {
   excellent: "rate_great",
   good: "rate_good",
   "not happy": "rate_bad",
+  taken: "dose_taken",
+  "missed dose": "dose_missed",
 };
 
 export const TEMPLATE_CATALOG: CatalogTemplate[] = [
@@ -910,9 +914,11 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
       "It is time for your {{2}} medicines prescribed by Dr. {{3}}:",
       "{{4}}",
       "",
-      "Reply STOP to end these reminders.",
+      "Tap Taken once you have had them.",
     ].join("\n"),
     examples: ["Asha", "morning", "Mehta", "Paracetamol 650 (1, after food); Pan 40 (1, before food)"],
+    // The answer goes to the patient's record for the doctor; the bot sends nothing back.
+    buttons: [BTN_DOSE_TAKEN, BTN_DOSE_MISSED, BTN_STOP],
     outreach: false,
     mustHave: false,
     trigger: "Each dose time of a prescription the doctor ticked for reminders (paid add-on)",

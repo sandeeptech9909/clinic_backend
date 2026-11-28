@@ -9,6 +9,7 @@ import type {
   ClinicSubscriptionStatus,
   ClinicAutomation,
   RoleAccess,
+  ClinicAi,
 } from "../domain.ts";
 import { effectiveAutomation, type ClinicSeatOverrides, type SeatCounts } from "../domain.ts";
 
@@ -131,6 +132,8 @@ export type ClinicRecord = {
   careTools: string[] | null;
   /** Pages each role opens by default here (Settings → Roles & access). */
   roleAccess: RoleAccess | null;
+  /** The AI add-on (lib/ai/access.ts). */
+  ai: ClinicAi;
   emergencyPhone: string | null;
   whatsappChannelType: WhatsAppChannelType;
   whatsappPhoneNumberId: string | null;
@@ -230,6 +233,7 @@ type ClinicDoc = {
   facilities?: string | null;
   careTools?: string[] | null;
   roleAccess?: RoleAccess | null;
+  ai?: Partial<ClinicAi> | null;
   emergencyPhone?: string | null;
   whatsappChannelType?: WhatsAppChannelType;
   whatsappPhoneNumberId?: string | null;
@@ -393,6 +397,11 @@ function mapClinic(row: ClinicDoc): ClinicRecord {
     facilities: row.facilities ?? null,
     careTools: Array.isArray(row.careTools) ? row.careTools : null,
     roleAccess: row.roleAccess && typeof row.roleAccess === "object" ? row.roleAccess : null,
+    ai: {
+      enabled: row.ai?.enabled === true,
+      activeUntil: typeof row.ai?.activeUntil === "string" ? row.ai.activeUntil : null,
+      credits: typeof row.ai?.credits === "number" && row.ai.credits > 0 ? Math.floor(row.ai.credits) : 0,
+    },
     emergencyPhone: row.emergencyPhone ?? null,
     whatsappChannelType: row.whatsappChannelType || "shared",
     whatsappPhoneNumberId: row.whatsappPhoneNumberId ?? null,
@@ -684,6 +693,7 @@ export async function updateClinic(
     facilities?: string | null;
   careTools?: string[] | null;
   roleAccess?: RoleAccess | null;
+  ai?: ClinicAi;
     emergencyPhone?: string | null;
     whatsappChannelType?: WhatsAppChannelType;
     whatsappPhoneNumberId?: string | null;
@@ -756,6 +766,7 @@ export async function updateClinic(
   if (input.facilities !== undefined) updateFields.facilities = input.facilities;
   if (input.careTools !== undefined) updateFields.careTools = input.careTools;
   if (input.roleAccess !== undefined) updateFields.roleAccess = input.roleAccess;
+  if (input.ai !== undefined) updateFields.ai = input.ai;
   if (input.emergencyPhone !== undefined) updateFields.emergencyPhone = input.emergencyPhone;
   if (input.whatsappChannelType !== undefined) updateFields.whatsappChannelType = input.whatsappChannelType;
   if (input.whatsappPhoneNumberId !== undefined) updateFields.whatsappPhoneNumberId = input.whatsappPhoneNumberId;

@@ -104,7 +104,7 @@ async function openRazorpayLink(
     amountPaise: number;
     description: string;
     callbackPath: string;
-    record: { kind: "plan" | "credits" | "seats"; plan: ClinicPlan; months: BillingPeriodMonths; credits?: number; seats?: SeatCounts };
+    record: { kind: "plan" | "credits" | "seats" | "ai_credits"; plan: ClinicPlan; months: BillingPeriodMonths; credits?: number; seats?: SeatCounts };
   },
 ): Promise<string> {
   const amountPaise = input.amountPaise;

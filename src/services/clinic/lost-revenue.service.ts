@@ -11,6 +11,7 @@ import { listDoctors } from "../../repositories/doctor.repository.ts";
 import { claimRevenueRecall, listMissedVisits, listRevenueRecalls, releaseRevenueRecall } from "../../repositories/lost-revenue.repository.ts";
 import { findPatient, hasMessagingOptOut } from "../../repositories/patient.repository.ts";
 import { outreachFlagOn } from "../../whatsapp/template-catalog.ts";
+import { logRecall } from "../../repositories/recall.repository.ts";
 import type { NotificationService } from "../whatsapp/notification.service.ts";
 
 export const LOST_KINDS = ["followup", "noshow", "membership", "plan"] as const;
@@ -241,7 +242,10 @@ export function createLostRevenueService(notifications: NotificationService) {
                 : { template: "chronic_recall", params: [first, clinic.name, link] };
         // No visit id: the automatic once-per-visit message may already have gone; this is the owner's own ask.
         const result = await notifications.queueTemplate({ clinicId: clinic.id, appointmentId: null, template: message.template, to: item.phone, params: message.params });
-        if (result.id) sent += 1;
+        if (result.id) {
+          sent += 1;
+          await logRecall({ clinicId: clinic.id, patientId: item.patientId, phone: item.phone, kind: "ask_back", visitId: item.kind === "followup" || item.kind === "noshow" ? item.id : null });
+        }
         else {
           skipped += 1;
           await releaseRevenueRecall(clinic.id, key);

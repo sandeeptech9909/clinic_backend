@@ -124,6 +124,8 @@ type AppointmentDoc = {
   refillStatus?: "pending" | "sent" | null;
   /** Dose reminders already sent for this prescription: "2026-11-28:morning". */
   doseSent?: string[];
+  /** When the one extra follow-up reminder went (a few days after the first, if they did not come). */
+  followUpNudgedAt?: string | null;
   patientReply?: PatientReply | null;
   patientReplyAt?: string | null;
   /** The patient booked it themselves on the booking page (not the desk). */
@@ -1086,4 +1088,65 @@ export async function claimDoseSlot(appointmentId: string, key: string) {
     mongoOptions(),
   );
   return result.modifiedCount > 0;
+}
+
+/**
+ * Follow-ups already reminded once whose date passed `minDays` to `maxDays` ago, with no second
+ * reminder yet. The patient may have come back since; the caller checks that.
+ */
+export async function findFollowUpNudges(clinicId: string, fromDate: string, toDate: string) {
+  const rows = await collection<AppointmentDoc>("appointments")
+    .find(
+      {
+        clinicId,
+        followUpStatus: "recalled",
+        followUpDate: { $gte: fromDate, $lte: toDate },
+        deletedAt: null,
+        $or: [{ followUpNudgedAt: { $exists: false } }, { followUpNudgedAt: null }],
+      },
+      mongoOptions(),
+    )
+    .limit(500)
+    .toArray();
+  return hydrate(rows);
+}
+
+/** Claims the one extra reminder for this follow-up; false if another run already took it. */
+export async function claimFollowUpNudge(appointmentId: string) {
+  const result = await collection<AppointmentDoc>("appointments").updateOne(
+    { _id: appointmentId, $or: [{ followUpNudgedAt: { $exists: false } }, { followUpNudgedAt: null }] },
+    { $set: { followUpNudgedAt: new Date().toISOString() } },
+    mongoOptions(),
+  );
+  return result.modifiedCount > 0;
+}
+
+/** True when the patient has any visit after this date (seen, or booked and still open). */
+export async function hasVisitAfter(patientId: string, afterDate: string) {
+  const row = await collection<AppointmentDoc>("appointments").findOne(
+    { patientId, visitDate: { $gt: afterDate }, status: { $in: ["done", ...ACTIVE_STATUSES] }, deletedAt: null },
+    mongoOptions(),
+  );
+  return Boolean(row);
+}
+
+/** The patient's latest prescription with dose reminders that has sent at least one, for a "Taken" tap. */
+export async function findLatestDoseVisit(clinicId: string, phone: string, sinceDate: string) {
+  const patients = await collection<PatientDoc>("patients")
+    .find({ clinicId, phoneE164: phone, deletedAt: null }, mongoOptions())
+    .project<{ _id: string }>({ _id: 1 })
+    .toArray();
+  if (!patients.length) return null;
+  const row = await collection<AppointmentDoc>("appointments").findOne(
+    {
+      clinicId,
+      patientId: { $in: patients.map((patient) => patient._id) },
+      "digitalRx.doseReminders": true,
+      visitDate: { $gte: sinceDate },
+      "doseSent.0": { $exists: true },
+      deletedAt: null,
+    },
+    { ...mongoOptions(), sort: { visitDate: -1 } },
+  );
+  return row ? { id: row._id, patientId: row.patientId, lastSlot: row.doseSent?.at(-1) ?? null } : null;
 }

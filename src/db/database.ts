@@ -185,6 +185,10 @@ async function ensureIndexes() {
   await collection<Document & { _id: string }>("treatment_plans").createIndex({ clinicId: 1, patientId: 1, createdAt: -1 });
   await collection<Document & { _id: string }>("treatment_plans").createIndex({ clinicId: 1, status: 1, nextDate: 1 });
   await collection<Document & { _id: string }>("care_packages").createIndex({ clinicId: 1 });
+  // AI add-on: usage per clinic for the owner's view, and the front desk's daily caps (gone after 2 days).
+  await collection<Document & { _id: string }>("ai_usage").createIndex({ clinicId: 1, at: -1 });
+  await collection<Document & { _id: string }>("lab_reports").createIndex({ clinicId: 1, patientId: 1, uploadedAt: -1 });
+  await collection<Document & { _id: string }>("ai_front_desk").createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 });
   await collection<Document & { _id: string }>("memberships").createIndex({ clinicId: 1, holderPatientId: 1 });
   await collection<Document & { _id: string }>("memberships").createIndex({ clinicId: 1, createdAt: -1 });
   await collection<Document & { _id: string }>("pharmacy_items").createIndex({ clinicId: 1, nameKey: 1 });

@@ -87,7 +87,7 @@ const ROUTE_PERMISSIONS: Array<[RegExp, Permission[]]> = [
   [/^\/messages/, ["messages"]],
   [/^\/dashboard\/(day-close|day-expense|due-aging|refunds|patient-dues|settlement|overpays)/, ["collections"]],
   [/^\/billing/, ["billing"]],
-  [/^\/(reports|lost-revenue)/, ["reports"]],
+  [/^\/(reports|lost-revenue|recall)/, ["reports"]],
   [/^\/pharmacy/, ["pharmacy"]],
   [/^\/(packages|memberships)/, ["packages"]],
   [/^\/feedback/, ["feedback"]],

@@ -42,6 +42,8 @@ import { purgeAbandonedUnverifiedSignups } from "./purge-unverified-signups.ts";
 import { runEnterpriseAutomations } from "./enterprise-automations.ts";
 import { sendCareReminders } from "./care-reminders.ts";
 import { sendDoseReminders } from "./dose-reminders.ts";
+import { sendFollowUpNudges } from "./follow-up-nudges.ts";
+import { logRecall } from "../../repositories/recall.repository.ts";
 
 /** Someone who booked a moment ago just got a confirmation. A reminder on top of it is noise. */
 const REMINDER_MIN_LEAD_MS = 2 * 60 * 60 * 1000;
@@ -185,7 +187,7 @@ async function sendClinicMessages(
       await markFollowUpBooked(appt.id);
       continue;
     }
-    await notifications.queueTemplate({
+    const sentRecall = await notifications.queueTemplate({
       clinicId: clinic.id,
       appointmentId: appt.id,
       template: "follow_up_recall",
@@ -198,12 +200,14 @@ async function sendClinicMessages(
         clinicBookingLink(clinic),
       ],
     });
+    if (sentRecall.created) await logRecall({ clinicId: clinic.id, patientId: appt.patientId, phone: appt.patientPhone, kind: "followup", visitId: appt.id });
     recallIds.push(appt.id);
   }
 
   await sendOutreach(notifications, clinic, local);
   await sendCareReminders(notifications, clinic, local);
   await sendDoseReminders(notifications, clinic, local);
+  await sendFollowUpNudges(notifications, clinic, local);
 
   await notifications.deliverQueued(clinic.id);
   // Only mark recalled when WhatsApp actually sent — failed rows stay pending for retry.
@@ -249,13 +253,14 @@ async function sendOutreach(
         });
         continue;
       }
-      await notifications.queueTemplate({
+      const sentNoShow = await notifications.queueTemplate({
         clinicId: clinic.id,
         appointmentId: visit.id,
         template: "no_show_rebook",
         to: visit.patientPhone,
         params: [visit.patientName, doctorNameWithoutTitle(visit.doctorName), day],
       });
+      if (sentNoShow.created) await logRecall({ clinicId: clinic.id, patientId: visit.patientId, phone: visit.patientPhone, kind: "noshow", visitId: visit.id });
     }
   }
 
@@ -267,13 +272,14 @@ async function sendOutreach(
         (await hasMessagingOptOut(clinic.id, visit.patientPhone)) ||
         (await hasUpcomingVisit(visit.patientId, visit.doctorId, local.date));
       if (!skip) {
-        await notifications.queueTemplate({
+        const sentRefill = await notifications.queueTemplate({
           clinicId: clinic.id,
           appointmentId: visit.id,
           template: "refill_reminder",
           to: visit.patientPhone,
           params: [visit.patientName, doctorNameWithoutTitle(visit.doctorName), link],
         });
+        if (sentRefill.created) await logRecall({ clinicId: clinic.id, patientId: visit.patientId, phone: visit.patientPhone, kind: "refill", visitId: visit.id });
       }
       await markRefillSent(visit.id);
     }
@@ -287,7 +293,7 @@ async function sendOutreach(
       if (!moved) continue;
       if (await hasMessagingOptOut(clinic.id, patient.phoneE164)) continue;
       if (await hasAnyUpcomingVisit(patient.id, local.date)) continue;
-      await notifications.queueTemplate({
+      const sentChronic = await notifications.queueTemplate({
         clinicId: clinic.id,
         appointmentId: null,
         template: "chronic_recall",
@@ -295,6 +301,7 @@ async function sendOutreach(
         // The message never names the condition, since phones get seen by other people.
         params: [patient.name, clinic.name, link],
       });
+      if (sentChronic.created) await logRecall({ clinicId: clinic.id, patientId: patient.id, phone: patient.phoneE164, kind: "chronic" });
     }
   }
 }

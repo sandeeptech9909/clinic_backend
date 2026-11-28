@@ -8,6 +8,7 @@ import type { ClinicRecord } from "../../repositories/clinic.repository.ts";
 import { findDoctor, listDoctors } from "../../repositories/doctor.repository.ts";
 import { findPatient, hasMessagingOptOut } from "../../repositories/patient.repository.ts";
 import type { NotificationService } from "../whatsapp/notification.service.ts";
+import { logRecall } from "../../repositories/recall.repository.ts";
 
 /** Reminders go out in the day, not at night. */
 const FROM_MINUTES = 10 * 60;
@@ -42,7 +43,10 @@ export async function sendCareReminders(notifications: NotificationService, clin
       to: patient.phoneE164,
       params: [patient.name, doctorNameWithoutTitle(await doctorName(doctorId)), note.slice(0, 200), clinicBookingLink(clinic)],
     });
-    if (result.created) sent += 1;
+    if (result.created) {
+      sent += 1;
+      await logRecall({ clinicId: clinic.id, patientId: patient.id, phone: patient.phoneE164, kind: "care" });
+    }
     return Boolean(result.id);
   }
 

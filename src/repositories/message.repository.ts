@@ -71,6 +71,8 @@ type MessageDoc = {
   sentAs?: "chat" | null;
   sentTemplate?: string | null;
   interactive?: InteractiveReply | null;
+  /** The AI add-on's label for a patient message the desk reads (services/whatsapp/inbox-triage.ts). */
+  triage?: { category: string; urgent: boolean; summary: string | null; by: "ai" | "bot" } | null;
   /** "desk" when a person at the clinic typed it; otherwise the bot or an automatic template. */
   author?: "desk" | null;
   createdAt: string;
@@ -327,6 +329,7 @@ export async function listMessages(clinicId: string) {
       buttons: inbound ? [] : outboundButtons(row),
       author: inbound ? ("patient" as const) : row.template ? ("automatic" as const) : row.author === "desk" ? ("desk" as const) : ("bot" as const),
       createdAt: row.createdAt,
+      triage: inbound && row.triage ? row.triage : null,
       tokenNo: appointment?.tokenNo ?? null,
       patientName: appointment
         ? (patientById.get(appointment.patientId) ?? null)

@@ -21,6 +21,8 @@ export const messagesResponseSchema = z.array(
     thread: z.string().nullable(),
     author: z.enum(["patient", "bot", "automatic", "desk"]),
     createdAt: z.string(),
+    /** The AI add-on's label: what it is about, urgent or not, and a line for a long message. */
+    triage: z.object({ category: z.string(), urgent: z.boolean(), summary: z.string().nullable(), by: z.enum(["ai", "bot"]) }).nullable().optional(),
     tokenNo: z.number().nullable(),
     patientName: z.string().nullable(),
     to: z.string().nullable().optional(),

@@ -5,7 +5,7 @@ export type PaymentRecord = {
   id: string;
   clinicId: string;
   /** Platform plan/credits/extra seats, or a clinic-owned visit advance. */
-  kind: "plan" | "credits" | "visit" | "seats";
+  kind: "plan" | "credits" | "visit" | "seats" | "ai_credits";
   /** Plan or seats payment: the extra seats the clinic has once it is paid. */
   seats: SeatCounts | null;
   plan: ClinicPlan;
@@ -22,7 +22,7 @@ export type PaymentRecord = {
 type PaymentDoc = {
   _id: string;
   clinicId: string;
-  kind?: "plan" | "credits" | "visit" | "seats";
+  kind?: "plan" | "credits" | "visit" | "seats" | "ai_credits";
   credits?: number;
   seats?: SeatCounts | null;
   appointmentId?: string | null;
@@ -39,7 +39,7 @@ type PaymentDoc = {
 export async function insertPayment(input: {
   id: string;
   clinicId: string;
-  kind?: "plan" | "credits" | "visit" | "seats";
+  kind?: "plan" | "credits" | "visit" | "seats" | "ai_credits";
   plan: ClinicPlan;
   months: BillingPeriodMonths;
   credits?: number;
