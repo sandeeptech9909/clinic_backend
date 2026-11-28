@@ -1,3 +1,4 @@
+import { hasPermission } from "../../lib/permissions.ts";
 import { PLAN_LIMITS, type StaffRecord, planLimitsFor } from "../../domain.ts";
 import { clinicOf } from "../../lib/access.ts";
 import { AppError } from "../../lib/errors.ts";
@@ -36,6 +37,8 @@ function publicItem(item: {
 
 async function requireDesk(staff: StaffRecord) {
   if (staff.role === "doctor") throw new AppError(403, "Reception or the owner can open the inbox");
+  // A doctor's own alerts stay open to them; the clinic's inbox follows the owner's Messages switch.
+  if (!hasPermission(staff, "messages")) throw new AppError(403, "The clinic owner has not given you access to this.");
   return clinicOf(staff);
 }
 

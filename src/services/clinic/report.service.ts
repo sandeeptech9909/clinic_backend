@@ -1,3 +1,4 @@
+import { hasPermission } from "../../lib/permissions.ts";
 import { PLAN_LIMITS, type StaffRecord, planLimitsFor } from "../../domain.ts";
 import { clinicOf } from "../../lib/access.ts";
 import { addDays, isValidIsoDate } from "../../lib/dates.ts";
@@ -44,7 +45,10 @@ function cell(value: unknown) {
 }
 
 async function ownerClinic(staff: StaffRecord) {
-  if (staff.role !== "owner") throw new AppError(403, "Only the clinic owner can open reports");
+  // The owner, or a login the owner gave Reports to.
+  if (staff.role !== "owner" && !((staff.role === "receptionist" || staff.role === "doctor") && hasPermission(staff, "reports"))) {
+    throw new AppError(403, "Only the clinic owner can open reports");
+  }
   const clinic = await findClinicById(clinicOf(staff));
   if (!clinic) throw new AppError(404, "Clinic not found");
   return clinic;

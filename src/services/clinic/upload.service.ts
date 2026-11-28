@@ -4,6 +4,7 @@ import { AppError } from "../../lib/errors.ts";
 import { contentTypeForExtension, decodeImageUpload } from "../../lib/image.ts";
 import { updateClinic } from "../../repositories/clinic.repository.ts";
 import { findDoctor, updateDoctor } from "../../repositories/doctor.repository.ts";
+import { findStaffById, setStaffPhoto } from "../../repositories/staff.repository.ts";
 import type { StorageService, UploadTarget } from "../storage/r2-storage.service.ts";
 
 function assertBrandingAccess(staff: StaffRecord) {
@@ -60,6 +61,21 @@ export function createUploadService(storage: StorageService) {
         photoUrl: url,
       });
 
+      return { url, key, ok: true as const };
+    },
+
+    /** The owner's photo of a reception login, kept with their details. */
+    async staffPhoto(staff: StaffRecord, staffId: string, data: string) {
+      if (staff.role !== "owner") throw new AppError(403, "Only the clinic owner can update staff photos");
+      const clinicId = clinicOf(staff);
+      const person = await findStaffById(staffId);
+      if (!person || person.clinicId !== clinicId || person.deletedAt || (person.role !== "receptionist" && person.role !== "collector")) {
+        throw new AppError(404, "Login not found");
+      }
+      const { buffer, type: mimeType } = decodeImageUpload(data);
+      // Stored beside doctor photos, under a "staff-" folder of the clinic.
+      const { url, key } = await storage.uploadDoctorPhoto(clinicId, `staff-${staffId}`, buffer, mimeType);
+      if (!(await setStaffPhoto(staffId, url))) throw new AppError(400, "Save their details first, then add a photo.");
       return { url, key, ok: true as const };
     },
 

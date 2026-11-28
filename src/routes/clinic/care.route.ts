@@ -8,6 +8,11 @@ import { createBillingReportService } from "../../services/clinic/billing-report
 import type { AppInstance } from "../types.ts";
 import type { createSignupPhoneService } from "../../services/clinic/signup-phone.service.ts";
 import { assertRateLimit } from "../../lib/rate-limit.ts";
+import { LOST_KINDS, createLostRevenueService } from "../../services/clinic/lost-revenue.service.ts";
+import { createPatientBriefService } from "../../services/clinic/patient-brief.service.ts";
+import { createActivityService } from "../../services/clinic/activity.service.ts";
+import { ACTIVITY_GROUPS } from "../../lib/activity.ts";
+import type { NotificationService } from "../../services/whatsapp/notification.service.ts";
 import { clientIp } from "../../lib/client-ip.ts";
 
 type ActorFn = (header: string | undefined) => Promise<StaffRecord>;
@@ -234,6 +239,7 @@ export function registerClinicOpsRoutes(app: AppInstance, ops: OpsService, actor
           status: z.enum(["paid", "pending", "free"]).optional(),
           mode: z.enum(["cash", "upi", "card", "other", "online"]).optional(),
           source: z.enum(["whatsapp", "walkin", "web"]).optional(),
+          visit: z.enum(["done", "no_show", "cancelled", "open"]).optional(),
         }),
       },
     },
@@ -299,6 +305,14 @@ export function registerClinicOpsRoutes(app: AppInstance, ops: OpsService, actor
   app.get("/attendance", { schema: { querystring: z.object({ month: z.string().max(7).optional() }) } }, async (request) =>
     ops.attendance(await who(request), request.query.month),
   );
+  app.get(
+    "/attendance/salary-slip.pdf",
+    { schema: { querystring: z.object({ staffId: id, month: z.string().regex(/^\d{4}-\d{2}$/) }) } },
+    async (request, reply) => {
+      const slip = await ops.salarySlip(await who(request), request.query.staffId, request.query.month);
+      return reply.type("application/pdf").header("Content-Disposition", `inline; filename="${slip.fileName}"`).send(slip.bytes);
+    },
+  );
   app.post("/attendance/punch", { schema: { body: z.object({ action: z.enum(["in", "out"]) }) } }, async (request) =>
     ops.punch(await who(request), request.body.action),
   );
@@ -321,4 +335,53 @@ export function registerSignupPhoneRoutes(app: AppInstance, service: ReturnType<
     await assertRateLimit(`signup-phone-verify:ip:${clientIp(request)}`, 30, 60 * 60_000);
     return service.verify(request.body.setupToken, request.body.code);
   });
+}
+
+/** The owner's lost-money report (with asking patients back) and the doctor's 30-second patient brief. */
+export function registerInsightRoutes(app: AppInstance, notifications: NotificationService, actor: ActorFn) {
+  const who = (request: { headers: { authorization?: string } }) => actor(request.headers.authorization);
+  const lost = createLostRevenueService(notifications);
+  const brief = createPatientBriefService();
+  const days = z.coerce.number().int();
+
+  app.get("/lost-revenue", { schema: { querystring: z.object({ days }) } }, async (request) => lost.report(await who(request), request.query.days));
+  app.post(
+    "/lost-revenue/recall",
+    {
+      schema: {
+        body: z.object({ days, items: z.array(z.object({ kind: z.enum(LOST_KINDS), id })).min(1).max(100) }),
+      },
+    },
+    async (request) => {
+      const staff = await who(request);
+      // Each send costs message credits: a few taps a minute is plenty.
+      await assertRateLimit(`lost-recall:${staff.clinicId}`, 10, 60_000);
+      return lost.recall(staff, request.body.items, request.body.days);
+    },
+  );
+
+  // The owner's activity log.
+  const activity = createActivityService();
+  app.get(
+    "/activity",
+    {
+      schema: {
+        querystring: z.object({
+          from: date,
+          to: date,
+          staffId: id.optional(),
+          group: z.enum(ACTIVITY_GROUPS).optional(),
+          patientId: id.optional(),
+          page: z.coerce.number().int().min(0).max(200).optional(),
+        }),
+      },
+    },
+    async (request) => activity.list(await who(request), request.query),
+  );
+
+  app.get(
+    "/patients/:patientId/brief",
+    { schema: { params: patientParams, querystring: z.object({ visitId: id.optional() }) } },
+    async (request) => brief.brief(await who(request), request.params.patientId, request.query.visitId ?? null),
+  );
 }

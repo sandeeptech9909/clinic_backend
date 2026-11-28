@@ -185,7 +185,7 @@ export function createQueueController(queue: QueueService, booking: BookingServi
     savePrescription: async (
       header: string | undefined,
       appointmentId: string,
-      rx: { diagnosis?: string; advice?: string; followUpDays?: number; medicines: PrescriptionItem[]; language?: RxLanguage },
+      rx: { diagnosis?: string; advice?: string; followUpDays?: number; medicines: PrescriptionItem[]; language?: RxLanguage; doseReminders?: boolean },
     ) => queue.savePrescription(await actor(header), appointmentId, rx),
   };
 }

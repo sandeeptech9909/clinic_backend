@@ -17,6 +17,7 @@ export const staffSchema = z.object({
   clinicId: z.string().nullable(),
   doctorId: z.string().nullable(),
   soloDesk: z.boolean().optional(),
+  permissions: z.array(z.string()).nullable().optional(),
 });
 
 export const loginResponseSchema = z.object({

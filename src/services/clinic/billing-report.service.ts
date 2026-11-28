@@ -1,3 +1,4 @@
+import { hasPermission } from "../../lib/permissions.ts";
 import type { StaffRecord } from "../../domain.ts";
 import { clinicOf } from "../../lib/access.ts";
 import { addDays, isValidIsoDate } from "../../lib/dates.ts";
@@ -16,6 +17,8 @@ export type BillingFilters = {
   status?: "paid" | "pending" | "free" | null;
   mode?: Mode | null;
   source?: "whatsapp" | "walkin" | "web" | null;
+  /** What happened to the visit: seen, missed, cancelled, or still booked / in the clinic. */
+  visit?: "done" | "no_show" | "cancelled" | "open" | null;
 };
 
 const daysBetween = (from: string, to: string) => Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000);
@@ -29,7 +32,9 @@ export function createBillingReportService() {
   return {
     async report(staff: StaffRecord, filters: BillingFilters) {
       const clinicId = clinicOf(staff);
-      if (staff.role !== "owner" && staff.role !== "doctor") throw new AppError(403, "Billing is for the clinic owner and doctors");
+      // Reception sees the clinic's billing only when the owner gave it Billing.
+      const receptionAllowed = staff.role === "receptionist" && hasPermission(staff, "billing");
+      if (staff.role !== "owner" && staff.role !== "doctor" && !receptionAllowed) throw new AppError(403, "Billing is for the clinic owner and doctors");
       if (staff.role === "doctor" && !staff.doctorId) throw new AppError(403, "This login is not linked to a doctor");
       const { from, to } = filters;
       if (!isValidIsoDate(from) || !isValidIsoDate(to) || from > to) throw new AppError(400, "Choose a valid date range");
@@ -44,6 +49,7 @@ export function createBillingReportService() {
           (!doctorId || row.doctorId === doctorId) &&
           (!filters.status || row.paymentStatus === filters.status) &&
           (!filters.source || row.source === filters.source) &&
+          (!filters.visit || (filters.visit === "open" ? !["done", "no_show", "cancelled"].includes(row.status) : row.status === filters.visit)) &&
           (!filters.mode || (row.paymentStatus === "paid" && modeOf(row) === filters.mode)),
       );
 

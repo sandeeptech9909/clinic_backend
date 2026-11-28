@@ -22,6 +22,7 @@ export const prescriptionItemSchema = z.object({
 
 export const digitalRxSchema = z.object({
   rxId: z.string().optional(),
+  doseReminders: z.boolean().optional(),
   doctorId: z.string().optional(),
   doctorName: z.string().optional(),
   createdAt: z.string().optional(),
@@ -156,6 +157,7 @@ export const savePrescriptionBodySchema = z.object({
   followUpDays: z.number().int().positive().max(365).optional(),
   medicines: z.array(prescriptionItemSchema).max(30),
   language: z.enum(["en", "hi", "gu"]).optional(),
+  doseReminders: z.boolean().optional(),
 });
 
 export const appointmentItemSchema = z.object({

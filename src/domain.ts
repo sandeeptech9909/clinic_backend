@@ -70,6 +70,8 @@ export type DigitalRx = {
   instructions?: string | null;
   /** The language of the patient's dose instructions on the PDF (English is always printed too). */
   language?: RxLanguage;
+  /** The doctor asked for WhatsApp reminders at each dose time (the clinic's dose-reminder add-on). */
+  doseReminders?: boolean;
   createdAt?: string;
 };
 
@@ -81,6 +83,9 @@ export const CONSENT_VERSION = "2026-10-17";
 export function doctorNameWithoutTitle(name: string) {
   return name.replace(/^\s*dr\.?\s+/i, "").trim() || name;
 }
+
+/** The pages each role opens by default in this clinic; a missing role uses ClinicTurn's defaults. */
+export type RoleAccess = { receptionist?: string[] | null; doctor?: string[] | null };
 
 export type StaffRecord = {
   id: string;
@@ -101,6 +106,10 @@ export type StaffRecord = {
    * Set when the login is read; never stored.
    */
   soloDesk?: boolean;
+  /** Pages the owner gave this reception or doctor login (lib/permissions.ts). Null: the role's defaults. */
+  permissions?: string[] | null;
+  /** The clinic's own defaults per role (Settings → Roles & access), read with the login. */
+  roleAccess?: RoleAccess | null;
 };
 
 /** Owner, reception, or a doctor running the clinic alone (no reception login, the only doctor). */
@@ -368,6 +377,8 @@ export const AUTOMATION_KEYS = [
   "noShowRebook",
   "refillReminders",
   "chronicRecalls",
+  /** Paid add-on: the patient's medicine times on WhatsApp, for prescriptions the doctor ticks. */
+  "doseReminders",
   "paymentReminder",
   "paymentReceipt",
   "dailySummary",
@@ -379,9 +390,11 @@ export const AUTOMATION_KEYS = [
 
 export type ClinicAutomation = Record<(typeof AUTOMATION_KEYS)[number], boolean>;
 
-export const DEFAULT_AUTOMATION: ClinicAutomation = Object.fromEntries(
-  AUTOMATION_KEYS.map((key) => [key, true]),
-) as ClinicAutomation;
+/** Sent unless switched off, except dose reminders: several messages a day, so the owner opts in. */
+export const DEFAULT_AUTOMATION: ClinicAutomation = {
+  ...(Object.fromEntries(AUTOMATION_KEYS.map((key) => [key, true])) as ClinicAutomation),
+  doseReminders: false,
+};
 
 /**
  * Starter's fixed set: the messages every visit needs, from booking to prescription. A Starter
@@ -406,6 +419,7 @@ export const STARTER_AUTOMATION: ClinicAutomation = {
   noShowRebook: false,
   refillReminders: false,
   chronicRecalls: false,
+  doseReminders: false,
   weeklyReport: false,
   doctorBrief: false,
   longWaitAlert: false,

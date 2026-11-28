@@ -8,6 +8,7 @@ import type {
   ClinicStatus,
   ClinicSubscriptionStatus,
   ClinicAutomation,
+  RoleAccess,
 } from "../domain.ts";
 import { effectiveAutomation, type ClinicSeatOverrides, type SeatCounts } from "../domain.ts";
 
@@ -128,6 +129,8 @@ export type ClinicRecord = {
   facilities: string | null;
   /** Specialty tools the owner chose; null follows the clinic's specialties. */
   careTools: string[] | null;
+  /** Pages each role opens by default here (Settings → Roles & access). */
+  roleAccess: RoleAccess | null;
   emergencyPhone: string | null;
   whatsappChannelType: WhatsAppChannelType;
   whatsappPhoneNumberId: string | null;
@@ -226,6 +229,7 @@ type ClinicDoc = {
   clinicHoursConfigured?: boolean;
   facilities?: string | null;
   careTools?: string[] | null;
+  roleAccess?: RoleAccess | null;
   emergencyPhone?: string | null;
   whatsappChannelType?: WhatsAppChannelType;
   whatsappPhoneNumberId?: string | null;
@@ -388,6 +392,7 @@ function mapClinic(row: ClinicDoc): ClinicRecord {
     clinicHoursConfigured: Boolean(row.clinicHoursConfigured),
     facilities: row.facilities ?? null,
     careTools: Array.isArray(row.careTools) ? row.careTools : null,
+    roleAccess: row.roleAccess && typeof row.roleAccess === "object" ? row.roleAccess : null,
     emergencyPhone: row.emergencyPhone ?? null,
     whatsappChannelType: row.whatsappChannelType || "shared",
     whatsappPhoneNumberId: row.whatsappPhoneNumberId ?? null,
@@ -517,6 +522,7 @@ export async function insertClinic(input: {
   clinicCloseTime?: string;
   facilities?: string | null;
   careTools?: string[] | null;
+  roleAccess?: RoleAccess | null;
   emergencyPhone?: string | null;
   whatsappChannelType?: WhatsAppChannelType;
   whatsappPhoneNumberId?: string | null;
@@ -677,6 +683,7 @@ export async function updateClinic(
     clinicHoursConfigured?: boolean;
     facilities?: string | null;
   careTools?: string[] | null;
+  roleAccess?: RoleAccess | null;
     emergencyPhone?: string | null;
     whatsappChannelType?: WhatsAppChannelType;
     whatsappPhoneNumberId?: string | null;
@@ -748,6 +755,7 @@ export async function updateClinic(
   if (input.clinicHoursConfigured !== undefined) updateFields.clinicHoursConfigured = input.clinicHoursConfigured;
   if (input.facilities !== undefined) updateFields.facilities = input.facilities;
   if (input.careTools !== undefined) updateFields.careTools = input.careTools;
+  if (input.roleAccess !== undefined) updateFields.roleAccess = input.roleAccess;
   if (input.emergencyPhone !== undefined) updateFields.emergencyPhone = input.emergencyPhone;
   if (input.whatsappChannelType !== undefined) updateFields.whatsappChannelType = input.whatsappChannelType;
   if (input.whatsappPhoneNumberId !== undefined) updateFields.whatsappPhoneNumberId = input.whatsappPhoneNumberId;

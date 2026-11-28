@@ -1,8 +1,11 @@
+import { recordedWrite } from "../lib/activity.ts";
+import { writeAudit } from "../repositories/audit.repository.ts";
+import { hasPermission, permissionsForRoute } from "../lib/permissions.ts";
 import { AppError } from "../lib/errors.ts";
 import { registerFeedbackRoutes } from "./clinic/feedback.route.ts";
 import { createFeedbackService } from "../services/clinic/feedback.service.ts";
 import { registerRxTemplateRoutes } from "./clinic/rx-template.route.ts";
-import { registerCareRoutes, registerClinicOpsRoutes, registerSignupPhoneRoutes } from "./clinic/care.route.ts";
+import { registerCareRoutes, registerClinicOpsRoutes, registerInsightRoutes, registerSignupPhoneRoutes } from "./clinic/care.route.ts";
 import { createSignupPhoneService } from "../services/clinic/signup-phone.service.ts";
 import { createCareService } from "../services/clinic/care.service.ts";
 import { createClinicOpsService } from "../services/clinic/clinic-ops.service.ts";
@@ -113,6 +116,49 @@ export function registerApiRoutes(app: AppInstance, services: Services) {
     if (staff.role === "collector") throw new AppError(403, "Collector logins open only the collections screen.");
     return staff;
   };
+  // Every desk change goes into the owner's activity log once it succeeds: who, what, and on which
+  // visit or patient. Recorded here, so no service has to remember it. A failed log never fails the request.
+  app.addHook("onResponse", async (request, reply) => {
+    if (request.method === "GET" || reply.statusCode >= 400) return;
+    const write = recordedWrite(request.method, request.routeOptions.url);
+    if (!write || !request.headers.authorization) return;
+    try {
+      const staff = await services.auth.requireStaff(request.headers.authorization);
+      if (!staff.clinicId || staff.role === "superadmin") return;
+      const params = (request.params ?? {}) as Record<string, string>;
+      const body = (request.body && typeof request.body === "object" ? request.body : null) as Record<string, unknown> | null;
+      await writeAudit({
+        clinicId: staff.clinicId,
+        actor: staff.id,
+        action: write.action,
+        entity: write.entity,
+        entityId: write.idParam ? (params[write.idParam] ?? null) : write.entity === "clinic" ? staff.clinicId : null,
+        detail: write.detail ? write.detail(body) : null,
+      });
+    } catch (error) {
+      request.log.warn({ err: error }, "activity log write failed");
+    }
+  });
+
+  // Pages the owner switched off for a reception or doctor login are closed here, before any route
+  // runs, not only hidden in the menu. The login check is cached, so this costs no extra lookups.
+  app.addHook("preHandler", async (request) => {
+    const needed = permissionsForRoute(request.routeOptions.url);
+    if (!needed) return;
+    const header = request.headers.authorization ?? (typeof request.headers.cookie === "string" ? request.headers.cookie : undefined);
+    if (!header) return; // The route's own sign-in check answers 401.
+    let staff;
+    try {
+      staff = await services.auth.requireStaff(header);
+    } catch {
+      return; // Same: let the route answer for a bad or expired login.
+    }
+    if (staff.role !== "receptionist" && staff.role !== "doctor") return;
+    if (!needed.some((permission) => hasPermission(staff, permission))) {
+      throw new AppError(403, "The clinic owner has not given you access to this.");
+    }
+  });
+
   const adminClinicService = createAdminClinicService(services.doctors);
   const adminAccountService = createAdminAccountService();
 
@@ -201,6 +247,7 @@ export function registerApiRoutes(app: AppInstance, services: Services) {
   registerRxTemplateRoutes(app, createRxTemplateService(), actor);
   registerCareRoutes(app, createCareService(), actor);
   registerClinicOpsRoutes(app, createClinicOpsService(), actor);
+  registerInsightRoutes(app, services.notifications, actor);
   registerFeedbackRoutes(app, createFeedbackService(), actor);
   registerSyncRoutes(app, anyActor);
   registerClientErrorRoutes(app, actor);

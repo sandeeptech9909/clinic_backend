@@ -193,6 +193,9 @@ async function ensureIndexes() {
   await collection<Document & { _id: string }>("consent_log").createIndex({ clinicId: 1, patientId: 1, createdAt: 1 });
   await collection<Document & { _id: string }>("consent_log").createIndex({ clinicId: 1, phoneLast4: 1 });
   await collection<Document & { _id: string }>("audits").createIndex({ clinicId: 1, entity: 1, entityId: 1, createdAt: -1 });
+  // The owner's activity log: a clinic's newest entries, by person or kind of action.
+  await collection<Document & { _id: string }>("audits").createIndex({ clinicId: 1, createdAt: -1 });
+  await collection<Document & { _id: string }>("audits").createIndex({ clinicId: 1, actor: 1, createdAt: -1 });
   const db = collection<Document & { _id: string }>("clinics");
   await db.createIndex({ slug: 1 }, { unique: true });
   await collection<Document & { _id: string }>("staff").createIndex({ emailKey: 1 }, { unique: true });

@@ -899,6 +899,27 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
     usedIn: "Chronic recall cron",
   },
   {
+    name: "medicine_dose_reminder",
+    switchKey: "doseReminders",
+    category: "UTILITY",
+    // States the doctor's own instructions from the patient's visit, so it stays UTILITY.
+    body: [
+      "*Medicine reminder*",
+      "",
+      "Hello {{1}},",
+      "It is time for your {{2}} medicines prescribed by Dr. {{3}}:",
+      "{{4}}",
+      "",
+      "Reply STOP to end these reminders.",
+    ].join("\n"),
+    examples: ["Asha", "morning", "Mehta", "Paracetamol 650 (1, after food); Pan 40 (1, before food)"],
+    outreach: false,
+    mustHave: false,
+    trigger: "Each dose time of a prescription the doctor ticked for reminders (paid add-on)",
+    group: "after_visit",
+    usedIn: "Dose reminder cron",
+  },
+  {
     name: "doctor_brief",
     switchKey: "doctorBrief",
     category: "UTILITY",
@@ -1184,6 +1205,7 @@ const CLINIC_ONLY_TEMPLATES = new Set([
   "follow_up_recall",
   "refill_reminder",
   "chronic_recall",
+  "medicine_dose_reminder",
   "doctor_brief",
 ]);
 

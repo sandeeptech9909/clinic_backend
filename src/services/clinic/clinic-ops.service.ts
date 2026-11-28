@@ -32,6 +32,10 @@ import {
 import { findClinicById, updateClinic } from "../../repositories/clinic.repository.ts";
 import { findPatient } from "../../repositories/patient.repository.ts";
 import { listClinicStaff } from "../../repositories/staff.repository.ts";
+import { listDoctors, listSchedules } from "../../repositories/doctor.repository.ts";
+import { clinicOpenWindowsForDate } from "./booking.service.ts";
+import { monthReport, salaryFor, weekdayOfIso, workingDaysInMonth, type DayRecord, type Shift } from "../../lib/attendance-rules.ts";
+import { renderSalarySlipPdf } from "./salary-slip-pdf.service.ts";
 
 const PAY_MODES = ["cash", "upi", "card", "other"] as const;
 type PayMode = (typeof PAY_MODES)[number];
@@ -91,6 +95,83 @@ function stockView(item: StockItem, today: string) {
  * The clinic's business side beyond the visit fee: packages and memberships (a family health card),
  * the medicine stock at the clinic's own counter, and who came to work.
  */
+/** "2026-11-28T03:40:00Z" → "09:10" on the clinic's clock. */
+function clinicClock(iso: string | null, timeZone: string) {
+  if (!iso) return null;
+  return new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone }).format(new Date(iso));
+}
+
+const minutesToClock = (minutes: number) => `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
+
+/**
+ * Everyone's (or one person's) month: doctors work their weekly hours; reception works the shift
+ * and days saved on their details, or the clinic's open hours when none are saved.
+ */
+async function attendanceReports(clinicId: string, month: string, today: string, onlyStaffId: string | null) {
+  const clinic = await findClinicById(clinicId);
+  if (!clinic) throw new AppError(404, "Clinic not found");
+  const timeZone = clinic.timezone || "Asia/Kolkata";
+  const from = `${month}-01`;
+  const to = addDays(addDays(from, 32).slice(0, 7) + "-01", -1);
+  const allRows = await listAttendance(clinicId, from, to);
+  const people = (await listClinicStaff(clinicId)).filter(
+    (person) => (person.role === "receptionist" || person.role === "doctor" || person.role === "collector") && (!onlyStaffId || person.id === onlyStaffId),
+  );
+  const doctors = await listDoctors(clinicId);
+  const closed = (date: string) => clinicOpenWindowsForDate(clinic, date) === "closed";
+  const clinicHours = (date: string): Shift => {
+    const windows = clinicOpenWindowsForDate(clinic, date);
+    if (windows === "closed") return null;
+    if (windows === "open24") return { start: "00:00", end: "23:59" };
+    if (windows.length === 0) return null;
+    return { start: minutesToClock(Math.min(...windows.map((w) => w.open))), end: minutesToClock(Math.max(...windows.map((w) => w.close))) };
+  };
+  const reports = [];
+  for (const person of people) {
+    const doctor = person.role === "doctor" ? doctors.find((row) => row.staffId === person.id) : undefined;
+    const schedules = doctor ? await listSchedules(doctor.id) : [];
+    const profile = person.profile ?? null;
+    const shiftFor = (date: string): Shift => {
+      const weekday = weekdayOfIso(date);
+      if (person.role === "doctor") {
+        const rows = schedules.filter((row) => row.weekday === weekday);
+        if (!rows.length) return null;
+        return { start: rows.map((row) => row.startTime).sort()[0]!, end: rows.map((row) => row.endTime).sort().at(-1)! };
+      }
+      if (profile?.workDays && !profile.workDays.includes(weekday)) return null;
+      if (profile?.shiftStart && profile.shiftEnd) return closed(date) ? null : { start: profile.shiftStart, end: profile.shiftEnd };
+      return clinicHours(date);
+    };
+    const records: DayRecord[] = allRows
+      .filter((row) => row.staffId === person.id)
+      .map((row) => ({ date: row.date, inTime: clinicClock(row.inAt, timeZone), outTime: clinicClock(row.outAt, timeZone), mark: row.mark, note: row.note }));
+    // Without a joining date, count from the day the login was made.
+    const joinedOn = profile?.joinedOn ?? person.createdAt?.slice(0, 10) ?? null;
+    const { days, summary } = monthReport({ month, today, records, shiftFor, closed, joinedOn, missingIsAbsent: person.role !== "doctor" });
+    const workingDays = workingDaysInMonth(month, (date) => (joinedOn && date < joinedOn ? null : shiftFor(date)), closed);
+    const idLine = profile?.idProofType && profile.idProofNumber ? `${profile.idProofType === "aadhaar" ? "Aadhaar" : profile.idProofType.toUpperCase()} ${profile.idProofNumber}` : null;
+    reports.push({
+      staffId: person.id,
+      name: person.name,
+      role: person.role,
+      email: person.email,
+      mobile: profile?.mobile ?? null,
+      joinedOn,
+      idLine,
+      shiftLabel: person.role === "doctor" ? "Weekly hours" : profile?.shiftStart && profile.shiftEnd ? `${profile.shiftStart}–${profile.shiftEnd}` : "Clinic hours",
+      summary,
+      days,
+      today: days.find((day) => day.date === today) ?? null,
+      pay: profile?.salary ? salaryFor(profile.salary, workingDays, summary) : null,
+      // Older screens read these three.
+      present: summary.present + summary.half / 2,
+      leave: summary.leave,
+      absent: summary.absent,
+    });
+  }
+  return { reports, rows: allRows };
+}
+
 export function createClinicOpsService() {
   return {
     /** The owner picks the specialty tools; null goes back to what the specialties suggest. */
@@ -318,32 +399,42 @@ export function createClinicOpsService() {
 
     // --- Attendance ---------------------------------------------------------------------------
 
+    /**
+     * The month's attendance against each person's shift: late, early, half days, leave and
+     * days missed, hours, and (owner only) the month's pay. Everyone else sees only their own.
+     */
     async attendance(staff: StaffRecord, month?: string) {
       const clinicId = assertStaff(staff);
       const today = await todayFor(clinicId);
       const monthKey = month && /^\d{4}-\d{2}$/.test(month) ? month : today.slice(0, 7);
-      const from = `${monthKey}-01`;
-      const to = addDays(addDays(from, 32).slice(0, 7) + "-01", -1);
-      const rows = await listAttendance(clinicId, from, to);
-      const mine = await findAttendance(clinicId, staff.id, today);
+      const { reports, rows } = await attendanceReports(clinicId, monthKey, today, staff.role === "owner" ? null : staff.id);
+      const mine = rows.find((row) => row.staffId === staff.id && row.date === today) ?? null;
       if (staff.role !== "owner") {
-        return { today, month: monthKey, me: mine ?? null, people: [], days: rows.filter((row) => row.staffId === staff.id) };
+        const own = reports[0] ?? null;
+        return { today, month: monthKey, me: mine, people: [], days: rows, report: own ? { ...own, pay: null } : null };
       }
-      const people = (await listClinicStaff(clinicId))
-        .filter((person) => person.role !== "superadmin")
-        .map((person) => {
-          const own = rows.filter((row) => row.staffId === person.id);
-          return {
-            staffId: person.id,
-            name: person.name,
-            role: person.role,
-            present: own.filter((row) => row.mark === "present").length + own.filter((row) => row.mark === "half").length / 2,
-            leave: own.filter((row) => row.mark === "leave").length,
-            absent: own.filter((row) => row.mark === "absent").length,
-            today: own.find((row) => row.date === today) ?? null,
-          };
-        });
-      return { today, month: monthKey, me: mine ?? null, people, days: rows };
+      return { today, month: monthKey, me: mine, people: reports, days: rows, report: null };
+    },
+
+    /** Owner only: one person's salary slip for a month, as a PDF. */
+    async salarySlip(staff: StaffRecord, staffId: string, month: string) {
+      const clinicId = assertOwner(staff);
+      if (!/^\d{4}-\d{2}$/.test(month)) throw new AppError(400, "Choose a month");
+      const today = await todayFor(clinicId);
+      const { reports } = await attendanceReports(clinicId, month, today, staffId);
+      const report = reports[0];
+      if (!report) throw new AppError(404, "Staff member not found");
+      if (!report.pay) throw new AppError(400, "Add their monthly salary in Reception → Edit first.");
+      const clinic = (await findClinicById(clinicId))!;
+      const bytes = await renderSalarySlipPdf({
+        clinic,
+        person: { name: report.name, role: report.role, email: report.email, mobile: report.mobile, joinedOn: report.joinedOn, idLine: report.idLine },
+        month,
+        summary: report.summary,
+        pay: report.pay,
+        generatedOn: new Date(`${today}T00:00:00Z`).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" }),
+      });
+      return { bytes, fileName: `salary-slip-${report.name.replace(/[^a-z0-9]+/gi, "-").toLowerCase()}-${month}.pdf` };
     },
 
     /** Everyone taps In when they arrive and Out when they leave; the time is the server's. */

@@ -13,6 +13,8 @@ export function createUploadController(uploads: UploadService, actor: ActorFn) {
       uploads.clinicBanner(await actor(header), body.data),
     uploadDoctorPhoto: async (header: string | undefined, doctorId: string, body: { data: string; mimeType?: string }) =>
       uploads.doctorPhoto(await actor(header), doctorId, body.data),
+    uploadStaffPhoto: async (header: string | undefined, staffId: string, body: { data: string; mimeType?: string }) =>
+      uploads.staffPhoto(await actor(header), staffId, body.data),
     presign: async (header: string | undefined, body: { target: UploadTarget; doctorId?: string; extension?: string }) =>
       uploads.presign(await actor(header), body),
   };

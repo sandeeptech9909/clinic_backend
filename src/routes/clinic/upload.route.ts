@@ -76,6 +76,20 @@ export function registerUploadRoutes(app: AppInstance, controller: UploadControl
       controller.uploadDoctorPhoto(request.headers.authorization, request.params.doctorId, request.body),
   );
 
+  // A reception login's photo (owner only).
+  app.post(
+    "/staff/:staffId/photo",
+    {
+      bodyLimit: UPLOAD_BODY_LIMIT,
+      schema: {
+        params: z.object({ staffId: z.string().max(64) }),
+        body: z.object({ data: z.string().min(10).max(8_000_000), mimeType: z.string().max(100).optional() }),
+        response: { 200: z.object({ url: z.string(), key: z.string(), ok: z.literal(true) }) },
+      },
+    },
+    async (request) => controller.uploadStaffPhoto(request.headers.authorization, request.params.staffId, request.body),
+  );
+
   // Get Presigned Direct Upload URL (Direct from browser to Cloudflare R2)
   app.post(
     "/upload/presign",

@@ -1,3 +1,4 @@
+import { effectivePermissions } from "../../lib/permissions.ts";
 import { isSharedWhatsAppPhone, ownLineLive } from "../../lib/whatsapp-line.ts";
 import { signupPhoneRequired, signupPhoneVerified } from "./signup-phone.service.ts";
 import { emailProblem, isGoogleMapsLink, nameProblem } from "../../lib/signup-checks.ts";
@@ -157,7 +158,9 @@ export function createAuthService(secret: string) {
           throw new AppError(403, "Collector logins are for labs with home collection.");
         }
         if (staff.role === "collector" && clinic) await assertCollectorSeat(clinic);
-        if (staff.role === "doctor") return { ...staff, soloDesk: await runsDeskAlone(clinic.id) };
+        // The clinic's own role defaults travel with the login, so every check uses them.
+        if (staff.role === "doctor") return { ...staff, roleAccess: clinic.roleAccess, soloDesk: await runsDeskAlone(clinic.id) };
+        if (staff.role === "receptionist") return { ...staff, roleAccess: clinic.roleAccess };
       }
       return staff;
   }
@@ -1309,6 +1312,8 @@ export function publicStaff(staff: StaffRecord) {
     clinicId: staff.clinicId,
     doctorId: staff.doctorId,
     soloDesk: staff.soloDesk === true,
+    // What the menu shows and the API lets through; null for the owner (everything).
+    permissions: effectivePermissions(staff),
   };
 }
 
@@ -1340,7 +1345,8 @@ async function assertCollectorSeat(clinic: { id: string; orgId?: string | null; 
 }
 
 /** One active doctor and no reception login: that doctor runs the desk too. */
-async function runsDeskAlone(clinicId: string) {
+/** A doctor with no reception login who is the clinic's only active doctor also runs the desk. */
+export async function runsDeskAlone(clinicId: string) {
   const reception = (await listClinicStaff(clinicId)).some((person) => person.role === "receptionist");
   if (reception) return false;
   return (await listDoctors(clinicId)).filter((doctor) => doctor.isActive).length === 1;

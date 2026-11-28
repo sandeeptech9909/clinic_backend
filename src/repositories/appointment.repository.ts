@@ -122,6 +122,8 @@ type AppointmentDoc = {
   rescheduledToToken?: number | null;
   refillDueDate?: string | null;
   refillStatus?: "pending" | "sent" | null;
+  /** Dose reminders already sent for this prescription: "2026-11-28:morning". */
+  doseSent?: string[];
   patientReply?: PatientReply | null;
   patientReplyAt?: string | null;
   /** The patient booked it themselves on the booking page (not the desk). */
@@ -1064,4 +1066,24 @@ export async function listMedicalVisits(clinicId: string, patientId: string, lim
     rx: row.digitalRx ?? null,
     notes: row.clinicalNotes ?? null,
   }));
+}
+
+/** Finished visits since `fromDate` whose prescription asked for WhatsApp dose reminders. */
+export async function listDoseReminderVisits(clinicId: string, fromDate: string) {
+  const rows = await collection<AppointmentDoc>("appointments")
+    .find({ clinicId, status: "done", visitDate: { $gte: fromDate }, "digitalRx.doseReminders": true, deletedAt: null }, mongoOptions())
+    .limit(2000)
+    .toArray();
+  const sent = new Map(rows.map((row) => [row._id, row.doseSent ?? []]));
+  return (await hydrate(rows)).map((visit) => ({ ...visit, doseSent: sent.get(visit.id) ?? [] }));
+}
+
+/** Takes one dose slot for sending; false when another run already took it. */
+export async function claimDoseSlot(appointmentId: string, key: string) {
+  const result = await collection<AppointmentDoc>("appointments").updateOne(
+    { _id: appointmentId, doseSent: { $ne: key } },
+    { $push: { doseSent: { $each: [key], $slice: -200 } } },
+    mongoOptions(),
+  );
+  return result.modifiedCount > 0;
 }

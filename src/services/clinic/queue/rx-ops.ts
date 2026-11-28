@@ -8,6 +8,7 @@ import { findClinicById } from "../../../repositories/clinic.repository.ts";
 import { findDoctor } from "../../../repositories/doctor.repository.ts";
 import { findPatient } from "../../../repositories/patient.repository.ts";
 import { renderPrescriptionPdf } from "../rx-pdf.service.ts";
+import { dosePlan } from "../../../lib/dose-schedule.ts";
 import { MIN_REFILL_COURSE_DAYS, REFILL_LEAD_DAYS, doctorForStaff, type QueueContext } from "./shared.ts";
 
 /** Prescriptions: saving the doctor's Rx (with refill and follow-up reminders) and the patient's PDF. */
@@ -23,6 +24,7 @@ export function createRxOps(ctx: QueueContext) {
         followUpDays?: number;
         medicines: PrescriptionItem[];
         language?: RxLanguage;
+        doseReminders?: boolean;
       },
     ) {
       // A prescription carries the doctor's name, so reception may print one but never write it.
@@ -48,6 +50,8 @@ export function createRxOps(ctx: QueueContext) {
         followUpDays: rxInput.followUpDays,
         medicines: rxInput.medicines,
         ...(rxInput.language && rxInput.language !== "en" ? { language: rxInput.language } : {}),
+        // Only when the clinic has the add-on and at least one medicine has clear dose times.
+        ...(rxInput.doseReminders && rxClinic?.automation.doseReminders && dosePlan(rxInput).rows.length > 0 ? { doseReminders: true } : {}),
       };
 
       await savePrescription(appointment.id, rx);

@@ -2,6 +2,7 @@ import { collection, mongoOptions } from "../db/database.ts";
 import { forgetCachedLogins } from "../lib/login-cache.ts";
 import type { Role } from "../domain.ts";
 import type { StaffRecord } from "../domain.ts";
+import type { StaffProfile } from "../lib/staff-profile.ts";
 
 type StaffDoc = {
   _id: string;
@@ -15,6 +16,10 @@ type StaffDoc = {
   deletedAt?: string | null;
   /** When the login was made. Older rows have none. */
   createdAt?: string;
+  /** Pages the owner gave this login; missing or null uses the role's defaults. */
+  permissions?: string[] | null;
+  /** Reception details the owner keeps (mobile, address, ID, joining, shift, pay). */
+  profile?: StaffProfile | null;
 };
 
 type DoctorLink = { _id: string; staffId: string | null };
@@ -32,7 +37,14 @@ async function mapStaff(row: StaffDoc): Promise<StaffRecord> {
     passwordSet: row.passwordSet !== false,
     doctorId: doctor?._id ?? null,
     deletedAt: row.deletedAt ?? null,
+    permissions: Array.isArray(row.permissions) ? row.permissions : null,
   };
+}
+
+/** The owner's choice of pages for a login (null goes back to the role's defaults). Applies at once. */
+export async function setStaffPermissions(staffId: string, permissions: string[] | null) {
+  forgetCachedLogins(staffId);
+  await collection<StaffDoc>("staff").updateOne({ _id: staffId, deletedAt: null }, { $set: { permissions } }, mongoOptions());
 }
 
 export async function findStaffByEmail(
@@ -88,6 +100,7 @@ export async function insertStaff(input: {
   email: string;
   passwordHash: string;
   passwordSet?: boolean;
+  profile?: StaffProfile | null;
 }) {
   const email = input.email.trim().toLowerCase();
   await collection<StaffDoc & { emailKey: string }>("staff").insertOne(
@@ -103,6 +116,7 @@ export async function insertStaff(input: {
       passwordSet: input.passwordSet !== false,
       tokenVersion: 0,
       createdAt: new Date().toISOString(),
+      ...(input.profile ? { profile: input.profile } : {}),
     },
     mongoOptions(),
   );
@@ -148,6 +162,9 @@ export async function listClinicStaff(clinicId: string) {
     role: row.role,
     /** False until an invited or newly registered owner chooses their password. */
     passwordSet: row.passwordSet !== false,
+    permissions: Array.isArray(row.permissions) ? row.permissions : null,
+    profile: row.profile ?? null,
+    createdAt: row.createdAt ?? null,
   }));
 }
 
@@ -177,3 +194,23 @@ export async function listOwners() {
   }));
 }
 
+
+/** The owner's edit of a reception login: name, sign-in email and details. Signs them in again on an email change. */
+export async function updateStaffDetails(staffId: string, input: { name: string; email: string; profile: StaffProfile }) {
+  forgetCachedLogins(staffId);
+  const email = input.email.trim().toLowerCase();
+  const before = await collection<StaffDoc>("staff").findOne({ _id: staffId }, mongoOptions());
+  await collection<StaffDoc & { emailKey: string }>("staff").updateOne(
+    { _id: staffId, deletedAt: null },
+    {
+      $set: { name: input.name.trim(), email, emailKey: email, profile: input.profile },
+      ...(before && before.email !== email ? { $inc: { tokenVersion: 1 } } : {}),
+    },
+    mongoOptions(),
+  );
+}
+
+export async function setStaffPhoto(staffId: string, photoUrl: string) {
+  const result = await collection<StaffDoc>("staff").updateOne({ _id: staffId, deletedAt: null, profile: { $type: "object" } } as never, { $set: { "profile.photoUrl": photoUrl } } as never, mongoOptions());
+  return result.matchedCount > 0;
+}
