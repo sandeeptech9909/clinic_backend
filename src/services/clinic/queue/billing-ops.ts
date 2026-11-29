@@ -7,6 +7,7 @@ import { readInvoiceToken } from "../../../lib/invoice-link.ts";
 import { findAppointment, findAppointmentById, updateBillingLines, setCreditNoteDocumentId, updatePayment, type BillingLine } from "../../../repositories/appointment.repository.ts";
 import { writeAudit } from "../../../repositories/audit.repository.ts";
 import { findClinicById } from "../../../repositories/clinic.repository.ts";
+import { afterVisitChanged } from "../after-visit.ts";
 import { clearAdvancePaymentReceipt } from "../../../repositories/message.repository.ts";
 import { collection } from "../../../db/database.ts";
 import { assertDesk, assertDeskPaymentMode, buildInvoicePdf, doctorForStaff, issueCreditNoteForRefund, latestOutboundDelivery, paymentReminderSent, receiptSent, refundMoneyOnVisit, type QueueContext } from "./shared.ts";
@@ -55,7 +56,9 @@ export function createBillingOps(ctx: QueueContext) {
         throw new AppError(409, "Payment reminders are switched off in Settings → Messages.");
       }
 
-      let payHint = "at the desk (cash or UPI)";
+      // No online link or UPI: the desk. Reads as "How to pay: at the clinic desk (cash or UPI)".
+      const AT_DESK = "at the clinic desk (cash or UPI)";
+      let payHint = AT_DESK;
       if (clinic && planLimitsFor(clinic).allowDeskUpi) {
         const { createVisitPaymentLink, clinicHasRazorpay } = await import("../clinic-razorpay.service.ts");
         if (clinicHasRazorpay(clinic)) {
@@ -69,7 +72,7 @@ export function createBillingOps(ctx: QueueContext) {
           });
           if (link) payHint = link;
         }
-        if (payHint === "at the desk (cash or UPI)" && clinic.deskUpiVpa) {
+        if (payHint === AT_DESK && clinic.deskUpiVpa) {
           payHint = `UPI ${clinic.deskUpiVpa} (₹${amount.toLocaleString("en-IN")})`;
         }
       }
@@ -195,21 +198,8 @@ export function createBillingOps(ctx: QueueContext) {
       ) {
         try {
           await clearAdvancePaymentReceipt(appointment.id);
-          const fee = payment.consultationFee ?? appointment.consultationFee ?? 0;
-          await notifications.queueTemplate({
-            clinicId: payClinic.id,
-            appointmentId: appointment.id,
-            template: "payment_receipt",
-            to: appointment.patientPhone,
-            params: [
-              appointment.patientName.split(" ")[0] ?? appointment.patientName,
-              fee > 0 ? `₹${Math.round(fee).toLocaleString("en-IN")}` : "Free",
-              payClinic.name,
-              String(appointment.tokenNo),
-              options.invoiceLink(appointment.id),
-            ],
-          });
-          await notifications.deliverQueued(payClinic.id);
+          // The bill goes with the prescription as one message when both are ready (after-visit.ts).
+          await afterVisitChanged(notifications, payClinic.id, appointment.id);
         } catch {
           // Payment is saved; WhatsApp failure must not undo the desk action.
         }

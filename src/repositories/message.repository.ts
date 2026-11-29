@@ -6,6 +6,7 @@ import { logicalTemplateName, resolveTemplateName, templateNameFamily } from "..
 /** Once-per-appointment logical templates. Live / *_pro / aliases share one lock via family. */
 const IDEMPOTENT_LOGICAL = new Set([
   "visit_booked",
+  "walkin_token",
   "reminder_tomorrow",
   "reminder_today",
   "turn_alert",
@@ -13,6 +14,7 @@ const IDEMPOTENT_LOGICAL = new Set([
   "nps_feedback",
   "chamber_refer",
   "prescription_summary",
+  "visit_summary",
   "follow_up_recall",
   "no_show_rebook",
   "refill_reminder",

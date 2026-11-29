@@ -2,6 +2,9 @@ import type { StaffRecord } from "../../domain.ts";
 import { clinicOf } from "../../lib/access.ts";
 import { AI_COSTS, aiProviderIssue, aiStatus, aiUsageSince, creditsForCost, monthlyBudgetUsd, refreshAiSpend } from "../../lib/ai/access.ts";
 import { AI_TEXT_MODEL, AI_VISION_MODEL } from "../../lib/ai/claude.ts";
+import { AI_PACKS, AI_PACK_VALID_DAYS } from "../../lib/ai/packs.ts";
+import { changeAiBalance, listAiLedger } from "../../repositories/ai-credit.repository.ts";
+import { createAiPackPaymentLink, onlinePaymentAvailable } from "./payment.service.ts";
 import { AppError } from "../../lib/errors.ts";
 import { writeAudit } from "../../repositories/audit.repository.ts";
 import { findClinicById, updateClinic } from "../../repositories/clinic.repository.ts";
@@ -31,6 +34,10 @@ export function createAiAddonService() {
       costs: AI_COSTS,
       limits: { messagesPerPatientPerDay: AI_MESSAGES_PER_PATIENT_PER_DAY },
       last30Days: await aiUsageSince(clinic.id, since),
+      packs: AI_PACKS.map((pack) => ({ ...pack, bonus: "bonus" in pack ? pack.bonus : null })),
+      packValidDays: AI_PACK_VALID_DAYS,
+      canBuyOnline: onlinePaymentAvailable(clinic),
+      ledger: await listAiLedger(clinic.id),
     };
   }
 
@@ -54,6 +61,22 @@ export function createAiAddonService() {
       return view(clinicId);
     },
 
+    /** The owner buys a pack: a Razorpay page; credits arrive when the payment is confirmed. */
+    async buyPack(staff: StaffRecord, packId: string) {
+      if (staff.role !== "owner") throw new AppError(403, "Only the clinic owner can buy AI credits");
+      const pack = AI_PACKS.find((row) => row.id === packId);
+      if (!pack) throw new AppError(400, "Choose a credit pack");
+      const clinic = await findClinicById(clinicOf(staff));
+      if (!clinic) throw new AppError(404, "Clinic not found");
+      return { url: await createAiPackPaymentLink(clinic, pack, { name: staff.name, email: staff.email }) };
+    },
+
+    /** ClinicTurn admin: one clinic's AI add-on, as the owner sees it. */
+    async adminView(staff: StaffRecord, clinicId: string) {
+      if (staff.role !== "superadmin") throw new AppError(403, "Only ClinicTurn admins can see this");
+      return view(clinicId);
+    },
+
     /** ClinicTurn admin: is AI running for the server, on which models, and this month's Anthropic spend. */
     async serverStatus(staff: StaffRecord) {
       if (staff.role !== "superadmin") throw new AppError(403, "Only ClinicTurn admins can see this");
@@ -68,17 +91,26 @@ export function createAiAddonService() {
       };
     },
 
-    /** ClinicTurn admin: run the subscription until a date and/or add credits. */
-    async grant(staff: StaffRecord, clinicId: string, input: { activeUntil?: string | null; addCredits?: number }) {
+    /**
+     * ClinicTurn admin: add or take back credits and/or set the end date, for a trial, an offline
+     * payment or a correction. Every change is a line in the clinic's AI ledger.
+     */
+    async grant(staff: StaffRecord, clinicId: string, input: { activeUntil?: string | null; addCredits?: number; note?: string | null }) {
       if (staff.role !== "superadmin") throw new AppError(403, "Only ClinicTurn admins can change the AI add-on");
       const clinic = await findClinicById(clinicId);
       if (!clinic) throw new AppError(404, "Clinic not found");
-      const credits = Math.min(MAX_CREDITS, Math.max(0, clinic.ai.credits + Math.round(input.addCredits ?? 0)));
-      const activeUntil = input.activeUntil === undefined ? clinic.ai.activeUntil : input.activeUntil;
-      // Ending the subscription also switches AI off.
-      const enabled = activeUntil ? clinic.ai.enabled : false;
-      await updateClinic(clinicId, { ai: { enabled, activeUntil, credits } });
-      await writeAudit({ clinicId, actor: staff.id, action: "ai_granted", entity: "clinic", entityId: clinicId });
+      const delta = Math.round(input.addCredits ?? 0);
+      if (!delta && input.activeUntil === undefined) throw new AppError(400, "Add credits or set an end date");
+      if (clinic.ai.credits + delta > MAX_CREDITS) throw new AppError(400, "That is more credits than a clinic can hold");
+      await changeAiBalance({
+        clinicId,
+        kind: delta < 0 ? "deduct" : delta > 0 ? "grant" : "validity",
+        credits: delta,
+        activeUntil: input.activeUntil,
+        note: input.note ?? null,
+        by: staff.email || staff.name,
+      });
+      await writeAudit({ clinicId, actor: staff.id, action: "ai_granted", entity: "clinic", entityId: clinicId, detail: `credits ${delta >= 0 ? "+" : ""}${delta}` });
       return view(clinicId);
     },
   };

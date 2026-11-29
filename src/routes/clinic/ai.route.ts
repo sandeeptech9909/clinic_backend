@@ -13,13 +13,25 @@ export function registerAiRoutes(app: AppInstance, actor: ActorFn) {
   const who = (request: { headers: { authorization?: string } }) => actor(request.headers.authorization);
   app.get("/settings/ai", async (request) => ai.get(await who(request)));
   app.put("/settings/ai", { schema: { body: z.object({ enabled: z.boolean() }) } }, async (request) => ai.setEnabled(await who(request), request.body.enabled));
+  app.post("/settings/ai/payment-link", { schema: { body: z.object({ packId: z.string().max(20) }) } }, async (request) => {
+    const staff = await who(request);
+    await assertRateLimit(`ai-buy:${staff.clinicId}`, 12, 10 * 60_000);
+    return ai.buyPack(staff, request.body.packId);
+  });
   app.get("/admin/ai", async (request) => ai.serverStatus(await who(request)));
+  app.get("/admin/clinics/:clinicId/ai", { schema: { params: z.object({ clinicId: z.string().max(64) }) } }, async (request) =>
+    ai.adminView(await who(request), request.params.clinicId),
+  );
   app.post(
     "/admin/clinics/:clinicId/ai",
     {
       schema: {
         params: z.object({ clinicId: z.string().max(64) }),
-        body: z.object({ activeUntil: z.iso.datetime().nullable().optional(), addCredits: z.number().int().min(-1_000_000).max(1_000_000).optional() }),
+        body: z.object({
+          activeUntil: z.iso.datetime().nullable().optional(),
+          addCredits: z.number().int().min(-1_000_000).max(1_000_000).optional(),
+          note: z.string().max(200).nullable().optional(),
+        }),
       },
     },
     async (request) => ai.grant(await who(request), request.params.clinicId, request.body),

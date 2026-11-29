@@ -1,6 +1,6 @@
 import { cachedRead } from "../../../lib/sync-cache.ts";
 import { transaction } from "../../../db/database.ts";
-import { type ApptPriority, type ApptStatus, type PatientVitals, type StaffRecord, doctorNameWithoutTitle, planLimitsFor } from "../../../domain.ts";
+import { type ApptPriority, type ApptStatus, type PatientVitals, type StaffRecord, doctorNameWithoutTitle } from "../../../domain.ts";
 import { clinicOf } from "../../../lib/access.ts";
 import { AppError } from "../../../lib/errors.ts";
 import { assertActiveSubscription } from "../../../lib/subscription.ts";
@@ -10,7 +10,7 @@ import { countActive, countCompletedByDoctorIds, findAppointment, insertAppointm
 import { findClinicById } from "../../../repositories/clinic.repository.ts";
 import { findDoctor, findLeave, getPause, listDoctors, listSchedules, setDelay, setPause } from "../../../repositories/doctor.repository.ts";
 import { describeDay, orderedActive, queueTurnAlerts } from "../booking.service.ts";
-import { CACHE_TTL_MS, assertClinicStaff, autoCloseThrottled, doctorForStaff, tellPaused, tellResumed, toCard, transitions, turnMessagesFor, type QueueContext } from "./shared.ts";
+import { CACHE_TTL_MS, assertClinicStaff, autoCloseThrottled, doctorForStaff, reachable, tellPaused, tellResumed, toCard, transitions, turnMessagesFor, type QueueContext } from "./shared.ts";
 
 /** The live queue: the doctor's day, statuses, calling next, pauses, delays, vitals, handoffs and reminders. */
 export function createQueueOps(ctx: QueueContext) {
@@ -262,8 +262,9 @@ export function createQueueOps(ctx: QueueContext) {
             patientName: appointment.patientName,
           });
         }
-        // A patient waiting outside or in the car hears it is their turn. Sent once per visit.
-        if (status === "in_consultation" && appointment.patientPhone) {
+        // A patient waiting outside or in the car hears it is their turn. Sent once per visit. One
+        // already in the waiting room (checked in) is called in person, so gets no message.
+        if (status === "in_consultation" && appointment.patientPhone && appointment.status === "booked") {
           const doctor = await findDoctor(clinicOf(staff), appointment.doctorId);
           await notifications.queueTemplate({
             clinicId: clinicOf(staff),
@@ -277,22 +278,8 @@ export function createQueueOps(ctx: QueueContext) {
         if (status === "in_consultation" || status === "done" || status === "no_show" || status === "cancelled") {
           await queueTurnAlerts(notifications, clinicOf(staff), appointment.doctorId, appointment.visitDate);
         }
-        if (status === "done" && appointment.patientPhone) {
-          const doctor = await findDoctor(clinicOf(staff), appointment.doctorId);
-          const docName = doctor?.name ?? "Doctor";
-          const clinicRow = clinic ?? (await findClinicById(clinicOf(staff)));
-          const planLimits = planLimitsFor(clinicRow);
-          // Review / CSAT ping is Pro+ (allowGoogleReview).
-          if (planLimits.allowGoogleReview && clinicRow?.googleReviewUrl) {
-            await notifications.queueTemplate({
-              clinicId: clinicOf(staff),
-              appointmentId: appointment.id,
-              template: "nps_feedback",
-              to: appointment.patientPhone,
-              params: [appointment.patientName, doctorNameWithoutTitle(docName), clinicRow.googleReviewUrl],
-            });
-          }
-        }
+        // "How was your visit?" is not sent here: the cron sends it about 2 hours after the visit
+        // (sendFeedbackRequests), not in the same minute as the prescription and the bill.
         // Desk marked missed → rebook WhatsApp now (cron still catches auto-closed no-shows).
         if (status === "no_show" && appointment.patientPhone) {
           const clinicRow = clinic ?? (await findClinicById(clinicOf(staff)));
@@ -572,7 +559,8 @@ export function createQueueOps(ctx: QueueContext) {
       }
       const doctor = await findDoctor(clinicOf(staff), scoped);
       if (!doctor) throw new AppError(404, "Doctor not found");
-      const active = orderedActive(await listDayAppointments(scoped, today));
+      // Only those not at the clinic yet: the waiting room can see the doctor is late.
+      const active = orderedActive(await listDayAppointments(scoped, today)).filter(reachable);
       await transaction(async () => {
         await setDelay(scoped, today, minutes);
         for (const appointment of active) {

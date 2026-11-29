@@ -97,6 +97,17 @@ export async function createManualCreditPaymentLink(
   });
 }
 
+/** An AI credit pack. Credits (and a year of the add-on) are added when Razorpay reports it paid. */
+export async function createAiPackPaymentLink(clinic: ClinicRecord, pack: { credits: number; priceInr: number }, customer: { name: string; email: string }): Promise<string> {
+  if (!onlinePaymentAvailable(clinic)) throw new AppError(400, "Online payment is not set up yet. Ask ClinicTurn to add AI credits.");
+  return openRazorpayLink(clinic, customer, {
+    amountPaise: pack.priceInr * 100,
+    description: `ClinicTurn ${pack.credits.toLocaleString("en-IN")} AI credits`,
+    callbackPath: "/app/settings#ai",
+    record: { kind: "ai_credits", plan: clinic.plan, months: 1, credits: pack.credits },
+  });
+}
+
 async function openRazorpayLink(
   clinic: ClinicRecord,
   customer: { name: string; email: string },
@@ -193,6 +204,21 @@ export function createPaymentService() {
             clinicId: row.clinicId,
             credits: row.credits,
             kind: "purchase",
+            amountInr: row.amountPaise / 100,
+            note: paymentId ? `Razorpay ${paymentId}` : "Razorpay",
+            by: "razorpay",
+          });
+          return { ok: true as const };
+        }
+        if (row.kind === "ai_credits") {
+          const { changeAiBalance } = await import("../../repositories/ai-credit.repository.ts");
+          const { AI_PACK_VALID_DAYS } = await import("../../lib/ai/packs.ts");
+          await changeAiBalance({
+            clinicId: row.clinicId,
+            kind: "purchase",
+            credits: row.credits,
+            validDays: AI_PACK_VALID_DAYS,
+            enable: true,
             amountInr: row.amountPaise / 100,
             note: paymentId ? `Razorpay ${paymentId}` : "Razorpay",
             by: "razorpay",

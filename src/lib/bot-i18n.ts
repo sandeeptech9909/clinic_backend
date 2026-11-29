@@ -54,6 +54,9 @@ type Messages = {
   cancelOption: (queueNo: number) => string;
   cancelKeep: string;
   cancelKept: string;
+  /** The last question before a visit is cancelled. */
+  cancelConfirm: (visit: string) => string;
+  cancelYes: string;
   /** The visit being moved, then the days to move it to. */
   changePrompt: (visit: string) => string;
   changePick: (visits: string) => string;
@@ -89,6 +92,9 @@ type Messages = {
   };
   actionHints: { book: string; status: string; change: string; cancel: string; location: string; timings: string; fees: string; help: string };
   onWay: string;
+  /** The patient says they are at the clinic: no more queue messages until the visit is done. */
+  atClinic: (names: string) => string;
+  notToday: string;
   late: string;
   help: string;
   /** The first message after "Talk to the clinic": it reached a person. */
@@ -169,6 +175,8 @@ const messages: Record<BotLanguage, Messages> = {
     cancelOption: (queueNo) => `Cancel queue no. ${queueNo}`,
     cancelKeep: "Keep my visit",
     cancelKept: "OK, nothing was cancelled. Your visit stays booked.",
+    cancelConfirm: (visit) => `*Cancel this visit?*\n\n${visit}\n\nA cancelled visit cannot be brought back.`,
+    cancelYes: "Yes, cancel it",
     changePrompt: (visit) => `*Choose a new day*\n\nMoving: ${visit}\n\nTap a day below. You choose the time next.`,
     changePick: (visits) => `*Change date or time*\n\nWhich visit would you like to change?\n\n${visits}`,
     changeConfirm: (visit) =>
@@ -212,6 +220,8 @@ const messages: Record<BotLanguage, Messages> = {
       help: "A person at the desk will reply",
     },
     onWay: "*Thank you* 🙏\n\nThe clinic knows you are coming. Please show your queue number at the desk.",
+    atClinic: (names) => `*Thank you* 🙏\n\n${names}: marked as at the clinic. Please wait in the waiting room; the desk will call you.\n\nWe will not send more queue messages now. The prescription and bill come here after the visit.`,
+    notToday: "You have no visit booked for today at this clinic.",
     late: "*Thank you for letting us know*\n\nThe desk has been told you are running late. If your turn comes before you arrive, you will be called next when you reach.",
     help: "*Message sent to the clinic*\n\nA person at the desk will reply to you here soon. Please type your question below.",
     deskGotIt: "Thank you, the clinic has your message. A person at the desk will reply here.\n\nReply *MENU* to book or check your visit.",
@@ -288,6 +298,8 @@ const messages: Record<BotLanguage, Messages> = {
     cancelOption: (queueNo) => `कतार नं. ${queueNo} रद्द करें`,
     cancelKeep: "विज़िट रहने दें",
     cancelKept: "ठीक है, कुछ रद्द नहीं हुआ। आपकी विज़िट बुक है।",
+    cancelConfirm: (visit) => `*क्या यह विज़िट रद्द करें?*\n\n${visit}\n\nरद्द की गई विज़िट वापस नहीं मिलती।`,
+    cancelYes: "हाँ, रद्द करें",
     changePrompt: (visit) => `*नया दिन चुनें*\n\nबदल रहे हैं: ${visit}\n\nनीचे दिन पर टैप करें। समय अगले कदम में चुनें।`,
     changePick: (visits) => `*तारीख या समय बदलें*\n\nकौन-सी विज़िट बदलनी है?\n\n${visits}`,
     changeConfirm: (visit) =>
@@ -329,6 +341,8 @@ const messages: Record<BotLanguage, Messages> = {
       help: "डेस्क से कोई जवाब देगा",
     },
     onWay: "*धन्यवाद* 🙏\n\nक्लिनिक को पता है कि आप आ रहे हैं। डेस्क पर अपना कतार नंबर बताएँ।",
+    atClinic: (names) => `*धन्यवाद* 🙏\n\n${names}: क्लिनिक पर पहुँचने की जानकारी दर्ज हो गई। कृपया वेटिंग रूम में बैठें, डेस्क आपको बुलाएगी।\n\nअब कतार के और संदेश नहीं आएँगे। विज़िट के बाद पर्ची और बिल यहीं आएँगे।`,
+    notToday: "इस क्लिनिक में आज आपकी कोई विज़िट बुक नहीं है।",
     late: "*बताने के लिए धन्यवाद*\n\nडेस्क को बता दिया गया है कि आपको देर हो रही है। आपकी बारी निकल जाए तो पहुँचने पर आपको अगला बुलाया जाएगा।",
     help: "*संदेश क्लिनिक को भेज दिया गया*\n\nडेस्क से कोई जल्दी ही यहीं जवाब देगा। अपना सवाल नीचे लिखें।",
     deskGotIt: "धन्यवाद, आपका संदेश क्लिनिक तक पहुँच गया है। डेस्क से कोई यहीं जवाब देगा।\n\nबुकिंग या विज़िट देखने के लिए *MENU* भेजें।",
@@ -398,6 +412,7 @@ export type BotKeyword =
   | "book"
   | "followup"
   | "onway"
+  | "here"
   | "late"
   | "help"
   | "location"
@@ -411,12 +426,40 @@ export type BotKeyword =
   | "dose_missed";
 
 const KEYWORD_NAMES = new Set<string>([
-  "menu", "status", "cancel", "change", "rebook", "stop", "start", "book", "followup", "onway", "late", "help",
+  "menu", "status", "cancel", "change", "rebook", "stop", "start", "book", "followup", "onway", "here", "late", "help",
   "location", "timings", "fees", "rate_great", "rate_good", "rate_bad", "language", "dose_taken", "dose_missed",
 ]);
 
 const KEYWORDS: Record<string, BotKeyword> = {
   // The medicine reminder's buttons, also typed.
+  // At the clinic already: no more queue messages until the visit is done.
+  "i'm at the clinic": "here",
+  "im at the clinic": "here",
+  "i am at the clinic": "here",
+  "at the clinic": "here",
+  "i'm here": "here",
+  "i am here": "here",
+  "reached": "here",
+  "pahunch gaya": "here",
+  "pahunch gayi": "here",
+  "pahuch gaya": "here",
+  "pahuch gayi": "here",
+  "aa gaya": "here",
+  "aa gayi": "here",
+  "clinic pe hu": "here",
+  "clinic par hu": "here",
+  "clinic mein hoon": "here",
+  "clinic me hu": "here",
+  "waiting room": "here",
+  "पहुँच गया": "here",
+  "पहुंच गया": "here",
+  "पहुँच गई": "here",
+  "पहुंच गई": "here",
+  "आ गया": "here",
+  "आ गई": "here",
+  "પહોંચી ગયો": "here",
+  "પહોંચી ગઈ": "here",
+  "આવી ગયો": "here",
   "le li": "dose_taken",
   "dawai le li": "dose_taken",
   "ले ली": "dose_taken",
@@ -515,6 +558,25 @@ export function dayLabel(isoDate: string, language: BotLanguage) {
  * "kal nahi aa paunga"), for the actions the menu offers. Only used outside a question that expects
  * free text, such as the patient's name.
  */
+/**
+ * "ok", "thanks", 👍: the patient is closing the chat, not asking anything. Answering it with the
+ * whole menu again is the most irritating thing a bot can do, so it gets no reply.
+ */
+export function isAcknowledgement(text: string): boolean {
+  const raw = text.trim();
+  if (!raw) return false;
+  // Only emoji or punctuation (👍, 🙏, 👌, ✅, "..."): nothing to answer.
+  if (!/[\p{L}\p{N}]/u.test(raw)) return true;
+  const t = raw.toLowerCase().replace(/[^\p{L}\p{M}\p{N}\s]/gu, " ").replace(/\s+/g, " ").trim();
+  return /^(ok|okay|okk|okkk|k|kk|ok ji|ji ok|ok sir|ok madam|ok mam|ok thanks|ok thank you|okay thanks|thanks|thank you|thank u|thanku|thankyou|thnx|thx|ty|tq|done|noted|fine|alright|theek hai|thik hai|thik h|theek h|ji|ji haan|haan ji|accha|acha|achha|dhanyavad|dhanyawad|shukriya|ठीक है|ओके|जी|धन्यवाद|शुक्रिया|ठीक|બરાબર|આભાર|સારું|ઓકે)( ji| sir| madam| mam)?$/.test(t);
+}
+
+/** "kitne baje aana hai", "kab aana hai": when to come. With a visit booked, its status; otherwise the timings. */
+export function asksWhenToCome(text: string): boolean {
+  const t = ` ${text.toLowerCase().replace(/[^\p{L}\p{M}\p{N}\s]/gu, " ").replace(/\s+/g, " ").trim()} `;
+  return /( kitne baje| kitne bje| kitni baje| kab aana| kab aau| kab aaun| kab aaoon| kab aayu| kab tak aana| what time| when should i come| when to come| कितने बजे| कब आना| કેટલા વાગ્યે| ક્યારે આવવ)/.test(t);
+}
+
 export function typedIntent(text: string): "change" | "cancel" | "status" | "book" | null {
   const t = ` ${text.toLowerCase().replace(/[^\p{L}\p{M}\p{N}\s]/gu, " ").replace(/\s+/g, " ").trim()} `;
   if (t.trim().length === 0 || t.length > 120) return null;
@@ -526,7 +588,7 @@ export function typedIntent(text: string): "change" | "cancel" | "status" | "boo
   }
   if (has(/(cancel|cancle|cansel|radd|rad kar|रद्द|रद|રદ|nahi aa paung|nahi aaunga|nahi aaungi|nahi aa sakt|nahi aa saku|नहीं आ पा|नहीं आऊं|નહીં આવી શક|નહિ આવી શક|not coming|can t come|cannot come|won t come)/)) return "cancel";
   if (has(/( my (visit|appointment|booking|token)|token (no|number|kya|kitna)|queue (no|number)|mera (number|token|no)|meri (appointment|booking)|kitne number|kab (aayega|aega|ayega) (number|mera)|status|मेरा नंबर|मेरी विज़िट|કતાર નંબર|મારો નંબર)/)) return "status";
-  if (has(/(book|appointment|appoinment|apointment|milna hai|dikhana hai|dikhana h |checkup|check up|बुक|अपॉइंटमेंट|दिखाना|બુક|એપોઇન્ટમેન્ટ|બતાવવું)/)) return "book";
+  if (has(/(book|appointment|appoinment|apointment|milna hai|dikhana hai|dikhana h |checkup|check up| aa sakta| aa sakti| aa sakte|बुक|अपॉइंटमेंट|दिखाना|आ सकता|આવી શકું|બુક|એપોઇન્ટમેન્ટ|બતાવવું)/)) return "book";
   return null;
 }
 

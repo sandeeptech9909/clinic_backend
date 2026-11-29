@@ -43,6 +43,8 @@ import { runEnterpriseAutomations } from "./enterprise-automations.ts";
 import { sendCareReminders } from "./care-reminders.ts";
 import { sendDoseReminders } from "./dose-reminders.ts";
 import { sendFollowUpNudges } from "./follow-up-nudges.ts";
+import { sendFeedbackRequests } from "./feedback-requests.ts";
+import { releaseHeldAfterVisit } from "../clinic/after-visit.ts";
 import { logRecall } from "../../repositories/recall.repository.ts";
 
 /** Someone who booked a moment ago just got a confirmation. A reminder on top of it is noise. */
@@ -57,13 +59,17 @@ function dueForReminder(appointment: AppointmentRecord, now: Date) {
   return now.getTime() - new Date(appointment.createdAt).getTime() >= REMINDER_MIN_LEAD_MS;
 }
 
-/** A booked time gets its reminder this long before it starts. */
-const REMINDER_BEFORE_SLOT_MIN = 60;
+/**
+ * The one reminder on the day of the visit, this long before it: before the booked time, or before
+ * the doctor's first shift for a visit in queue order. A patient who tapped "I will come" the
+ * evening before gets it too, and nothing else until the queue moves.
+ */
+const REMINDER_BEFORE_SLOT_MIN = 120;
 /** Booked closer to the time than this, the confirmation was the reminder. */
 const SAME_DAY_MIN_LEAD_MIN = 90;
 
 /**
- * Today's reminder follows the booked time: about an hour before it, never after it starts, and
+ * Today's reminder follows the booked time: about two hours before it, never after it starts, and
  * not at all when the booking was made less than 90 minutes before. A visit in queue order gets
  * the reminder before opening, only when it was booked on an earlier day; a same-day queue
  * booking already has its confirmation and the turn alert.
@@ -167,7 +173,7 @@ async function sendClinicMessages(
     if (todayShifts.length === 0) continue;
     const firstStart = Math.min(...todayShifts.map((row) => timeToMinutes(row.startTime)));
     const lastEnd = Math.max(...todayShifts.map((row) => timeToMinutes(row.endTime)));
-    if (local.minutes < firstStart - 60 || local.minutes >= lastEnd) continue;
+    if (local.minutes < firstStart - REMINDER_BEFORE_SLOT_MIN || local.minutes >= lastEnd) continue;
     if (clinicOpenWindowsForDate(clinic, local.date) === "closed") continue;
     if (await findLeave(doctor.id, local.date)) continue;
     for (const appointment of await listDayAppointments(doctor.id, local.date)) {
@@ -208,6 +214,8 @@ async function sendClinicMessages(
   await sendCareReminders(notifications, clinic, local);
   await sendDoseReminders(notifications, clinic, local);
   await sendFollowUpNudges(notifications, clinic, local);
+  await sendFeedbackRequests(notifications, clinic, local, now);
+  await releaseHeldAfterVisit(notifications, clinic, now);
 
   await notifications.deliverQueued(clinic.id);
   // Only mark recalled when WhatsApp actually sent — failed rows stay pending for retry.

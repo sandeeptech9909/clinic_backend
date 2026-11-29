@@ -4,6 +4,7 @@ import { AppError } from "../../../lib/errors.ts";
 import { addDays, getClinicToday } from "../../../lib/dates.ts";
 import { longestCourseDays, readRxToken } from "../../../lib/rx-link.ts";
 import { findAppointment, findAppointmentById, recordFollowUp, savePrescription, scheduleRefill } from "../../../repositories/appointment.repository.ts";
+import { afterVisitChanged } from "../after-visit.ts";
 import { findClinicById } from "../../../repositories/clinic.repository.ts";
 import { findDoctor } from "../../../repositories/doctor.repository.ts";
 import { findPatient } from "../../../repositories/patient.repository.ts";
@@ -67,34 +68,8 @@ export function createRxOps(ctx: QueueContext) {
         await recordFollowUp(appointment.id, computedDate, rxInput.advice ?? null);
       }
 
-      if (appointment.patientPhone) {
-        const medicines = rx.medicines
-          .map((med) => [med.medicineName, med.dosage, med.duration, med.instruction].map((part) => part.trim()).filter(Boolean).join(" "))
-          .filter(Boolean)
-          .join("; ");
-        const detail = [
-          rx.diagnosis?.trim() ? `Diagnosis: ${rx.diagnosis.trim()}` : "",
-          rx.advice?.trim() ? `Advice: ${rx.advice.trim()}` : "",
-          rx.followUpDays && rx.followUpDays > 0 ? `Follow-up in ${rx.followUpDays} days.` : "",
-          options.rxLink ? `PDF: ${options.rxLink(appointment.id)}` : "",
-        ]
-          .filter(Boolean)
-          .join(" ");
-        await notifications.queueTemplate({
-          clinicId: clinicOf(staff),
-          appointmentId: appointment.id,
-          template: "prescription_summary",
-          to: appointment.patientPhone,
-          params: [
-            rxClinic?.name || "Your clinic",
-            appointment.patientName,
-            rx.doctorName || appointment.doctorName,
-            medicines || "As advised at the clinic",
-            detail || "Please follow the clinic advice.",
-          ],
-        });
-        await notifications.deliverQueued(clinicOf(staff));
-      }
+      // The prescription goes with the bill as one message when both are ready (after-visit.ts).
+      await afterVisitChanged(notifications, clinicOf(staff), appointment.id);
 
       return { ok: true as const, appointmentId, rx };
     },

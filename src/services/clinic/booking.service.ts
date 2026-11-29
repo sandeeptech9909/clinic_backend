@@ -655,6 +655,23 @@ async function queueConfirmation(notifications: NotificationService, clinicId: s
   const appointment = await findAppointment(clinicId, appointmentId);
   const clinic = await findClinicById(clinicId);
   if (!appointment || !clinic) return null;
+  // A walk-in for today is at the desk: just the token, with no Cancel or Change date buttons.
+  if (appointment.source === "walkin" && clinic.kind !== "lab" && appointment.visitDate === getClinicToday(clinic.timezone)) {
+    const walkIn = await notifications.queueTemplate({
+      clinicId,
+      appointmentId,
+      template: "walkin_token",
+      to: appointment.patientPhone,
+      params: [
+        appointment.patientName,
+        appointment.doctorName,
+        formatClinicDate(appointment.visitDate, clinic.dateFormat, { monthStyle: "short" }),
+        String(appointment.tokenNo),
+        notifications.queueLink(clinic.slug, appointment.doctorId, appointment.tokenNo),
+      ],
+    });
+    return walkIn.created ? walkIn.id : null;
+  }
   const queued = await notifications.queueTemplate({
     clinicId,
     appointmentId,
@@ -688,6 +705,8 @@ export async function queueTurnAlerts(
   for (const [index, appointment] of active.entries()) {
     const position = index;
     if (position === 0 || position > clinic.turnAlertAhead) continue;
+    // Already at the clinic (checked in at the desk or said so on WhatsApp): no "head to the clinic".
+    if (appointment.status !== "booked") continue;
     if (await hasTemplate(appointment.id, "turn_alert")) continue;
     const queued = await notifications.queueTemplate({
       clinicId,

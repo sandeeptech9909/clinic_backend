@@ -9,6 +9,7 @@ import { createRxOps } from "./queue/rx-ops.ts";
 import { createPatientOps } from "./queue/patient-ops.ts";
 import { createChatOps } from "./queue/chat-ops.ts";
 import { createPublicOps } from "./queue/public-ops.ts";
+import { configureAfterVisitLinks } from "./after-visit.ts";
 
 export type { QueueServiceOptions } from "./queue/shared.ts";
 
@@ -19,6 +20,8 @@ export type { QueueServiceOptions } from "./queue/shared.ts";
  */
 export function createQueueService(booking: BookingService, notifications: NotificationService, options: QueueServiceOptions = {}) {
   const ctx: QueueContext = { booking, notifications, options, publicSnapshots: createTtlCache<PublicSnapshot>(2_000) };
+  // The after-visit message (and the cron that releases held ones) builds the same signed links.
+  configureAfterVisitLinks({ rxLink: options.rxLink, invoiceLink: options.invoiceLink });
   return {
     ...createQueueOps(ctx),
     ...createVisitOps(ctx),

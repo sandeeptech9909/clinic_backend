@@ -73,6 +73,7 @@ const BTN_STOP = { type: "QUICK_REPLY" as const, text: "Stop reminders" };
 const BTN_LOCATION = { type: "QUICK_REPLY" as const, text: "Clinic location" };
 const BTN_ON_WAY = { type: "QUICK_REPLY" as const, text: "On my way" };
 const BTN_LATE = { type: "QUICK_REPLY" as const, text: "Running late" };
+const BTN_AT_CLINIC = { type: "QUICK_REPLY" as const, text: "I'm at the clinic" };
 const BTN_WILL_COME = { type: "QUICK_REPLY" as const, text: "I will come" };
 const BTN_COMING = { type: "QUICK_REPLY" as const, text: "Coming now" };
 const BTN_FIVE_MIN = { type: "QUICK_REPLY" as const, text: "Need 5 minutes" };
@@ -80,7 +81,6 @@ const BTN_FOLLOW_UP = { type: "QUICK_REPLY" as const, text: "Book follow-up" };
 const BTN_ASK = { type: "QUICK_REPLY" as const, text: "Ask the clinic" };
 const BTN_DOSE_TAKEN = { type: "QUICK_REPLY" as const, text: "Taken" };
 const BTN_DOSE_MISSED = { type: "QUICK_REPLY" as const, text: "Missed dose" };
-const BTN_BOOK = { type: "QUICK_REPLY" as const, text: "Book a visit" };
 const BTN_RATE_GREAT = { type: "QUICK_REPLY" as const, text: "Excellent" };
 const BTN_RATE_GOOD = { type: "QUICK_REPLY" as const, text: "Good" };
 const BTN_RATE_BAD = { type: "QUICK_REPLY" as const, text: "Not happy" };
@@ -97,6 +97,7 @@ export const TEMPLATE_BUTTON_KEYWORDS: Record<string, string> = {
   "stop reminders": "stop",
   "clinic location": "location",
   "on my way": "onway",
+  "i'm at the clinic": "here",
   "i will come": "onway",
   "coming now": "onway",
   "running late": "late",
@@ -166,13 +167,42 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
     usedIn: "Desk book / walk-in / WhatsApp BOOK / queue page",
   },
   {
+    // A walk-in is already standing at the desk: the token number, nothing to cancel or move.
+    name: "walkin_token",
+    switchKey: "bookingConfirmation",
+    category: "UTILITY",
+    body: [
+      "*Your queue number*",
+      "",
+      "Patient: {{1}}",
+      "Doctor: {{2}}",
+      "Date: {{3}}",
+      "Queue number: {{4}}",
+      "",
+      "Please wait in the waiting room. The desk will call you when it is your turn.",
+      "",
+      "Live queue:",
+      "{{5}}",
+      "",
+      "Thank you.",
+    ].join("\n"),
+    examples: ["Ravi Kumar", "Dr Mehta", "29 Nov 2026", "7", QUEUE_LINK],
+    outreach: false,
+    mustHave: true,
+    trigger: "The desk adds a walk-in for today",
+    group: "booking",
+    usedIn: "Walk-in (desk)",
+  },
+  {
     name: "turn_alert",
     switchKey: "turnAlert",
     category: "UTILITY",
     body: "Hello {{1}}, {{2}} patients are ahead of you for {{3}}. Please start heading to the clinic. Live queue: {{4}}\nThank you.",
     examples: ["Asha", "2", "Dr Mehta", QUEUE_LINK],
     next: {
-      metaName: "turn_alert_pro",
+      // v2 asks whether the patient is already at the clinic; until Meta approves it,
+      // turn_alert_pro (same values, see TEMPLATE_SEND_FALLBACKS) still goes out.
+      metaName: "turn_alert_pro_v2",
       body: [
         "*Almost your turn*",
         "",
@@ -184,10 +214,10 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
         "Live queue:",
         "{{4}}",
         "",
-        "Tap below so the desk knows you are coming.",
+        "Already at the clinic? Tap below and we will not send more queue messages until your visit is done.",
       ].join("\n"),
       examples: ["Asha", "2", "Dr Mehta", QUEUE_LINK],
-      buttons: [BTN_ON_WAY, BTN_LATE, BTN_CANCEL],
+      buttons: [BTN_AT_CLINIC, BTN_ON_WAY, BTN_LATE],
     },
     outreach: false,
     mustHave: true,
@@ -235,11 +265,60 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
       "Or pay at the desk when you arrive.",
     ].join("\n"),
     examples: ["Asha", "₹500", "City Clinic", "12", "https://rzp.io/i/example"],
+    next: {
+      // One way to pay, said once: a link, the clinic's UPI ID, or the desk. Until Meta approves it,
+      // the live version above still goes out with the same values.
+      metaName: "visit_payment_due_v2",
+      body: [
+        "*Fee still due*",
+        "",
+        "Patient: {{1}}",
+        "Amount: {{2}}",
+        "Clinic: {{3}}",
+        "Queue number: {{4}}",
+        "",
+        "How to pay: {{5}}",
+        "",
+        "Thank you.",
+      ].join("\n"),
+      examples: ["Asha", "₹500", "City Clinic", "12", "https://rzp.io/i/example"],
+    },
     outreach: false,
     mustHave: false,
     trigger: "The desk taps Pay reminder on a Due visit",
     group: "visit_ops",
     usedIn: "Queue / Payment - Pay reminder",
+  },
+  {
+    // The prescription and the bill in one message after the visit (services/clinic/after-visit.ts).
+    // Until Meta approves it, prescription_summary and payment_receipt go separately as before.
+    name: "visit_summary",
+    category: "UTILITY",
+    body: [
+      "*Your visit summary*",
+      "",
+      "Clinic: {{1}}",
+      "Patient: {{2}}",
+      "Doctor: {{3}}",
+      "",
+      "Medicines:",
+      "{{4}}",
+      "",
+      "Notes:",
+      "{{5}}",
+      "",
+      "Bill: {{6}}",
+      "Receipt: {{7}}",
+      "",
+      "Questions about your medicines? Tap Ask the clinic.",
+    ].join("\n"),
+    examples: ["City Clinic", "Asha", "Dr Mehta", "Paracetamol 650 1-0-1 5 days After food", "Diagnosis: Viral fever. PDF: https://api.clinicturn.com/public/rx?n=example", "₹500", "https://api.clinicturn.com/public/invoice?t=example"],
+    buttons: [BTN_FOLLOW_UP, BTN_ASK],
+    outreach: false,
+    mustHave: true,
+    trigger: "Both the prescription and the bill are ready after the visit",
+    group: "after_visit",
+    usedIn: "Doctor saves prescription / desk marks Paid",
   },
   {
     name: "payment_receipt",
@@ -311,7 +390,7 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
     },
     outreach: false,
     mustHave: true,
-    trigger: "An hour before the doctor's first shift",
+    trigger: "2 hours before the booked time (or the doctor's first shift, for the queue)",
     group: "reminders",
     usedIn: "Morning reminder cron",
   },
@@ -592,7 +671,7 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
     buttons: [BTN_RESCHEDULE, BTN_CANCEL],
     outreach: false,
     mustHave: true,
-    trigger: "About an hour before the booked time (or before opening, for the queue)",
+    trigger: "About 2 hours before the booked time (or before opening, for the queue)",
     group: "reminders",
     usedIn: "Morning reminder cron (labs)",
   },
@@ -796,7 +875,9 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
       // Stop button read as promotion). This version only states the doctor's instruction from
       // the patient's own visit, so it stays UTILITY. Until Meta approves it the UTILITY
       // follow_up_recall goes out (TEMPLATE_SEND_FALLBACKS), never the MARKETING _pro one.
-      metaName: "follow_up_recall_v2",
+      // v3: the booking link only, no Book follow-up button as well. Until Meta approves it,
+      // follow_up_recall_v2 (same values) still goes out.
+      metaName: "follow_up_recall_v3",
       category: "UTILITY",
       body: [
         "*Follow-up reminder*",
@@ -806,13 +887,12 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
         "",
         "Doctor's note: {{3}}",
         "",
-        "To book this follow-up, tap Book follow-up or use this link:",
+        "To book this follow-up, use this link:",
         "{{4}}",
         "",
         "Reply here if you have any questions about this follow-up.",
       ].join("\n"),
       examples: ["Asha", "Mehta", "Routine Health Review", BOOK_LINK],
-      buttons: [BTN_FOLLOW_UP],
     },
     outreach: false,
     mustHave: false,
@@ -853,7 +933,9 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
     body: "Hello {{1}}, your medicines from Dr. {{2}} are about to run out. Please book a review before they finish: {{3}}. Reply STOP to end these reminders.",
     examples: ["Asha", "Mehta", BOOK_LINK],
     next: {
-      metaName: "refill_reminder_pro",
+      // v2: the booking link is in the message, so no Book button as well. Until Meta approves it,
+      // refill_reminder_pro (same values, see TEMPLATE_SEND_FALLBACKS) still goes out.
+      metaName: "refill_reminder_pro_v2",
       body: [
         "*Medicine refill*",
         "",
@@ -866,7 +948,7 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
         "Tap below to stop these reminders.",
       ].join("\n"),
       examples: ["Asha", "Mehta", BOOK_LINK],
-      buttons: [BTN_BOOK, BTN_STOP],
+      buttons: [BTN_STOP],
     },
     outreach: true,
     mustHave: false,
@@ -881,7 +963,9 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
     body: "Hello {{1}}, it is time for your regular check-up at {{2}}. Book your visit here: {{3}}. Reply STOP to end these reminders.",
     examples: ["Asha", "City Clinic", BOOK_LINK],
     next: {
-      metaName: "chronic_recall_pro",
+      // v2: the booking link is in the message, so no Book button as well. Until Meta approves it,
+      // chronic_recall_pro (same values, see TEMPLATE_SEND_FALLBACKS) still goes out.
+      metaName: "chronic_recall_pro_v2",
       body: [
         "*Check-up reminder*",
         "",
@@ -894,7 +978,7 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
         "Tap below to stop these reminders.",
       ].join("\n"),
       examples: ["Asha", "City Clinic", BOOK_LINK],
-      buttons: [BTN_BOOK, BTN_STOP],
+      buttons: [BTN_STOP],
     },
     outreach: true,
     mustHave: false,
@@ -1006,8 +1090,14 @@ export const TEMPLATE_SEND_FALLBACKS: Record<string, string[]> = {
   visit_booked: ["visit_confirmed"],
   // A redesigned *_pro version not approved yet: the previous approved one, with the same values.
   visit_booked_pro_v2: ["visit_booked_pro"],
+  // A walk-in token before Meta approves walkin_token: the booking confirmation, time "As per queue".
+  walkin_token: ["visit_booked_pro_v2", "visit_booked_pro", "visit_booked"],
+  turn_alert_pro_v2: ["turn_alert_pro"],
   // Not follow_up_recall_pro: Meta made that one MARKETING. The UTILITY live version, same values.
   follow_up_recall_v2: ["follow_up_recall"],
+  follow_up_recall_v3: ["follow_up_recall_v2", "follow_up_recall"],
+  refill_reminder_pro_v2: ["refill_reminder_pro"],
+  chronic_recall_pro_v2: ["chronic_recall_pro"],
   // A new lab's first bookings, before Meta approves lab_booked: the clinic booking confirmation.
   lab_booked: ["visit_booked_pro_v2", "visit_booked_pro", "visit_booked"],
   // A new lab's reminders and cancellations, before Meta approves the lab versions.
@@ -1015,7 +1105,7 @@ export const TEMPLATE_SEND_FALLBACKS: Record<string, string[]> = {
   lab_reminder_today: ["reminder_today_pro", "reminder_today", "visit_reminder_today"],
   lab_cancelled: ["booking_cancelled_pro", "booking_cancelled"],
   // "You are next" before Meta approves it: the approved turn alert, "1 patient ahead".
-  turn_reminder: ["turn_alert_pro", "turn_alert"],
+  turn_reminder: ["turn_alert_pro_v2", "turn_alert_pro", "turn_alert"],
   // A pause with a "back in" time, before Meta approves queue_paused: the running-late message.
   queue_paused: ["delay_update_pro", "delay_update"],
   reminder_today: ["visit_reminder_today"],
@@ -1035,6 +1125,11 @@ export function fallbackParams(primary: string, fallback: string, params: string
     const back = params[3] ?? "";
     const minutes = /hour/i.test(back) ? String(60 * Number(back.match(/(\d+)/)?.[1] ?? 1)) : back.match(/(\d+)/)?.[1];
     return minutes ? [params[1] ?? "-", minutes, params[2] ?? "-"] : null;
+  }
+  // walkin_token: [patient, doctor, date, queue no., link] → the booking confirmation's values.
+  if (primary === "walkin_token") {
+    if (fallback === "visit_booked") return [params[0] ?? "-", params[1] ?? "-", `${params[2] ?? "-"} · As per queue`, params[3] ?? "-"];
+    return [params[0] ?? "-", params[1] ?? "-", params[2] ?? "-", "As per queue", params[3] ?? "-"];
   }
   // turn_reminder: [patient, doctor, queue no., link] → turn_alert: [patient, "1" ahead, doctor, link]
   if (primary === "turn_reminder") return [params[0] ?? "-", "1", params[1] ?? "-", params[3] ?? "-"];

@@ -16,6 +16,8 @@ import {
   shortDay,
   typedDay,
   typedIntent,
+  isAcknowledgement,
+  asksWhenToCome,
   type BotLanguage,
 } from "../../lib/bot-i18n.ts";
 import { isSharedWhatsAppDisplay } from "../../lib/booking-link.ts";
@@ -34,7 +36,9 @@ import {
   latestNoShowForPhone,
   setPatientReply,
   findLatestDoseVisit,
+  updateStatus,
 } from "../../repositories/appointment.repository.ts";
+import { bumpClinic } from "../../lib/sync-cache.ts";
 import {
   findClinicById,
   findClinicByPhone,
@@ -148,11 +152,12 @@ export function createBotService(booking: BookingService, notifications: Notific
  * with several visits got a list of all of them, though the patient had already picked one.
  */
 async function buttonForVisit(clinicId: string, phone: string, text: string, replyTo: string | undefined): Promise<string> {
-  if (!replyTo || botKeyword(text) !== "change") return text;
+  const keyword = botKeyword(text);
+  if (!replyTo || (keyword !== "change" && keyword !== "cancel")) return text;
   const appointmentId = await appointmentForSentMessage(clinicId, replyTo);
   if (!appointmentId) return text;
   const visit = (await activeForClinic(clinicId, phone)).find((row) => row.id === appointmentId);
-  return visit ? `do:change:${visit.id}` : text;
+  return visit ? `do:${keyword}:${visit.id}` : text;
 }
 
 /** A "BOOK code" for a clinic that does not exist: answer that, never route to some other clinic. */
@@ -316,6 +321,7 @@ async function replyFor(booking: BookingService, clinic: ClinicRecord, phone: st
     if (today) await tellDesk(clinic, phone, "Patient is on the way", "replied that they are on the way", true);
     return withActions(lang, today ? t.onWay : t.confirmedComing, ["status", "location"]);
   }
+  if (keyword === "here") return atClinicReply(clinic, phone, lang);
   if (keyword === "late") {
     const visit = await nextVisit(clinic, phone);
     if (visit) await setPatientReply(visit.id, "late");
@@ -377,9 +383,10 @@ async function replyFor(booking: BookingService, clinic: ClinicRecord, phone: st
     return withActions(lang, `*Thank you* 🙏\n\nYour message has reached the ${clinic.name} team. They may call you to make it right.${review}`, ["book", "help"]);
   }
 
-  const choosing = ["CHOOSE_DOCTOR", "CHOOSE_DAY", "CANCEL_PICK", "CHANGE_PICK", "ROW_PICK"].includes(state);
+  const choosing = ["CHOOSE_DOCTOR", "CHOOSE_DAY", "CANCEL_PICK", "CANCEL_CONFIRM", "CHANGE_PICK", "ROW_PICK"].includes(state);
   const isAnswer =
     parseChoice(text) !== null ||
+    ((state === "CANCEL_CONFIRM" || state === "CANCEL_PICK") && yesNo(text) !== null) ||
     isToday(text) ||
     isTomorrow(text) ||
     /^\d{4}-\d{2}-\d{2}$/.test(text.trim()) ||
@@ -399,6 +406,14 @@ async function replyFor(booking: BookingService, clinic: ClinicRecord, phone: st
   // The FAQ and rating shortcuts only apply outside a booking conversation. Inside one, replies such
   // as "1", "4", or a patient name that contains a keyword belong to the current question.
   if (state === "START") {
+    // "ok", "thanks", 👍 close the chat: no reply, never the whole menu again.
+    if (isAcknowledgement(text)) return "";
+    // "kitne baje aana hai": their visit if they have one, otherwise when the clinic is open.
+    if (asksWhenToCome(text)) {
+      const today = getClinicToday(clinic.timezone);
+      const upcoming = (await activeForClinic(clinic.id, phone)).some((visit) => visit.visitDate >= today);
+      return upcoming ? statusReply(clinic, phone, lang) : withActions(lang, await timingReply(clinic), ["book", "location"]);
+    }
     const faqReply = await faqFor(clinic, phone, text, lang);
     if (faqReply) return faqReply;
   }
@@ -412,6 +427,7 @@ async function replyFor(booking: BookingService, clinic: ClinicRecord, phone: st
   // Conversations saved before day choices were numbered.
   if (state === "CHANGE_DAY") return changeReply(booking, clinic, phone, lang);
   if (state === "CANCEL_PICK") return cancelPick(booking, clinic, phone, text, context, lang);
+  if (state === "CANCEL_CONFIRM") return cancelConfirmAnswer(booking, clinic, phone, text, context, lang);
   if (state === "CHANGE_PICK") return changePick(booking, clinic, phone, text, context, lang);
   if (state === "ROW_PICK") return rowPick(booking, clinic, phone, text, context, lang);
   if (state === "START") {
@@ -898,6 +914,10 @@ async function askGuardian(clinic: ClinicRecord, phone: string, text: string, co
 async function confirmConsent(booking: BookingService, clinic: ClinicRecord, phone: string, text: string, context: Context, lang: BotLanguage): Promise<BotReply> {
   const t = botText(lang);
   if (!isConsent(text)) {
+    // Only a clear "No" stops the booking. Anything else (a name typed again, "?") asks again,
+    // so one stray message does not throw away everything the patient filled in.
+    const no = yesNo(text) === false || text.trim().toLowerCase() === t.consentOptions[1].toLowerCase() || /^2\b/.test(text.trim());
+    if (!no) return consentPrompt(clinic, lang);
     await saveConversation({ clinicId: clinic.id, phoneE164: phone, state: "START", context: {} });
     return withActions(lang, t.consentDeclined, ["book"]);
   }
@@ -1002,6 +1022,8 @@ async function cancelReply(clinic: ClinicRecord, phone: string, lang: BotLanguag
     if (open.length > 0) return withActions(lang, t.withDoctorNowCancel, ["status", "help"]);
     return withActions(lang, t.noActiveCancel, ["book", "help"]);
   }
+  // One visit: nothing to choose, so ask straight away whether to cancel it.
+  if (active.length === 1) return askCancel(clinic, phone, active[0]!, lang);
   await saveConversation({
     clinicId: clinic.id,
     phoneE164: phone,
@@ -1020,6 +1042,58 @@ async function cancelReply(clinic: ClinicRecord, phone: string, lang: BotLanguag
     button: t.chooseButton,
     footer: t.footer,
   };
+}
+
+/** "yes"/"haan"/1 or "no"/"nahi"/2, in any of the patient's languages; null when it is neither. */
+function yesNo(text: string): boolean | null {
+  const word = text.trim().toLowerCase().replace(/[.!।]+$/, "");
+  if (/^(1|yes|y|ok|okay|haan|haa|han|ha|ji|ji haan|confirm|cancel it|yes, cancel it|हाँ|हां|हाँ, रद्द करें|હા)$/.test(word)) return true;
+  if (/^(2|no|n|nahi|nahin|na|keep|keep my visit|नहीं|ना|विज़िट रहने दें|ના)$/.test(word)) return false;
+  return null;
+}
+
+/**
+ * The last question before a visit is cancelled, since a cancelled queue number cannot come back.
+ * The buttons carry the visit, so an old tap still means this visit.
+ */
+async function askCancel(clinic: ClinicRecord, phone: string, visit: ActiveVisit, lang: BotLanguage): Promise<BotReply> {
+  const t = botText(lang);
+  await saveConversation({ clinicId: clinic.id, phoneE164: phone, state: "CANCEL_CONFIRM", context: { cancelId: visit.id } });
+  return {
+    prompt: t.cancelConfirm(visitLine(clinic, visit, lang)),
+    options: [
+      { id: `do:cancelyes:${visit.id}`, title: t.cancelYes },
+      { id: "do:keep", title: t.cancelKeep },
+    ],
+  };
+}
+
+/** A visit picked to cancel, from a list or a message's button: ask first. */
+async function confirmCancelFor(clinic: ClinicRecord, phone: string, visitId: string, lang: BotLanguage): Promise<BotReply> {
+  const t = botText(lang);
+  const open = await activeForClinic(clinic.id, phone);
+  const visit = open.find((row) => row.id === visitId);
+  if (!visit) {
+    await saveConversation({ clinicId: clinic.id, phoneE164: phone, state: "START", context: {} });
+    const past = await findAppointment(clinic.id, visitId);
+    if (past && past.patientPhone === phone && past.status === "cancelled") return withActions(lang, t.alreadyCancelled(past.tokenNo), ["status", "book"]);
+    return withActions(lang, t.noActiveCancel, ["book", "help"]);
+  }
+  if (visit.status === "in_consultation") return withActions(lang, t.withDoctorNowCancel, ["status", "help"]);
+  return askCancel(clinic, phone, visit, lang);
+}
+
+/** The typed answer to "Cancel this visit?". */
+async function cancelConfirmAnswer(booking: BookingService, clinic: ClinicRecord, phone: string, text: string, context: Context, lang: BotLanguage): Promise<BotReply> {
+  const t = botText(lang);
+  const answer = yesNo(text);
+  // Neither yes nor no: ask the same question again, with its buttons.
+  if (answer === null) return confirmCancelFor(clinic, phone, context.cancelId ?? "", lang);
+  if (!answer) {
+    await saveConversation({ clinicId: clinic.id, phoneE164: phone, state: "START", context: {} });
+    return withActions(lang, t.cancelKept, ["status", "change"]);
+  }
+  return cancelVisitById(booking, clinic, phone, context.cancelId ?? "", lang);
 }
 
 /** Cancels one visit of this phone, whichever list or message the patient tapped it from. */
@@ -1057,13 +1131,18 @@ async function cancelPick(
 ): Promise<BotReply> {
   const t = botText(lang);
   const ids = (context.cancelIds ?? "").split(",").filter(Boolean);
+  // "No" / "nahi" while choosing: keep everything, as the last row does.
+  if (parseChoice(text) === null && yesNo(text) === false) {
+    await saveConversation({ clinicId: clinic.id, phoneE164: phone, state: "START", context: {} });
+    return withActions(lang, t.cancelKept, ["status", "change"]);
+  }
   const choice = parseChoice(text);
   if (choice === null || choice < 1 || choice > ids.length + 1) {
     return t.replyNumber(ids.length + 1);
   }
   await saveConversation({ clinicId: clinic.id, phoneE164: phone, state: "START", context: {} });
   if (choice === ids.length + 1) return withActions(lang, t.cancelKept, ["status", "change"]);
-  return cancelVisitById(booking, clinic, phone, ids[choice - 1] ?? "", lang);
+  return confirmCancelFor(clinic, phone, ids[choice - 1] ?? "", lang);
 }
 
 /** Offers the next open days. A visit on the doctor's leave day is the one to move first. */
@@ -1291,7 +1370,9 @@ function moveContext(clinic: ClinicRecord, visit: ActiveVisit, lang: BotLanguage
 async function doAction(booking: BookingService, clinic: ClinicRecord, phone: string, text: string, lang: BotLanguage): Promise<BotReply> {
   const t = botText(lang);
   const [, action, visitId = "", first = "", second = ""] = text.split(":");
-  if (action === "cancel") return cancelVisitById(booking, clinic, phone, visitId, lang);
+  // A visit tapped in a list or on its message: ask first. Only "Yes, cancel it" cancels.
+  if (action === "cancel") return confirmCancelFor(clinic, phone, visitId, lang);
+  if (action === "cancelyes") return cancelVisitById(booking, clinic, phone, visitId, lang);
   if (action === "stop") return stopFlow(clinic, phone, lang);
   if (action === "keep") {
     const open = await freshConversation(clinic.id, phone);
@@ -1450,6 +1531,26 @@ async function followUpReply(booking: BookingService, clinic: ClinicRecord, phon
     return typeof menu === "string" ? menu : { ...menu, prompt: `${t.followUpNone}\n\n${menu.prompt}` };
   }
   return askForDay(booking, clinic, phone, { doctorId: doctor.id }, doctor.name, lang, t.dayPrompt(doctor.name));
+}
+
+/**
+ * "I'm at the clinic": today's booked visits on this phone are checked in, as the desk would do,
+ * so no more queue messages go to them. The next message is the prescription or bill after the visit.
+ * A family that came together is checked in together.
+ */
+async function atClinicReply(clinic: ClinicRecord, phone: string, lang: BotLanguage): Promise<BotReply> {
+  const t = botText(lang);
+  const today = getClinicToday(clinic.timezone);
+  const visits = (await activeForClinic(clinic.id, phone)).filter((visit) => visit.visitDate === today && visit.status !== "in_consultation");
+  if (visits.length === 0) return withActions(lang, t.notToday, ["status", "book"]);
+  const now = new Date().toISOString();
+  for (const visit of visits) {
+    if (visit.status === "booked") await updateStatus(visit.id, "arrived", { arrivedAt: now }, "booked");
+  }
+  await bumpClinic(clinic.id, ["queue"]);
+  const names = visits.map((visit) => visit.patientName).join(", ");
+  await tellDesk(clinic, phone, "Patient is at the clinic", "says they are in the waiting room. Marked as arrived.", true);
+  return withActions(lang, t.atClinic(names), ["status", "location"]);
 }
 
 /** The visit a "coming" or "late" tap is about: today's first, else the next one booked. */
