@@ -353,16 +353,19 @@ export function createCronService(
 ) {
   return {
     async run(now = new Date()) {
+      let failures = 0;
       // One failure (mail provider down, one clinic's bad data) must not stop every clinic's reminders.
       try {
         await sendPlanExpiryNotices(now);
       } catch {
+        failures++;
         console.error("cron plan expiry notices failed");
       }
       for (const clinicId of await listClinicIds()) {
         try {
           await runClinic(notifications, clinicId, now);
         } catch {
+          failures++;
           console.error(`cron failed for clinic ${clinicId}`);
         }
       }
@@ -370,25 +373,30 @@ export function createCronService(
         // New owners who verified but stopped: what is left, 1 hour and 24 hours after signup.
         await sendSetupReminders(now);
       } catch {
+        failures++;
         console.error("cron setup reminders failed");
       }
       try {
         // Monthly, from 11 am India time: own-WhatsApp setup guide to owners not live on their number.
         await sendMonthlyWhatsAppSetupGuide(now);
       } catch {
+        failures++;
         console.error("cron whatsapp setup guide failed");
       }
       try {
         await purgeAbandonedUnverifiedSignups(now);
       } catch {
+        failures++;
         console.error("cron purge unverified signups failed");
       }
       try {
         await checkSystemHealth({ redisUrl: options.redisUrl }, now);
-        await recordCronHeartbeat(now);
       } catch {
+        failures++;
         console.error("cron system health check failed");
       }
+      if (failures) throw new Error(`Cron completed with ${failures} failed stages`);
+      await recordCronHeartbeat(now);
       return { ok: true as const };
     },
   };

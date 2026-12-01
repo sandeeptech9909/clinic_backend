@@ -1,4 +1,4 @@
-import { collection, mongoOptions } from "../../db/database.ts";
+import { collection, mongoOptions, transaction } from "../../db/database.ts";
 import type { ClinicAi } from "../../domain.ts";
 import { AI_LOW_CREDITS } from "./packs.ts";
 
@@ -86,7 +86,7 @@ type ClinicAiDoc = { _id: string; ai?: Partial<ClinicAi> };
 
 /** Takes the credits for one call; false when the add-on is off, ended, or short of credits. */
 export async function spendAiCredits(clinicId: string, feature: AiFeature, now = new Date()) {
-  await refreshAiSpend();
+  await refreshAiSpend(monthlyBudgetUsd() !== null);
   if (aiProviderIssue()) return false;
   const cost = AI_COSTS[feature];
   const result = await collection<ClinicAiDoc>("clinics").updateOne(
@@ -165,32 +165,34 @@ export async function recordAiUsage(input: {
   refunded?: boolean;
 }) {
   const costUsd = input.costUsd ?? 0;
-  let credits = input.refunded ? 0 : AI_COSTS[input.feature];
-  const extra = input.refunded ? 0 : Math.max(0, creditsForCost(costUsd) - AI_COSTS[input.feature]);
-  if (extra > 0) {
-    await collection<ClinicAiDoc>("clinics").updateOne(
-      { _id: input.clinicId } as never,
-      [{ $set: { "ai.credits": { $max: [0, { $subtract: ["$ai.credits", extra] }] } } }] as never,
+  await transaction(async () => {
+    let credits = input.refunded ? 0 : AI_COSTS[input.feature];
+    const extra = input.refunded ? 0 : Math.max(0, creditsForCost(costUsd) - AI_COSTS[input.feature]);
+    if (extra > 0) {
+      const before = await collection<ClinicAiDoc>("clinics").findOneAndUpdate(
+        { _id: input.clinicId } as never,
+        [{ $set: { "ai.credits": { $max: [0, { $subtract: ["$ai.credits", extra] }] } } }] as never,
+        { ...mongoOptions(), returnDocument: "before" },
+      );
+      credits += Math.min(extra, Math.max(0, before?.ai?.credits ?? 0));
+    }
+    await collection<UsageDoc>("ai_usage").insertOne(
+      {
+        _id: crypto.randomUUID(),
+        clinicId: input.clinicId,
+        feature: input.feature,
+        credits,
+        at: new Date().toISOString(),
+        outcome: input.outcome.slice(0, 40),
+        inputTokens: input.inputTokens ?? 0,
+        outputTokens: input.outputTokens ?? 0,
+        model: input.model ?? null,
+        costUsd,
+      },
       mongoOptions(),
     );
-    credits += extra;
-    await warnIfLow(input.clinicId);
-  }
-  await collection<UsageDoc>("ai_usage").insertOne(
-    {
-      _id: crypto.randomUUID(),
-      clinicId: input.clinicId,
-      feature: input.feature,
-      credits,
-      at: new Date().toISOString(),
-      outcome: input.outcome.slice(0, 40),
-      inputTokens: input.inputTokens ?? 0,
-      outputTokens: input.outputTokens ?? 0,
-      model: input.model ?? null,
-      costUsd,
-    },
-    mongoOptions(),
-  );
+  });
+  if (!input.refunded && creditsForCost(costUsd) > AI_COSTS[input.feature]) await warnIfLow(input.clinicId);
   budget.spentUsd += costUsd;
 }
 

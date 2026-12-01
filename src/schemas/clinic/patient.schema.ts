@@ -113,6 +113,11 @@ const consentRow = z.object({
 });
 
 export const patientExportResponseSchema = z.object({
+  exportVersion: z.literal(2),
+  labReports: z.array(z.object({
+    id: z.string(), fileName: z.string(), mimeType: z.string(), size: z.number(),
+    uploadedAt: z.string(), results: z.array(z.unknown()), filePath: z.string(),
+  })),
   generatedAt: z.string(),
   clinic: z.object({ name: z.string(), address: z.string().nullable(), phone: z.string().nullable() }),
   patient: z.object({

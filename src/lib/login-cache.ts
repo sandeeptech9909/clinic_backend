@@ -10,6 +10,7 @@ const MAX = 5_000;
 const checks = new Map<string, { staff: StaffRecord; at: number }>();
 
 export function cachedLogin(token: string): StaffRecord | null {
+  if (process.env.NODE_ENV === "production") return null;
   const entry = checks.get(token);
   if (!entry) return null;
   if (Date.now() - entry.at >= LOGIN_CHECK_TTL_MS) {
@@ -20,6 +21,7 @@ export function cachedLogin(token: string): StaffRecord | null {
 }
 
 export function rememberLogin(token: string, staff: StaffRecord) {
+  if (process.env.NODE_ENV === "production") return;
   if (checks.size >= MAX) checks.clear();
   checks.set(token, { staff, at: Date.now() });
 }

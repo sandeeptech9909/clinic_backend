@@ -47,6 +47,20 @@ export async function applyPaidPlan(
   /** The extra seats paid with this plan. Left out: worked out (kept on renewal, people in use on a change). */
   seats?: SeatCounts | null,
 ) {
+  const notify = await activatePaidPlan(clinicId, plan, billingMonths, askedBy, payment, seats);
+  await notify();
+}
+
+/** Return the notifications so payment callers can dispatch them after a committed grant. */
+export async function activatePaidPlan(
+  clinicId: string,
+  plan: ClinicPlan,
+  billingMonths: BillingPeriodMonths,
+  askedBy: string,
+  payment?: PaymentRecord,
+  /** The extra seats paid with this plan. Left out: worked out (kept on renewal, people in use on a change). */
+  seats?: SeatCounts | null,
+) {
   const clinic = await findClinicById(clinicId);
   if (!clinic) throw new AppError(404, "Clinic not found");
   // Extra seats live on the owner's main clinic; decided before the plan changes.
@@ -81,57 +95,59 @@ export async function applyPaidPlan(
   });
   await applyExtraSeats(primary.id, nextSeats);
   await applyPlanCompliance(clinicId);
-  const label = plan === "enterprise" ? "Enterprise" : plan === "pro" ? "Pro" : "Starter";
-  // Said plainly, so nobody reads "1 month" as the free trial being cut short.
-  const periodLabel =
-    (billingMonths === 12 ? "1 year" : "1 month") +
-    (trialUntil ? ` after the free trial (paid until ${shortDate(new Date(planExpiresAt))})` : "");
-  const directory = await listDirectory();
-  const owner = directory.find((row) => row.clinicId === clinicId && row.role === "owner");
-  if (owner?.email) {
-    await sendPlanDecisionEmail({
-      to: owner.email,
-      name: owner.name,
-      clinicName: clinic.name,
-      plan: `${label} (${periodLabel})`,
-      accepted: true,
-    });
-  }
-  // First online payment that finishes signup → ops-only alert (not during mid-signup).
-  if (firstSignupPayment && owner) {
-    try {
-      const adminUrl = `${(process.env.ADMIN_APP_URL || "http://localhost:3003").replace(/\/$/, "")}/clinics/${clinic.id}`;
-      await sendNewClinicSignupOpsEmail({
-        to: opsEmail(),
+  return async () => {
+    const label = plan === "enterprise" ? "Enterprise" : plan === "pro" ? "Pro" : "Starter";
+    // Said plainly, so nobody reads "1 month" as the free trial being cut short.
+    const periodLabel =
+      (billingMonths === 12 ? "1 year" : "1 month") +
+      (trialUntil ? ` after the free trial (paid until ${shortDate(new Date(planExpiresAt))})` : "");
+    const directory = await listDirectory();
+    const owner = directory.find((row) => row.clinicId === clinicId && row.role === "owner");
+    if (owner?.email) {
+      await sendPlanDecisionEmail({
+        to: owner.email,
+        name: owner.name,
         clinicName: clinic.name,
-        clinicSlug: clinic.slug,
-        clinicId: clinic.id,
-        ownerName: owner.name,
-        ownerEmail: owner.email,
-        phone: clinic.phone || "",
-        plan: plan === "enterprise" ? "enterprise" : plan === "starter" ? "starter" : "pro",
-        status: "paid_online",
-        adminUrl,
+        plan: `${label} (${periodLabel})`,
+        accepted: true,
       });
-    } catch (err) {
-      console.error("[PLAN] Could not dispatch ops new-clinic paid email:", err);
     }
-  }
-  const { pushClinicInbox, pushAdminInbox } = await import("../inbox.notify.ts");
-  await pushClinicInbox({
-    clinicId,
-    type: "plan",
-    title: payment ? "Payment received" : "Plan approved",
-    body: `${clinic.name} is on ${label} for ${periodLabel}.`,
-    href: "/app/settings",
-  });
-  await pushAdminInbox({
-    clinicId,
-    type: "plan",
-    title: payment ? "Plan paid online" : "Plan approved",
-    body: `${askedBy} — ${clinic.name} is on ${label} for ${periodLabel}.`,
-    href: `/clinics/${clinicId}`,
-  });
+    // First online payment that finishes signup → ops-only alert (not during mid-signup).
+    if (firstSignupPayment && owner) {
+      try {
+        const adminUrl = `${(process.env.ADMIN_APP_URL || "http://localhost:3003").replace(/\/$/, "")}/clinics/${clinic.id}`;
+        await sendNewClinicSignupOpsEmail({
+          to: opsEmail(),
+          clinicName: clinic.name,
+          clinicSlug: clinic.slug,
+          clinicId: clinic.id,
+          ownerName: owner.name,
+          ownerEmail: owner.email,
+          phone: clinic.phone || "",
+          plan: plan === "enterprise" ? "enterprise" : plan === "starter" ? "starter" : "pro",
+          status: "paid_online",
+          adminUrl,
+        });
+      } catch (err) {
+        console.error("[PLAN] Could not dispatch ops new-clinic paid email:", err);
+      }
+    }
+    const { pushClinicInbox, pushAdminInbox } = await import("../inbox.notify.ts");
+    await pushClinicInbox({
+      clinicId,
+      type: "plan",
+      title: payment ? "Payment received" : "Plan approved",
+      body: `${clinic.name} is on ${label} for ${periodLabel}.`,
+      href: "/app/settings",
+    });
+    await pushAdminInbox({
+      clinicId,
+      type: "plan",
+      title: payment ? "Plan paid online" : "Plan approved",
+      body: `${askedBy} — ${clinic.name} is on ${label} for ${periodLabel}.`,
+      href: `/clinics/${clinicId}`,
+    });
+  };
 }
 
 /**

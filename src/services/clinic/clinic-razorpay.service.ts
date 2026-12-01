@@ -1,4 +1,6 @@
-import { createHmac, randomUUID } from "node:crypto";
+import { readMerchantSecret } from "../../lib/merchant-secret.ts";
+import { transaction } from "../../db/database.ts";
+import { createHmac } from "node:crypto";
 import { AppError } from "../../lib/errors.ts";
 import { clinicOf } from "../../lib/access.ts";
 import { PLAN_LIMITS, type StaffRecord, planLimitsFor } from "../../domain.ts";
@@ -7,9 +9,10 @@ import {
   claimPaymentPaid,
   findOpenVisitPaymentLink,
   findPayment,
-  insertPayment,
+  createPaymentIntent,
+  bindPaymentIntent,
+  findPaymentIntent,
   markPaymentMismatch,
-  releasePaymentClaim,
 } from "../../repositories/payment.repository.ts";
 import { findAppointmentById, updatePayment } from "../../repositories/appointment.repository.ts";
 import { labVisitsFor, updateLabVisit } from "../../repositories/lab.repository.ts";
@@ -44,13 +47,13 @@ export async function connectClinicRazorpay(
   const keyId = input.keyId.trim();
   const keySecretIn = input.keySecret?.trim() || "";
   const webhookSecret =
-    input.webhookSecret === undefined ? clinic.razorpayWebhookSecret : input.webhookSecret?.trim() || null;
+    input.webhookSecret === undefined ? readMerchantSecret(clinic.id, "razorpayWebhookSecret", clinic.razorpayWebhookSecret) : input.webhookSecret?.trim() || null;
   if (!/^rzp_(live|test)_[A-Za-z0-9]+$/.test(keyId)) {
     throw new AppError(400, "Enter a valid Razorpay Key ID (starts with rzp_live_ or rzp_test_).");
   }
   const keepingSecret =
     Boolean(clinic.razorpayKeySecret) && clinic.razorpayKeyId === keyId && keySecretIn.length === 0;
-  const keySecret = keepingSecret ? clinic.razorpayKeySecret! : keySecretIn;
+  const keySecret = keepingSecret ? readMerchantSecret(clinic.id, "razorpayKeySecret", clinic.razorpayKeySecret)! : keySecretIn;
   if (keySecret.length < 20) throw new AppError(400, "Enter the Razorpay Key Secret from your dashboard.");
   if (!keepingSecret) await assertClinicKeysWork(keyId, keySecret);
   await updateClinic(clinic.id, {
@@ -122,11 +125,8 @@ export async function createVisitPaymentLink(input: {
   if (!clinicHasRazorpay(input.clinic)) return null;
   const amountPaise = Math.round(input.amountInr * 100);
   if (amountPaise < 100) return null;
-  // Reuse an open link for the same visit + amount so retries do not mint many live URLs.
-  // Skip reuse when a custom return path is needed — callback URL is baked into the link.
-  const existing = await findOpenVisitPaymentLink(input.appointmentId, amountPaise);
-  if (existing?.shortUrl && !input.returnPath) return existing.shortUrl;
-  const credentials = Buffer.from(`${input.clinic.razorpayKeyId}:${input.clinic.razorpayKeySecret}`).toString("base64");
+  const secret = readMerchantSecret(input.clinic.id, "razorpayKeySecret", input.clinic.razorpayKeySecret);
+  const credentials = Buffer.from(`${input.clinic.razorpayKeyId}:${secret}`).toString("base64");
   const apiBase = (process.env.API_PUBLIC_URL || "http://localhost:4000").replace(/\/$/, "");
   const returnParams = new URLSearchParams({ slug: input.clinic.slug });
   const safeReturn =
@@ -137,6 +137,19 @@ export async function createVisitPaymentLink(input: {
       ? input.returnPath
       : null;
   if (safeReturn) returnParams.set("next", safeReturn);
+  const existing = await findOpenVisitPaymentLink(input.appointmentId, amountPaise, safeReturn);
+  if (existing?.shortUrl) return existing.shortUrl;
+  const expiresAtSeconds = Math.floor(Date.now() / 1000) + LINK_LIFETIME_SECONDS;
+  const reference = await createPaymentIntent({
+    clinicId: input.clinic.id,
+    kind: "visit",
+    appointmentId: input.appointmentId,
+    amountPaise,
+    plan: input.clinic.plan || "starter",
+    months: 1,
+    returnPath: safeReturn,
+    expiresAt: new Date(expiresAtSeconds * 1000).toISOString(),
+  });
   const response = await fetch("https://api.razorpay.com/v1/payment_links", {
     method: "POST",
     headers: { Authorization: `Basic ${credentials}`, "Content-Type": "application/json" },
@@ -144,8 +157,8 @@ export async function createVisitPaymentLink(input: {
       amount: amountPaise,
       currency: "INR",
       accept_partial: false,
-      expire_by: Math.floor(Date.now() / 1000) + LINK_LIFETIME_SECONDS,
-      reference_id: randomUUID().replaceAll("-", "").slice(0, 32),
+      expire_by: expiresAtSeconds,
+      reference_id: reference,
       description: input.description.slice(0, 200),
       customer: {
         name: input.patientName.slice(0, 100),
@@ -171,16 +184,7 @@ export async function createVisitPaymentLink(input: {
   }
   const link = (await response.json()) as { id?: string; short_url?: string };
   if (!link.id || !link.short_url) return null;
-  await insertPayment({
-    id: link.id,
-    clinicId: input.clinic.id,
-    kind: "visit",
-    appointmentId: input.appointmentId,
-    amountPaise,
-    plan: input.clinic.plan || "starter",
-    months: 1,
-    shortUrl: link.short_url,
-  });
+  await bindPaymentIntent(reference, link.id, link.short_url);
   return link.short_url;
 }
 /** Razorpay redirects here with signed query params after the patient pays the visit link. */
@@ -194,16 +198,19 @@ export async function confirmVisitPaymentFromCallback(query: Record<string, stri
     throw new AppError(400, "Payment confirmation is incomplete.");
   }
   if (status !== "paid") throw new AppError(400, "Payment is not completed yet.");
-  const row = await findPayment(linkId);
+  const existing = await findPayment(linkId);
+  const intent = existing ? null : await findPaymentIntent(referenceId);
+  const row = existing ?? intent?.order;
   if (!row || row.kind !== "visit" || !row.appointmentId) {
     throw new AppError(404, "Payment link not found.");
   }
   const clinic = await findClinicById(row.clinicId);
   if (!clinic?.razorpayKeySecret) throw new AppError(404, "Clinic payment is not configured.");
   const payload = `${linkId}|${referenceId}|${status}|${paymentId}`;
-  const expected = createHmac("sha256", clinic.razorpayKeySecret).update(payload).digest("hex");
+  const expected = createHmac("sha256", readMerchantSecret(clinic.id, "razorpayKeySecret", clinic.razorpayKeySecret)!).update(payload).digest("hex");
   if (!safeEqual(signature, expected)) throw new AppError(401, "Invalid payment signature.");
-  const marked = await markVisitPaymentPaid(row.id, row.appointmentId, row.amountPaise, paymentId, null);
+  if (intent) await bindPaymentIntent(intent._id, linkId);
+  const marked = await markVisitPaymentPaid(linkId, row.appointmentId, row.amountPaise, paymentId, null);
   return { ok: true as const, appointmentId: row.appointmentId, ...marked };
 }
 
@@ -212,14 +219,16 @@ export async function handleClinicVisitWebhook(rawBody: Buffer, signatureHeader:
   const parsed = event as {
     event?: string;
     payload?: {
-      payment_link?: { entity?: { id?: string; amount_paid?: number } };
+      payment_link?: { entity?: { id?: string; reference_id?: string; amount_paid?: number } };
       payment?: { entity?: { id?: string; method?: string } };
     };
   };
   if (parsed.event !== "payment_link.paid") return { ok: true as const };
   const link = parsed.payload?.payment_link?.entity;
   if (!link?.id) return { ok: true as const };
-  const row = await findPayment(link.id);
+  const existing = await findPayment(link.id);
+  const intent = existing ? null : await findPaymentIntent(link.reference_id);
+  const row = existing ?? intent?.order;
   if (!row || row.kind !== "visit" || !row.appointmentId) {
     // Not our visit link (or SaaS link hit the wrong URL) — ignore quietly.
     return { ok: true as const };
@@ -230,18 +239,19 @@ export async function handleClinicVisitWebhook(rawBody: Buffer, signatureHeader:
     console.error(`Clinic visit webhook ignored (no webhook secret): clinic ${row.clinicId}`);
     return { ok: true as const };
   }
-  const expected = createHmac("sha256", clinic.razorpayWebhookSecret).update(rawBody).digest("hex");
+  const expected = createHmac("sha256", readMerchantSecret(clinic.id, "razorpayWebhookSecret", clinic.razorpayWebhookSecret)!).update(rawBody).digest("hex");
   if (!signatureHeader || !safeEqual(signatureHeader, expected)) {
     throw new AppError(401, "Invalid signature");
   }
+  if (intent) await bindPaymentIntent(intent._id, link.id);
   const amountPaid = Number(link.amount_paid);
   if (!Number.isFinite(amountPaid) || amountPaid !== row.amountPaise) {
-    await markPaymentMismatch(row.id);
+    await markPaymentMismatch(link.id);
     return { ok: true as const };
   }
   const paymentId = parsed.payload?.payment?.entity?.id ?? null;
   const method = parsed.payload?.payment?.entity?.method;
-  await markVisitPaymentPaid(row.id, row.appointmentId, row.amountPaise, paymentId, method);
+  await markVisitPaymentPaid(link.id, row.appointmentId, row.amountPaise, paymentId, method);
   return { ok: true as const };
 }
 
@@ -252,21 +262,21 @@ async function markVisitPaymentPaid(
   paymentId: string | null,
   method?: string | null,
 ): Promise<{ tokenNo: number; doctorName: string; fullPaid: boolean; queuePath: string }> {
-  const empty = { tokenNo: 0, doctorName: "", fullPaid: false, queuePath: "" };
-  if (!(await claimPaymentPaid(paymentRowId, paymentId))) {
-    const existing = await findAppointmentById(appointmentId);
-    if (!existing) return empty;
-    return {
-      tokenNo: existing.tokenNo,
-      doctorName: existing.doctorName,
-      fullPaid: existing.paymentStatus === "paid",
-      queuePath: `/q/${(await findClinicById(existing.clinicId))?.slug ?? "clinic"}/${existing.doctorId}?token=${existing.tokenNo}`,
-    };
-  }
-  try {
+  const result = await transaction(async () => {
+    const empty = { tokenNo: 0, doctorName: "", fullPaid: false, queuePath: "" };
+    if (!(await claimPaymentPaid(paymentRowId, paymentId))) {
+      const existing = await findAppointmentById(appointmentId);
+      if (!existing) return { ...empty, receipt: undefined };
+      return {
+        tokenNo: existing.tokenNo,
+        doctorName: existing.doctorName,
+        fullPaid: existing.paymentStatus === "paid",
+        receipt: undefined,
+        queuePath: `/q/${(await findClinicById(existing.clinicId))?.slug ?? "clinic"}/${existing.doctorId}?token=${existing.tokenNo}`,
+      };
+    }
     const appointment = await findAppointmentById(appointmentId);
     if (!appointment) {
-      await releasePaymentClaim(paymentRowId);
       throw new AppError(404, "Visit not found for this payment");
     }
     const clinic = await findClinicById(appointment.clinicId);
@@ -275,7 +285,7 @@ async function markVisitPaymentPaid(
       // Desk already took the fee — this online pay is an overpay to refund outside ClinicTurn.
       const { recordOverpay } = await import("../../repositories/appointment.repository.ts");
       await recordOverpay(appointmentId, amountPaise / 100);
-      return { tokenNo: appointment.tokenNo, doctorName: appointment.doctorName, fullPaid: true, queuePath };
+      return { tokenNo: appointment.tokenNo, doctorName: appointment.doctorName, fullPaid: true, queuePath, receipt: undefined };
     }
     const mode = method === "card" || method === "emi" ? "card" : method === "upi" || method === "wallet" ? "upi" : "other";
     const labMap = await labVisitsFor(appointment.clinicId, [appointmentId]);
@@ -300,12 +310,7 @@ async function markVisitPaymentPaid(
           paidTo: { staffId: "razorpay", name: `Advance ₹${advanceTotal} (Razorpay)` },
         });
       }
-      void maybeNotifyOnlinePaymentReceipt({
-        appointmentId,
-        amountInr: paidInr,
-        kind: "advance",
-      });
-      return { tokenNo: appointment.tokenNo, doctorName: appointment.doctorName, fullPaid: false, queuePath };
+      return { tokenNo: appointment.tokenNo, doctorName: appointment.doctorName, fullPaid: false, queuePath, receipt: { appointmentId, amountInr: paidInr, kind: "advance" as const } };
     }
     // Full settlement: keep the real bill on the visit (never shrink fee to the last link amount).
     await updatePayment(appointmentId, {
@@ -361,14 +366,9 @@ async function markVisitPaymentPaid(
         // Payment is saved; register snapshot must not undo it.
       }
     }
-    void maybeNotifyOnlinePaymentReceipt({
-      appointmentId,
-      amountInr: billTotal,
-      kind: "full",
-    });
-    return { tokenNo: appointment.tokenNo, doctorName: appointment.doctorName, fullPaid: true, queuePath };
-  } catch (error) {
-    await releasePaymentClaim(paymentRowId);
-    throw error;
-  }
+    return { tokenNo: appointment.tokenNo, doctorName: appointment.doctorName, fullPaid: true, queuePath, receipt: { appointmentId, amountInr: billTotal, kind: "full" as const } };
+  });
+  if (result.receipt) void maybeNotifyOnlinePaymentReceipt(result.receipt);
+  const { tokenNo, doctorName, fullPaid, queuePath } = result;
+  return { tokenNo, doctorName, fullPaid, queuePath };
 }

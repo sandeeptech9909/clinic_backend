@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { transaction } from "../../db/database.ts";
 import { type BillingPeriodMonths, type ClinicPlan, type CreditPackId, type SeatCounts, type StaffRecord } from "../../domain.ts";
 import { creditPack, planPriceWithSeats, quoteManualCredits } from "../pricing/pricing.service.ts";
 import { applyExtraSeats, createExtraSeatsService, extrasForPlan } from "./extra-seats.service.ts";
@@ -6,9 +6,9 @@ import { orgPrimaryOf } from "../../lib/org-branches.ts";
 import { clinicOf } from "../../lib/access.ts";
 import { AppError } from "../../lib/errors.ts";
 import { findClinicById, type ClinicRecord } from "../../repositories/clinic.repository.ts";
-import { claimPaymentPaid, findPayment, insertPayment, markPaymentMismatch, releasePaymentClaim } from "../../repositories/payment.repository.ts";
+import { claimPaymentPaid, findPayment, createPaymentIntent, bindPaymentIntent, findPaymentIntent, markPaymentMismatch } from "../../repositories/payment.repository.ts";
 import { addCredits } from "../../repositories/credit.repository.ts";
-import { applyPaidPlan } from "./plan-activation.ts";
+import { activatePaidPlan } from "./plan-activation.ts";
 
 const LINK_LIFETIME_SECONDS = 7 * 24 * 60 * 60;
 
@@ -121,6 +121,7 @@ async function openRazorpayLink(
   const amountPaise = input.amountPaise;
   const appBase = (process.env.CLINIC_APP_URL || "http://localhost:3002").replace(/\/$/, "");
   const credentials = Buffer.from(`${process.env.RAZORPAY_KEY_ID}:${process.env.RAZORPAY_KEY_SECRET}`).toString("base64");
+  const reference = await createPaymentIntent({ clinicId: clinic.id, amountPaise, ...input.record });
   const response = await fetch("https://api.razorpay.com/v1/payment_links", {
     method: "POST",
     headers: { Authorization: `Basic ${credentials}`, "Content-Type": "application/json" },
@@ -129,7 +130,7 @@ async function openRazorpayLink(
       currency: "INR",
       accept_partial: false,
       expire_by: Math.floor(Date.now() / 1000) + LINK_LIFETIME_SECONDS,
-      reference_id: randomUUID().replaceAll("-", "").slice(0, 32),
+      reference_id: reference,
       description: input.description,
       customer: { name: customer.name, email: customer.email },
       notify: { sms: false, email: false },
@@ -145,7 +146,7 @@ async function openRazorpayLink(
   }
   const link = (await response.json()) as { id?: string; short_url?: string };
   if (!link.id || !link.short_url) throw new AppError(502, "The payment page could not be opened. Please try again.");
-  await insertPayment({ id: link.id, clinicId: clinic.id, amountPaise, ...input.record });
+  await bindPaymentIntent(reference, link.id);
   return link.short_url;
 }
 
@@ -169,14 +170,21 @@ export function createPaymentService() {
       const parsed = event as {
         event?: string;
         payload?: {
-          payment_link?: { entity?: { id?: string; amount_paid?: number } };
+          payment_link?: { entity?: { id?: string; reference_id?: string; amount_paid?: number } };
           payment?: { entity?: { id?: string } };
         };
       };
       if (parsed.event !== "payment_link.paid") return { ok: true as const };
       const link = parsed.payload?.payment_link?.entity;
       if (!link?.id) return { ok: true as const };
-      const row = await findPayment(link.id);
+      let row = await findPayment(link.id);
+      if (!row && link.reference_id?.startsWith("ct_")) {
+        const intent = await findPaymentIntent(link.reference_id);
+        if (!intent) throw new AppError(503, "Payment reference is pending reconciliation");
+        if (intent.order.kind === "visit") return { ok: true as const };
+        await bindPaymentIntent(intent._id, link.id);
+        row = await findPayment(link.id);
+      }
       if (!row) {
         console.error("Razorpay event for an unknown payment link");
         return { ok: true as const };
@@ -197,10 +205,10 @@ export function createPaymentService() {
         return { ok: true as const };
       }
       const paymentId = parsed.payload?.payment?.entity?.id ?? null;
-      if (!(await claimPaymentPaid(row.id, paymentId))) return { ok: true as const };
-      try {
+      const notify = await transaction(async () => {
+        if (!(await claimPaymentPaid(row.id, paymentId))) return;
         if (row.kind === "credits") {
-          await addCredits({
+          const granted = await addCredits({
             clinicId: row.clinicId,
             credits: row.credits,
             kind: "purchase",
@@ -208,12 +216,13 @@ export function createPaymentService() {
             note: paymentId ? `Razorpay ${paymentId}` : "Razorpay",
             by: "razorpay",
           });
-          return { ok: true as const };
+          if (!granted) throw new AppError(404, "Clinic not found for payment");
+          return;
         }
         if (row.kind === "ai_credits") {
           const { changeAiBalance } = await import("../../repositories/ai-credit.repository.ts");
           const { AI_PACK_VALID_DAYS } = await import("../../lib/ai/packs.ts");
-          await changeAiBalance({
+          const granted = await changeAiBalance({
             clinicId: row.clinicId,
             kind: "purchase",
             credits: row.credits,
@@ -223,23 +232,21 @@ export function createPaymentService() {
             note: paymentId ? `Razorpay ${paymentId}` : "Razorpay",
             by: "razorpay",
           });
-          return { ok: true as const };
+          if (!granted) throw new AppError(404, "Clinic not found for payment");
+          return;
         }
         if (row.kind === "seats") {
           const primary = (await orgPrimaryOf(row.clinicId)) ?? (await findClinicById(row.clinicId));
-          if (primary && row.seats) await applyExtraSeats(primary.id, row.seats);
-          return { ok: true as const };
+          if (!primary || !row.seats) throw new AppError(409, "Seat payment cannot be applied");
+          await applyExtraSeats(primary.id, row.seats);
+          return;
         }
-        await applyPaidPlan(row.clinicId, row.plan, row.months, "Paid online", {
+        return activatePaidPlan(row.clinicId, row.plan, row.months, "Paid online", {
           amount: row.amountPaise / 100,
           ref: paymentId ?? row.id,
         }, row.seats);
-      } catch (error) {
-        // The money is taken: never leave the link "paid" with nothing given. Reopen the claim and
-        // fail the request, so Razorpay redelivers the event and the next try applies it.
-        await releasePaymentClaim(row.id);
-        throw error;
-      }
+      });
+      if (notify) await notify();
       return { ok: true as const };
     },
   };

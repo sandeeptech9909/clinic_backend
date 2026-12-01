@@ -97,6 +97,14 @@ export async function setPatientMedical(clinicId: string, patientId: string, med
   return result.matchedCount > 0;
 }
 
+/** A phone-wide consent change can be attributed only when a single record has used the full number. */
+export async function singleConsentSubject(clinicId: string, phone: string) {
+  const rows = await collection<PatientDoc>("patients")
+    .find({ clinicId, phoneE164: phone }, { projection: { _id: 1, deletedAt: 1 }, ...mongoOptions() })
+    .limit(2).toArray();
+  return rows.length === 1 && !rows[0].deletedAt ? rows[0]._id : null;
+}
+
 export async function findPatientsByPhone(clinicId: string, phone: string) {
   const rows = await collection<PatientDoc>("patients")
     .find({ clinicId, phoneE164: phone, deletedAt: null }, mongoOptions())

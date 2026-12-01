@@ -1,3 +1,4 @@
+import { singleConsentSubject } from "./patient.repository.ts";
 import { optionTitle, renderTemplate, type InteractiveReply } from "../whatsapp/provider.ts";
 import { catalogByName } from "../whatsapp/template-catalog.ts";
 import { collection, isDuplicateKey, mongoOptions } from "../db/database.ts";
@@ -57,6 +58,7 @@ type MessageDoc = {
   _id: string;
   clinicId: string;
   appointmentId: string | null;
+  patientId?: string | null;
   direction: "in" | "out";
   to?: string | null;
   template: string | null;
@@ -192,6 +194,8 @@ export async function claimInbound(input: { clinicId: string; waMessageId: strin
         clinicId: input.clinicId,
         appointmentId: null,
         direction: "in",
+        patientId: input.from && /^(stop|start)$/i.test(input.body?.trim() ?? "")
+          ? await singleConsentSubject(input.clinicId, input.from) : null,
         // For a reply, `to` holds the patient's number: the other end of the chat.
         to: input.from ?? null,
         template: null,

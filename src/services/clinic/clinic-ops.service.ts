@@ -1,3 +1,4 @@
+import { transaction } from "../../db/database.ts";
 import { randomUUID } from "node:crypto";
 import type { StaffRecord } from "../../domain.ts";
 import { clinicOf } from "../../lib/access.ts";
@@ -14,10 +15,13 @@ import {
   insertStockMove,
   listAttendance,
   listMemberships,
+  membershipSummary,
   listPackages,
   listPatientMemberships,
   listStock,
   listStockMoves,
+  stockSales,
+  stockTotals,
   saveAttendance,
   saveMembership,
   savePackage,
@@ -186,19 +190,12 @@ export function createClinicOpsService() {
 
     async packages(staff: StaffRecord) {
       const clinicId = assertStaff(staff);
-      const today = await todayFor(clinicId);
-      const [packages, memberships] = await Promise.all([listPackages(clinicId), listMemberships(clinicId)]);
-      const views = memberships.map((row) => membershipView(row, today));
-      const active = views.filter((row) => row.state === "active");
-      return {
-        packages,
-        memberships: views,
-        summary: {
-          active: active.length,
-          expiringSoon: active.filter((row) => row.endsOn <= addDays(today, 30)).length,
-          soldThisMonth: views.filter((row) => row.createdAt.slice(0, 7) === today.slice(0, 7) && row.status !== "cancelled").reduce((sum, row) => sum + row.price, 0),
-        },
-      };
+      const timezone = (await findClinicById(clinicId))?.timezone || "Asia/Kolkata";
+      const today = getClinicToday(timezone);
+      const [packages, memberships, summary] = await Promise.all([
+        listPackages(clinicId), listMemberships(clinicId), membershipSummary(clinicId, today, addDays(today, 30), timezone),
+      ]);
+      return { packages, memberships: memberships.map((row) => membershipView(row, today)), summary };
     },
 
     async savePackage(
@@ -299,21 +296,20 @@ export function createClinicOpsService() {
 
     async stock(staff: StaffRecord) {
       const clinicId = assertStaff(staff);
-      const today = await todayFor(clinicId);
+      const timezone = (await findClinicById(clinicId))?.timezone || "Asia/Kolkata";
+      const today = getClinicToday(timezone);
       const since = new Date(Date.now() - 30 * 86_400_000).toISOString();
-      const [items, moves] = await Promise.all([listStock(clinicId), listStockMoves(clinicId, since)]);
+      const [items, moves, sales, totals] = await Promise.all([
+        listStock(clinicId), listStockMoves(clinicId, since), stockSales(clinicId, since, addDays(today, -1), timezone),
+        stockTotals(clinicId, addDays(today, 60)),
+      ]);
       const views = items.map((item) => stockView(item, today));
-      const todaySales = moves.filter((move) => move.reason === "sale" && move.at.slice(0, 10) >= addDays(today, -1));
       return {
         items: views,
         moves: moves.slice(0, 100),
         summary: {
-          items: views.length,
-          low: views.filter((item) => item.low).length,
-          expiring: views.filter((item) => item.expiring).length,
-          stockValue: views.reduce((sum, item) => sum + item.stock * item.price, 0),
-          salesThisMonth: moves.filter((move) => move.reason === "sale").reduce((sum, move) => sum + move.amount, 0),
-          salesRecent: todaySales.reduce((sum, move) => sum + move.amount, 0),
+          ...totals,
+          ...sales,
         },
       };
     },
@@ -374,24 +370,28 @@ export function createClinicOpsService() {
       if (!Number.isFinite(qty) || qty === 0 || Math.abs(qty) > 100_000) throw new AppError(400, "Enter a quantity");
       if (input.reason !== "adjust" && qty < 0) throw new AppError(400, "Enter a quantity above zero");
       const delta = input.reason === "purchase" ? qty : input.reason === "adjust" ? qty : -qty;
-      const updated = await changeStock(clinicId, id, delta);
-      if (!updated) throw new AppError(409, `Only ${item.stock} ${item.unit} of ${item.name} left`);
-      if (input.reason === "purchase" && (input.batch || input.expiry)) {
-        if (input.expiry && !isValidIsoDate(input.expiry)) throw new AppError(400, "Expiry is not a valid date");
-        await saveStockItem({ ...updated, batch: text(input.batch, 40) ?? updated.batch, expiry: input.expiry || updated.expiry });
+      if (input.reason === "purchase" && input.expiry && !isValidIsoDate(input.expiry)) {
+        throw new AppError(400, "Expiry is not a valid date");
       }
-      await insertStockMove({
-        id: randomUUID(),
-        clinicId,
-        itemId: id,
-        itemName: item.name,
-        qty: delta,
-        reason: input.reason,
-        amount: input.reason === "sale" ? Math.round(qty * item.price * 100) / 100 : 0,
-        note: text(input.note, 120),
-        patientName: text(input.patientName, 60),
-        at: new Date().toISOString(),
-        byName: staff.name,
+      await transaction(async () => {
+        const updated = await changeStock(clinicId, id, delta);
+        if (!updated) throw new AppError(409, `Only ${item.stock} ${item.unit} of ${item.name} left`);
+        if (input.reason === "purchase" && (input.batch || input.expiry)) {
+          await saveStockItem({ ...updated, batch: text(input.batch, 40) ?? updated.batch, expiry: input.expiry || updated.expiry });
+        }
+        await insertStockMove({
+          id: randomUUID(),
+          clinicId,
+          itemId: id,
+          itemName: updated.name,
+          qty: delta,
+          reason: input.reason,
+          amount: input.reason === "sale" ? Math.round(qty * updated.price * 100) / 100 : 0,
+          note: text(input.note, 120),
+          patientName: text(input.patientName, 60),
+          at: new Date().toISOString(),
+          byName: staff.name,
+        });
       });
       const fresh = (await findStockItem(clinicId, id))!;
       return stockView(fresh, await todayFor(clinicId));

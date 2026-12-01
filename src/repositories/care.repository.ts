@@ -260,6 +260,29 @@ export type Membership = {
 type MembershipDoc = Omit<Membership, "id"> & { _id: string };
 const toMembership = ({ _id, ...rest }: MembershipDoc): Membership => ({ id: _id, ...rest });
 
+/** Dashboard totals are independent of the bounded list shown beneath them. */
+export async function membershipSummary(clinicId: string, today: string, soon: string, timezone: string) {
+  const [row] = await collection<MembershipDoc>("memberships").aggregate<{
+    active: number; expiringSoon: number; soldThisMonth: number;
+  }>([
+    { $match: { clinicId } },
+    { $set: {
+      isActive: { $and: [
+        { $ne: ["$status", "cancelled"] }, { $gte: ["$endsOn", today] },
+        { $or: [{ $eq: [{ $ifNull: ["$visitsTotal", null] }, null] }, { $lt: [{ $size: { $ifNull: ["$uses", []] } }, "$visitsTotal"] }] },
+      ] },
+      saleMonth: { $dateToString: { date: { $convert: { input: "$createdAt", to: "date", onError: null } }, format: "%Y-%m", timezone } },
+    } },
+    { $group: { _id: null,
+      active: { $sum: { $cond: ["$isActive", 1, 0] } },
+      expiringSoon: { $sum: { $cond: [{ $and: ["$isActive", { $lte: ["$endsOn", soon] }] }, 1, 0] } },
+      soldThisMonth: { $sum: { $cond: [{ $and: [{ $eq: ["$saleMonth", today.slice(0, 7)] }, { $ne: ["$status", "cancelled"] }] }, "$price", 0] } },
+    } },
+    { $project: { _id: 0 } },
+  ], mongoOptions()).toArray();
+  return row ?? { active: 0, expiringSoon: 0, soldThisMonth: 0 };
+}
+
 export async function listMemberships(clinicId: string) {
   const rows = await collection<MembershipDoc>("memberships").find({ clinicId }, mongoOptions()).sort({ createdAt: -1 }).limit(500).toArray();
   return rows.map(toMembership);
@@ -316,6 +339,22 @@ export async function listStock(clinicId: string) {
   return rows.map(toItem);
 }
 
+export async function stockTotals(clinicId: string, expiryCutoff: string) {
+  const [row] = await collection<StockDoc>("pharmacy_items").aggregate<{
+    items: number; low: number; expiring: number; stockValue: number;
+  }>([
+    { $match: { clinicId, active: true } },
+    { $group: {
+      _id: null, items: { $sum: 1 },
+      low: { $sum: { $cond: [{ $lte: ["$stock", "$reorderAt"] }, 1, 0] } },
+      expiring: { $sum: { $cond: [{ $and: [{ $gt: ["$expiry", ""] }, { $lte: ["$expiry", expiryCutoff] }] }, 1, 0] } },
+      stockValue: { $sum: { $multiply: ["$stock", "$price"] } },
+    } },
+    { $project: { _id: 0 } },
+  ], mongoOptions()).toArray();
+  return row ?? { items: 0, low: 0, expiring: 0, stockValue: 0 };
+}
+
 export async function findStockItem(clinicId: string, id: string) {
   const row = await collection<StockDoc>("pharmacy_items").findOne({ _id: id, clinicId }, mongoOptions());
   return row ? toItem(row) : undefined;
@@ -362,6 +401,22 @@ type MoveDoc = Omit<StockMove, "id"> & { _id: string };
 export async function insertStockMove(move: StockMove) {
   const { id, ...rest } = move;
   await collection<MoveDoc>("pharmacy_moves").insertOne({ _id: id, ...rest }, mongoOptions());
+}
+
+export async function stockSales(clinicId: string, since: string, yesterday: string, timezone: string) {
+  const [row] = await collection<MoveDoc>("pharmacy_moves").aggregate<{ salesThisMonth: number; salesRecent: number }>([
+    { $match: { clinicId, at: { $gte: since }, reason: "sale" } },
+    { $group: {
+      _id: null,
+      salesThisMonth: { $sum: "$amount" },
+      salesRecent: { $sum: { $cond: [
+        { $gte: [{ $dateToString: { date: { $toDate: "$at" }, format: "%Y-%m-%d", timezone } }, yesterday] },
+        "$amount", 0,
+      ] } },
+    } },
+    { $project: { _id: 0 } },
+  ], mongoOptions()).toArray();
+  return row ?? { salesThisMonth: 0, salesRecent: 0 };
 }
 
 export async function listStockMoves(clinicId: string, sinceIso: string) {

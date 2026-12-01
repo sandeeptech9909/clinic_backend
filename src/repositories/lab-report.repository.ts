@@ -42,6 +42,17 @@ export async function listLabReports(clinicId: string, patientId: string) {
   return rows.map((row) => toReport({ ...row, file: new Binary(Buffer.alloc(0)) }));
 }
 
+/** An export must include attachments older than the desk's latest 100. */
+export async function exportLabReports(clinicId: string, patientId: string) {
+  const reports = await collection<LabReportDoc>("lab_reports").find({ clinicId, patientId }, {
+    ...mongoOptions(), projection: { file: 0 },
+  }).sort({ uploadedAt: 1 }).toArray();
+  return reports.map(({ _id, fileName, mimeType, size, uploadedAt, results }) => ({
+    id: _id, fileName, mimeType, size, uploadedAt, results,
+    filePath: `/patients/${encodeURIComponent(patientId)}/lab-reports/${encodeURIComponent(_id)}/file`,
+  }));
+}
+
 export async function findLabReport(clinicId: string, id: string) {
   const row = await collection<LabReportDoc>("lab_reports").findOne({ _id: id, clinicId }, mongoOptions());
   return row ? { report: toReport(row), data: Buffer.from(row.file.buffer) } : null;

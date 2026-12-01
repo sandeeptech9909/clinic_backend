@@ -187,6 +187,7 @@ async function ensureIndexes() {
   await collection<Document & { _id: string }>("care_packages").createIndex({ clinicId: 1 });
   // AI add-on: usage per clinic for the owner's view, and the front desk's daily caps (gone after 2 days).
   await collection<Document & { _id: string }>("ai_usage").createIndex({ clinicId: 1, at: -1 });
+  await collection<Document & { _id: string }>("ai_usage").createIndex({ at: 1 });
   await collection<Document & { _id: string }>("lab_reports").createIndex({ clinicId: 1, patientId: 1, uploadedAt: -1 });
   await collection<Document & { _id: string }>("ai_front_desk").createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 });
   await collection<Document & { _id: string }>("memberships").createIndex({ clinicId: 1, holderPatientId: 1 });
@@ -247,17 +248,12 @@ async function ensureIndexes() {
   }
   await collection<Document & { _id: string }>("conversations").createIndex({ clinicId: 1, phoneE164: 1 }, { unique: true });
   await collection<Document & { _id: string }>("conversations").createIndex({ phoneE164: 1, updatedAt: -1 });
-  // Drop the older narrower unique index if present, then recreate with the full once-only set.
-  try {
-    await collection<Document & { _id: string }>("messages").dropIndex("appointmentId_1_template_1");
-  } catch {
-    // ignore if already gone
-  }
   // Live + *_pro + legacy aliases — keep the once-only unique lock when admin activates pro.
   const { IDEMPOTENT_META_TEMPLATE_NAMES } = await import("../whatsapp/template-catalog.ts");
   await collection<Document & { _id: string }>("messages").createIndex(
-    { appointmentId: 1, template: 1 },
+    { appointmentId: 1, template: 1, direction: 1 },
     {
+      name: "once_per_outbound_appointment_template_v1",
       unique: true,
       partialFilterExpression: {
         direction: "out",

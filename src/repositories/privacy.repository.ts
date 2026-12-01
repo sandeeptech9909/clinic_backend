@@ -44,11 +44,11 @@ export async function appendConsent(input: Omit<ConsentDoc, "_id" | "createdAt" 
   );
 }
 
-/** A patient's consent history: their own rows, plus phone-level messaging opt-outs on that number. */
-export async function listConsent(clinicId: string, patientId: string, phone: string) {
+/** A patient's consent history: events explicitly associated with their record. */
+export async function listConsent(clinicId: string, patientId: string) {
   const rows = await collection<ConsentDoc>("consent_log")
     .find(
-      { clinicId, $or: [{ patientId }, { patientId: null, phoneLast4: last4(phone) }] },
+      { clinicId, patientId },
       mongoOptions(),
     )
     .sort({ createdAt: 1 })
@@ -78,17 +78,20 @@ export async function listPatientAudits(clinicId: string, patientId: string, lim
   return rows.map((row) => ({ action: row.action, actor: row.actor, at: row.createdAt }));
 }
 
-/** WhatsApp rows to or from this number, without outbound bodies (those are never kept for export). */
-export async function listPhoneMessages(clinicId: string, phone: string) {
+/** Messages associated with this patient or one of their appointments. */
+export async function listPhoneMessages(clinicId: string, patientId: string) {
+  const appointmentIds = await collection<{ _id: string; clinicId: string; patientId: string }>("appointments")
+    .distinct("_id", { clinicId, patientId }, mongoOptions());
   const rows = await collection<{
     direction: string;
     template: string | null;
     status: string;
     body: string | null;
-    to?: string | null;
+    appointmentId?: string | null;
+    patientId?: string | null;
     createdAt: string;
   }>("messages")
-    .find({ clinicId, to: phone }, mongoOptions())
+    .find({ clinicId, $or: [{ patientId }, { patientId: null, appointmentId: { $in: appointmentIds } }] }, mongoOptions())
     .sort({ createdAt: 1 })
     .toArray();
   return rows.map((row) => ({

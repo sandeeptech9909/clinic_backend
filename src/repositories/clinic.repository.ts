@@ -1,3 +1,4 @@
+import { sealMerchantSecret } from "../lib/merchant-secret.ts";
 import { collection, mongoOptions } from "../db/database.ts";
 import { forgetCachedLogins } from "../lib/login-cache.ts";
 import type {
@@ -748,8 +749,8 @@ export async function updateClinic(
   if (input.webBookingHoldEnabled !== undefined) updateFields.webBookingHoldEnabled = input.webBookingHoldEnabled;
   if (input.webBookingHoldAmountInr !== undefined) updateFields.webBookingHoldAmountInr = input.webBookingHoldAmountInr;
   if (input.razorpayKeyId !== undefined) updateFields.razorpayKeyId = input.razorpayKeyId;
-  if (input.razorpayKeySecret !== undefined) updateFields.razorpayKeySecret = input.razorpayKeySecret;
-  if (input.razorpayWebhookSecret !== undefined) updateFields.razorpayWebhookSecret = input.razorpayWebhookSecret;
+  if (input.razorpayKeySecret !== undefined) updateFields.razorpayKeySecret = sealMerchantSecret(id, "razorpayKeySecret", input.razorpayKeySecret);
+  if (input.razorpayWebhookSecret !== undefined) updateFields.razorpayWebhookSecret = sealMerchantSecret(id, "razorpayWebhookSecret", input.razorpayWebhookSecret);
   if (input.defaultWalkInPaymentStatus !== undefined) {
     updateFields.defaultWalkInPaymentStatus = input.defaultWalkInPaymentStatus;
   }

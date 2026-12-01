@@ -1,9 +1,10 @@
+import { exportLabReports } from "../../repositories/lab-report.repository.ts";
 import type { StaffRecord } from "../../domain.ts";
 import { clinicOf } from "../../lib/access.ts";
 import { AppError } from "../../lib/errors.ts";
 import { writeAudit } from "../../repositories/audit.repository.ts";
 import { findClinicById } from "../../repositories/clinic.repository.ts";
-import { findPatient } from "../../repositories/patient.repository.ts";
+import { findPatient, singleConsentSubject } from "../../repositories/patient.repository.ts";
 import {
   appendConsent,
   lastAccess,
@@ -34,7 +35,8 @@ export async function recordConsent(input: {
   actor: string;
 }) {
   try {
-    await appendConsent({ ...input, version: input.version ?? null });
+    const patientId = input.patientId ?? await singleConsentSubject(input.clinicId, input.phone);
+    await appendConsent({ ...input, patientId, version: input.version ?? null });
   } catch (error) {
     // The booking or opt-out itself must not fail because the log write did.
     console.error(`consent log write failed: ${error instanceof Error ? error.message : "unknown"}`);
@@ -69,6 +71,7 @@ export function createPatientPrivacyService() {
       const clinic = await findClinicById(clinicId);
       await writeAudit({ clinicId, actor: staff.id, action: "export_patient", entity: "patient", entityId: patient.id });
       return {
+        exportVersion: 2 as const,
         generatedAt: new Date().toISOString(),
         clinic: { name: clinic?.name ?? "", address: clinic?.address ?? null, phone: clinic?.phone ?? null },
         patient: {
@@ -83,9 +86,10 @@ export function createPatientPrivacyService() {
           conditions: patient.medical.conditions,
           bloodGroup: patient.medical.bloodGroup,
         },
-        consent: await listConsent(clinicId, patient.id, patient.phoneE164),
+        consent: await listConsent(clinicId, patient.id),
+        labReports: await exportLabReports(clinicId, patient.id),
         visits: await listPatientVisitRecords(clinicId, patient.id),
-        whatsapp: await listPhoneMessages(clinicId, patient.phoneE164),
+        whatsapp: await listPhoneMessages(clinicId, patient.id),
       };
     },
 
@@ -98,7 +102,7 @@ export function createPatientPrivacyService() {
       const names = await staffNames(clinicId);
       const [audits, consent] = await Promise.all([
         listPatientAudits(clinicId, patient.id),
-        listConsent(clinicId, patient.id, patient.phoneE164),
+        listConsent(clinicId, patient.id),
       ]);
       return {
         access: audits.map((row) => ({
