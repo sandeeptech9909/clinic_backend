@@ -8,11 +8,6 @@ coverage/
 .env
 .env.*
 
-# Tests stay on this machine. They are not part of the repo or the live image.
-**/*.test.ts
-**/*.test.tsx
-**/*.test.js
-
 *.tsbuildinfo
 
 # Local MongoDB files and uploaded images

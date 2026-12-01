@@ -35,6 +35,7 @@ const mongo = await MongoMemoryReplSet.create({ replSet: { name: "bench", count:
 const redis = await RedisMemoryServer.create({ autoStart: true });
 Object.assign(process.env, {
   NODE_ENV: "development",
+  BIND_ADDRESS: "127.0.0.1",
   PORT: String(port),
   MONGODB_URI: mongo.getUri("clinic_queue"),
   REDIS_URL: `redis://${await redis.getHost()}:${await redis.getPort()}`,
@@ -89,7 +90,7 @@ const paths: Array<[keyof typeof roles, string]> = [
   ["doctor", `/patients/${patientId}/history`],
   ["desk", "/messages"],
   ["desk", "/inbox"],
-  ["owner", "/reports/summary"],
+  ["owner", `/reports/summary?from=${today}&to=${today}`],
   ["owner", "/dashboard/day-close"],
   ["owner", "/staff"],
   ["owner", "/clinic/credits"],
@@ -110,4 +111,4 @@ for (const [role, path] of paths) {
 console.table(rows);
 await redis.stop().catch(() => undefined);
 await mongo.stop().catch(() => undefined);
-process.exit(0);
+process.exit(rows.every((row) => row.status === 200) ? 0 : 1);

@@ -19,6 +19,7 @@ const redis = await RedisMemoryServer.create({ autoStart: true });
 Object.assign(process.env, {
   NODE_ENV: "development",
   PORT: String(port),
+  BIND_ADDRESS: "127.0.0.1",
   MONGODB_URI: mongo.getUri("clinic_queue"),
   REDIS_URL: `redis://${await redis.getHost()}:${await redis.getPort()}`,
   SESSION_SECRET: randomBytes(32).toString("hex"),
@@ -27,14 +28,14 @@ Object.assign(process.env, {
   CRON_INTERVAL_MINUTES: "0",
   // E2E_EXTRA_ORIGINS lets a second app (the public booking site) call this API in a run.
   WEB_ORIGIN: [deskOrigin, ...(process.env.E2E_EXTRA_ORIGINS ?? "").split(",").filter(Boolean)].join(","),
-  APP_BASE_URL: "http://localhost:3000",
+  APP_BASE_URL: process.env.E2E_PUBLIC_ORIGIN || "http://localhost:3000",
   CLINIC_APP_URL: deskOrigin,
   API_PUBLIC_URL: `http://localhost:${port}`,
   TRUST_PROXY: "false",
 });
 // No real WhatsApp, payment, or mail credentials, even if the shell has them.
 for (const key of Object.keys(process.env)) {
-  if (/^(WHATSAPP_|RAZORPAY_|RESEND_|R2_|BOOTSTRAP_ADMIN_|PROXY_SHARED_SECRET)/.test(key)) delete process.env[key];
+  if (/^(WHATSAPP_|RAZORPAY_|RESEND_|R2_|ANTHROPIC_|AWS_|SMTP_|BOOTSTRAP_ADMIN_|PROXY_SHARED_SECRET)/.test(key)) delete process.env[key];
 }
 
 async function stop() {

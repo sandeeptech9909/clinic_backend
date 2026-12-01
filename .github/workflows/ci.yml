@@ -9,6 +9,13 @@ jobs:
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    services:
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+    env:
+      NODE_ENV: test
+      REDIS_URL: redis://127.0.0.1:6379
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -17,8 +24,9 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run typecheck
-      # Tests use an in-memory MongoDB and Redis, so no services are needed.
-      # They are skipped while *.test.ts stays in .gitignore.
-      - name: Test
+      - name: Install Redis test binary
+        run: command -v redis-server || (sudo apt-get update && sudo apt-get install -y redis-server)
+      - name: Run backend tests
         run: |
-          if ls src/tests/*.test.ts >/dev/null 2>&1; then npm test; else echo "No tests committed"; fi
+          ls src/tests/*.test.ts >/dev/null
+          REDISMS_SYSTEM_BINARY="$(command -v redis-server)" node --test --test-concurrency=1 src/tests/*.test.ts

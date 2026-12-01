@@ -26,7 +26,7 @@ try {
   await keepSeatsInUseOnce("plans-2026-11-seats").catch((error) => {
     process.stderr.write(`keeping seats in use failed: ${error instanceof Error ? error.message : "unknown"}\n`);
   });
-  await app.listen({ port: env.PORT, host: "0.0.0.0" });
+  await app.listen({ port: env.PORT, host: process.env.BIND_ADDRESS || "0.0.0.0" });
   process.stdout.write(`ClinicTurn API listening on ${env.PORT}\n`);
 
   // Let in-flight requests and the WhatsApp worker finish before the process exits.
