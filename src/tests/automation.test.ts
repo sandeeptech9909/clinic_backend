@@ -559,6 +559,28 @@ describe("automation against a database", () => {
     assert.equal(await count(third.id, "visit_summary"), 0);
   });
 
+  test("a medicine added after saving: before sending it is just included, after sending the patient gets one update", async () => {
+    const rx = (names: string[]) => ({ diagnosis: "Viral fever", medicines: names.map((medicineName) => ({ medicineName, dosage: "1-0-1", duration: "5 days", instruction: "After food" })) });
+    // Remembered while the patient is still in the room, before paying: one message with both medicines.
+    const early = await book(mehtaId, today, "Late Medicine Early");
+    await queue.savePrescription(owner, early.id, rx(["Paracetamol 650"]));
+    await queue.savePrescription(owner, early.id, rx(["Paracetamol 650", "Pan 40"]));
+    await queue.setPayment(owner, early.id, { consultationFee: 400, paymentStatus: "paid", paymentMode: "cash" });
+    const summary = await collection<{ templateParams: string[] }>("messages").findOne({ appointmentId: early.id, template: "visit_summary" } as never);
+    assert.match(summary?.templateParams[3] ?? "", /Paracetamol 650.*Pan 40/);
+    assert.equal(await count(early.id, "prescription_update"), 0, "nothing had gone yet, so no update");
+
+    // Remembered after the summary went: one "Prescription updated" with the new list.
+    await queue.savePrescription(owner, early.id, rx(["Paracetamol 650", "Pan 40", "Cetirizine 10"]));
+    assert.equal(await count(early.id, "prescription_update"), 1);
+    // Another change while that update is still waiting to go replaces it.
+    await queue.savePrescription(owner, early.id, rx(["Paracetamol 650", "Pan 40", "Cetirizine 10", "ORS"]));
+    assert.equal(await count(early.id, "prescription_update"), 1, "one update, not one per edit");
+    const update = await collection<{ templateParams: string[] }>("messages").findOne({ appointmentId: early.id, template: "prescription_update" } as never);
+    assert.match(update?.templateParams[3] ?? "", /ORS/);
+    assert.equal(await count(early.id, "visit_summary"), 1);
+  });
+
   test("a short course gets no refill reminder", async () => {
     const visit = await book(shahId, today, "Short Rx");
     await queue.savePrescription(owner, visit.id, {

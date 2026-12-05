@@ -21,7 +21,14 @@ export const patientsPageQuerySchema = z.object({
 });
 
 export const patientsPageResponseSchema = z.object({
-  items: z.array(patientSchema),
+  items: z.array(
+    patientSchema.extend({
+      /** Finished visits, the last one, and the next one booked (YYYY-MM-DD). */
+      visits: z.number(),
+      lastVisit: z.string().nullable(),
+      nextVisit: z.string().nullable(),
+    }),
+  ),
   total: z.number(),
   page: z.number(),
   pageSize: z.number(),

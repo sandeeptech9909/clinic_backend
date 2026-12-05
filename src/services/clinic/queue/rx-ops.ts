@@ -4,7 +4,7 @@ import { AppError } from "../../../lib/errors.ts";
 import { addDays, getClinicToday } from "../../../lib/dates.ts";
 import { longestCourseDays, readRxToken } from "../../../lib/rx-link.ts";
 import { findAppointment, findAppointmentById, recordFollowUp, savePrescription, scheduleRefill } from "../../../repositories/appointment.repository.ts";
-import { afterVisitChanged } from "../after-visit.ts";
+import { afterVisitChanged, prescriptionChanged } from "../after-visit.ts";
 import { findClinicById } from "../../../repositories/clinic.repository.ts";
 import { findDoctor } from "../../../repositories/doctor.repository.ts";
 import { findPatient } from "../../../repositories/patient.repository.ts";
@@ -68,8 +68,10 @@ export function createRxOps(ctx: QueueContext) {
         await recordFollowUp(appointment.id, computedDate, rxInput.advice ?? null);
       }
 
-      // The prescription goes with the bill as one message when both are ready (after-visit.ts).
-      await afterVisitChanged(notifications, clinicOf(staff), appointment.id);
+      // The prescription goes with the bill as one message when both are ready; a change to one the
+      // patient already got goes as "Prescription updated" (after-visit.ts).
+      if (appointment.digitalRx) await prescriptionChanged(notifications, clinicOf(staff), appointment.id);
+      else await afterVisitChanged(notifications, clinicOf(staff), appointment.id);
 
       return { ok: true as const, appointmentId, rx };
     },

@@ -96,7 +96,8 @@ export function monthReport(input: {
     else if (record?.mark === "half") row.status = "half";
     else if (record?.inTime) {
       row.status = "present";
-      if (shift) {
+      // A clinic open round the clock has no start to be late for, nor an end to leave early from.
+      if (shift && !(shift.start === "00:00" && shift.end === "23:59")) {
         row.lateMinutes = Math.max(0, minutesOf(record.inTime) - minutesOf(shift.start));
         if (row.lateMinutes <= GRACE_MINUTES) row.lateMinutes = 0;
         else row.status = "late";

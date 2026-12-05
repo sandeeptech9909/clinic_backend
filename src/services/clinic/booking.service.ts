@@ -374,6 +374,11 @@ async function bookInside(notifications: NotificationService, input: BookingInpu
     email: input.email ?? null,
     noWhatsApp: input.noWhatsApp === true,
   });
+  // A walk-in for today is standing at the desk: already at the clinic, so no "head to the clinic"
+  // or "your turn" messages (they go only to patients still on their way).
+  if (input.source === "walkin" && input.visitDate === getClinicTimeParts(clinic.timezone || "Asia/Kolkata").date) {
+    await updateStatus(appointmentId, "arrived", { arrivedAt: new Date().toISOString() }, "booked");
+  }
   // Re-check after insert so concurrent bookings inside a transaction cannot both overfill the day.
   if ((await countActive(doctor.id, input.visitDate)) > totalMaxTokens) {
     throw new AppError(409, "That day is full");
@@ -386,8 +391,8 @@ async function bookInside(notifications: NotificationService, input: BookingInpu
     await pushClinicInbox({
       clinicId: input.clinicId,
       type: "booking",
-      title: "New token",
-      body: `Token ${tokenNo} · ${name} · ${SOURCE_LABEL[input.source]}`,
+      title: "New booking",
+      body: `Queue no. ${tokenNo} · ${name} · ${SOURCE_LABEL[input.source]}`,
       href: "/app/queue",
     });
     if (input.visitDate === getClinicToday(clinic.timezone)) {
@@ -738,6 +743,10 @@ export function orderedActive(rows: AppointmentRecord[]) {
       if (b.status === "in_consultation" && a.status !== "in_consultation") return 1;
       const rankDiff = priorityRank(a.priority) - priorityRank(b.priority);
       if (rankDiff !== 0) return rankDiff;
+      // A patient at the clinic goes before one who is not here yet, so the doctor is never kept
+      // waiting for someone still on the road. Among each, the queue number decides.
+      const hereDiff = (a.status === "arrived" ? 0 : 1) - (b.status === "arrived" ? 0 : 1);
+      if (hereDiff !== 0) return hereDiff;
       return a.tokenNo - b.tokenNo;
     });
 }

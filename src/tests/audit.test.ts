@@ -359,8 +359,8 @@ describe("services against a real database", () => {
   test("two staff starting different patients at once leaves exactly one in consultation", async () => {
     const a = await book(shahId, "Race One");
     const b = await book(shahId, "Race Two");
-    await queue.setStatus(owner, a.id, "arrived");
-    await queue.setStatus(owner, b.id, "arrived");
+    // A desk walk-in is already "arrived".
+    // A desk walk-in is already "arrived".
     const results = await Promise.allSettled([
       queue.setStatus(owner, a.id, "in_consultation"),
       queue.setStatus(owner, b.id, "in_consultation"),
@@ -500,7 +500,7 @@ describe("services against a real database", () => {
     const second = await book(mehtaId, "Beta Waiting");
     const third = await book(mehtaId, "Gamma Waiting");
     assert.ok(first.id && second.id && third.id);
-    await queue.setStatus(owner, first.id, "arrived");
+    // A desk walk-in is already "arrived".
     await queue.setStatus(owner, first.id, "in_consultation");
     const tv = await queue.publicTv("city-clinic", mehtaId);
     assert.ok(tv.nowServing !== null);

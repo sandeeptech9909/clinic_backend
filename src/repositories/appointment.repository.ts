@@ -56,6 +56,8 @@ export type AppointmentRecord = {
   /** The patient's last tap on WhatsApp about this visit, for the desk. */
   patientReply?: PatientReply | null;
   patientReplyAt?: string | null;
+  arrivedAt?: string | null;
+  startedAt?: string | null;
   /** The patient booked it themselves on the booking page (not the desk). */
   online?: boolean;
   /** Online bookings: whether the patient was checked (an emailed code, or a WhatsApp link). null for older rows. */
@@ -219,6 +221,8 @@ async function hydrate(rows: AppointmentDoc[]): Promise<AppointmentRecord[]> {
         rescheduledToToken: row.rescheduledToToken ?? null,
         patientReply: row.patientReply ?? null,
         patientReplyAt: row.patientReplyAt ?? null,
+        arrivedAt: row.arrivedAt ?? null,
+        startedAt: row.startedAt ?? null,
         online: row.online === true,
         phoneVerified: row.phoneVerified ?? null,
         noWhatsApp: row.noWhatsApp === true,
@@ -1149,4 +1153,28 @@ export async function findLatestDoseVisit(clinicId: string, phone: string, since
     { ...mongoOptions(), sort: { visitDate: -1 } },
   );
   return row ? { id: row._id, patientId: row.patientId, lastSlot: row.doseSent?.at(-1) ?? null } : null;
+}
+
+/** For a page of patients: how many visits they finished, the last one, and the next one booked. */
+export async function visitSummaryFor(clinicId: string, patientIds: string[], today: string) {
+  if (patientIds.length === 0) return new Map<string, { visits: number; lastVisit: string | null; nextVisit: string | null }>();
+  const rows = await collection<AppointmentDoc>("appointments")
+    .aggregate<{ _id: string; visits: number; lastVisit: string | null; nextVisit: string | null }>(
+      [
+        { $match: { clinicId, patientId: { $in: patientIds } } },
+        {
+          $group: {
+            _id: "$patientId",
+            visits: { $sum: { $cond: [{ $eq: ["$status", "done"] }, 1, 0] } },
+            lastVisit: { $max: { $cond: [{ $eq: ["$status", "done"] }, "$visitDate", null] } },
+            nextVisit: {
+              $min: { $cond: [{ $and: [{ $in: ["$status", ["booked", "arrived", "in_consultation"]] }, { $gte: ["$visitDate", today] }] }, "$visitDate", null] },
+            },
+          },
+        },
+      ],
+      mongoOptions(),
+    )
+    .toArray();
+  return new Map(rows.map((row) => [row._id, { visits: row.visits, lastVisit: row.lastVisit ?? null, nextVisit: row.nextVisit ?? null }]));
 }

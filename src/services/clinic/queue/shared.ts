@@ -132,6 +132,8 @@ export function toCard(row: ReturnType<typeof orderedActive>[number], active: Re
     holdReason: row.holdReason ?? null,
     patientReply: row.patientReply ?? null,
     patientReplyAt: row.patientReplyAt ?? null,
+    arrivedAt: row.arrivedAt ?? null,
+    startedAt: row.startedAt ?? null,
     online: row.online === true,
     phoneVerified: row.phoneVerified ?? null,
     consultationFee: row.consultationFee ?? null,

@@ -60,6 +60,9 @@ export const cardSchema = z.object({
   holdReason: z.string().nullable().optional(),
   patientReply: z.enum(["coming", "on_way", "late"]).nullable().optional().catch(null),
   patientReplyAt: z.string().nullable().optional(),
+  /** When they reached the clinic and when the doctor called them in, for the room timer. */
+  arrivedAt: z.string().nullable().optional(),
+  startedAt: z.string().nullable().optional(),
   /** Waiting list only: can the patient get WhatsApp, and when they were alerted / asked to come in. */
   hasWhatsApp: z.boolean().optional(),
   alertedAt: z.string().nullable().optional(),

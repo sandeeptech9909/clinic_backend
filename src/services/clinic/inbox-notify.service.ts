@@ -56,7 +56,7 @@ export async function pushDoctorWaiting(input: {
       appointmentId: input.appointmentId,
       type: "arrival",
       title: "Patient waiting",
-      body: clean(`Token ${input.tokenNo} · ${input.patientName} is waiting`).slice(0, 240),
+      body: clean(`Queue no. ${input.tokenNo} · ${input.patientName} is waiting`).slice(0, 240),
       href: "/app/doctor",
     });
   } catch {

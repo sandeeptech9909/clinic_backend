@@ -31,7 +31,7 @@ const IDEMPOTENT_LOGICAL = new Set([
 ]);
 
 /** Delay can be updated mid-day — replace queued/failed, allow a fresh notice after a prior send. */
-const REPLACEABLE_LOGICAL = new Set(["delay_update"]);
+const REPLACEABLE_LOGICAL = new Set(["delay_update", "prescription_update"]);
 
 function isIdempotentTemplate(template: string) {
   return IDEMPOTENT_LOGICAL.has(logicalTemplateName(template));

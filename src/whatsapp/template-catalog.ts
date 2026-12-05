@@ -290,6 +290,34 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
     usedIn: "Queue / Payment - Pay reminder",
   },
   {
+    // The doctor changed a prescription the patient already got (services/clinic/after-visit.ts).
+    name: "prescription_update",
+    switchKey: "prescriptionSummary",
+    category: "UTILITY",
+    body: [
+      "*Prescription updated*",
+      "",
+      "Clinic: {{1}}",
+      "Patient: {{2}}",
+      "Doctor: {{3}}",
+      "",
+      "Medicines:",
+      "{{4}}",
+      "",
+      "Notes:",
+      "{{5}}",
+      "",
+      "This replaces the earlier prescription from this visit.",
+    ].join("\n"),
+    examples: ["City Clinic", "Asha", "Dr Mehta", "Paracetamol 650 1-0-1 5 days After food; Pan 40 1-0-0 5 days Before food", "Diagnosis: Viral fever. PDF: https://api.clinicturn.com/public/rx?n=example"],
+    buttons: [BTN_ASK],
+    outreach: false,
+    mustHave: false,
+    trigger: "The doctor changes a prescription the patient already got",
+    group: "after_visit",
+    usedIn: "Doctor edits a saved prescription",
+  },
+  {
     // The prescription and the bill in one message after the visit (services/clinic/after-visit.ts).
     // Until Meta approves it, prescription_summary and payment_receipt go separately as before.
     name: "visit_summary",

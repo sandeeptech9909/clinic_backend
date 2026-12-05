@@ -251,7 +251,7 @@ export function createQueueOps(ctx: QueueContext) {
             clinicId: clinicOf(staff),
             type: "arrival",
             title: "Patient arrived",
-            body: `Token ${appointment.tokenNo} · ${appointment.patientName}`,
+            body: `Queue no. ${appointment.tokenNo} · ${appointment.patientName}`,
             href: "/app/queue",
           });
           await pushDoctorWaiting({

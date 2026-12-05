@@ -5,7 +5,7 @@ import { AppError } from "../../../lib/errors.ts";
 import { addMonths, getClinicToday } from "../../../lib/dates.ts";
 import { assertRateLimit } from "../../../lib/rate-limit.ts";
 import { maskPhone, toE164 } from "../../../lib/phone.ts";
-import { listPatientVisits } from "../../../repositories/appointment.repository.ts";
+import { listPatientVisits, visitSummaryFor } from "../../../repositories/appointment.repository.ts";
 import { writeAudit } from "../../../repositories/audit.repository.ts";
 import { findClinicById } from "../../../repositories/clinic.repository.ts";
 import { findPatient, findLikelyPatientOnPhone, insertPatientOrFindExisting, findPatientByPhoneAndName, findPatientsByPhone, searchPatients, setPatientRecall, softDeletePatient, updatePatientDetails, pagePatients, type PatientGenderFilter, type PatientSort } from "../../../repositories/patient.repository.ts";
@@ -22,6 +22,8 @@ export function createPatientOps(ctx: QueueContext) {
     ) {
       assertClinicStaff(staff);
       const result = await pagePatients(clinicOf(staff), { query: input.q, gender: input.gender, sort: input.sort, page: input.page, pageSize: input.pageSize });
+      const clinic = await findClinicById(clinicOf(staff));
+      const summary = await visitSummaryFor(clinicOf(staff), result.rows.map((patient) => patient.id), getClinicToday(clinic?.timezone || "Asia/Kolkata"));
       return {
         items: result.rows.map((patient) => ({
           id: patient.id,
@@ -31,6 +33,9 @@ export function createPatientOps(ctx: QueueContext) {
           gender: patient.gender ?? null,
           age: patient.age,
           phoneMasked: maskPhone(patient.phoneE164),
+          visits: summary.get(patient.id)?.visits ?? 0,
+          lastVisit: summary.get(patient.id)?.lastVisit ?? null,
+          nextVisit: summary.get(patient.id)?.nextVisit ?? null,
         })),
         total: result.total,
         page: input.page,

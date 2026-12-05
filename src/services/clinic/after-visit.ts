@@ -162,3 +162,27 @@ export async function releaseHeldAfterVisit(notifications: NotificationService, 
   if (due.length) await notifications.deliverQueued(clinic.id);
   return due.length;
 }
+
+/**
+ * The doctor saved the prescription again. Before anything went to the patient, the next message
+ * simply carries the new version. If the prescription (alone or in the visit summary) already went,
+ * the patient gets "Prescription updated" with the new medicines; a second edit while that is still
+ * waiting to go replaces it, so they get one update, not one per edit. The PDF link always shows the
+ * latest version either way.
+ */
+export async function prescriptionChanged(notifications: NotificationService, clinicId: string, appointmentId: string, now = new Date()) {
+  const [visit, clinic] = await Promise.all([findAppointment(clinicId, appointmentId), findClinicById(clinicId)]);
+  if (!visit?.patientPhone || !clinic || !visit.digitalRx) return;
+  const alreadyWent = (await hasTemplate(visit.id, "prescription_summary")) || (await hasTemplate(visit.id, "visit_summary"));
+  if (!alreadyWent) return afterVisitChanged(notifications, clinicId, appointmentId, now);
+  if (!rxReady(visit, clinic) || !(await templateLiveOnMeta("prescription_update"))) return;
+  const { medicines, detail } = rxLines(visit.digitalRx, visit.id);
+  await notifications.queueTemplate({
+    clinicId: clinic.id,
+    appointmentId: visit.id,
+    template: "prescription_update",
+    to: visit.patientPhone,
+    params: [clinic.name || "Your clinic", visit.patientName, visit.digitalRx.doctorName || visit.doctorName, medicines, detail],
+  });
+  await notifications.deliverQueued(clinic.id);
+}

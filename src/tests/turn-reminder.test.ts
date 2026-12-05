@@ -30,8 +30,13 @@ describe("waiting patients hear their turn, and the desk sees it", () => {
   });
   after(async () => closeDatabase());
 
-  const walkIn = (name: string, phone: string, consent = true) =>
-    queue.walkIn(owner, { doctorId, firstName: name, lastName: "Turn", phone, age: 30, consent, paymentStatus: "pending" });
+  // A desk walk-in starts as "at the clinic"; these patients stand for ones still on their way.
+  const stillAway = async <T extends { id: string }>(visit: T) => {
+    await collection("appointments").updateOne({ _id: visit.id } as never, { $set: { status: "booked", arrivedAt: null } } as never);
+    return visit;
+  };
+  const walkIn = async (name: string, phone: string, consent = true) =>
+    stillAway(await queue.walkIn(owner, { doctorId, firstName: name, lastName: "Turn", phone, age: 30, consent, paymentStatus: "pending" }));
 
   test("Remind asks the next patient to come in, once, and the waiting list shows the alert and the reminder", async () => {
     const first = await walkIn("First", "9822200001");
@@ -128,8 +133,8 @@ describe("waiting patients hear their turn, and the desk sees it", () => {
     const mehta = (await listDoctors(clinicId)).find((row) => row.name.includes("Mehta"))!.id;
     await replaceSchedules(mehta, [0, 1, 2, 3, 4, 5, 6].map((weekday) => ({ weekday, startTime: "00:00", endTime: "23:59", maxTokens: 80 })));
     await updateClinic(clinicId, { turnAlertAhead: 2 });
-    const visit = (name: string, phone: string, consent = true) =>
-      queue.walkIn(owner, { doctorId: mehta, firstName: name, lastName: "Pause", phone, age: 40, consent, paymentStatus: "pending" });
+    const visit = async (name: string, phone: string, consent = true) =>
+      stillAway(await queue.walkIn(owner, { doctorId: mehta, firstName: name, lastName: "Pause", phone, age: 40, consent, paymentStatus: "pending" }));
     const a = await visit("Aman", "9833300001");
     const b = await visit("Bela", "9833300002");
     await visit("Chirag", "9833300003", false);
