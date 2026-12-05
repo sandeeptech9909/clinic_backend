@@ -9,8 +9,12 @@ import { outreachFlagOn } from "../../../whatsapp/template-catalog.ts";
 import { countActive, countCompletedByDoctorIds, findAppointment, insertAppointment, markFollowUpBooked, listDayAppointments, nextToken, recordFollowUp, updateHold, updatePayment, updatePriority, updateStatus, updateVitals } from "../../../repositories/appointment.repository.ts";
 import { findClinicById } from "../../../repositories/clinic.repository.ts";
 import { findDoctor, findLeave, getPause, listDoctors, listSchedules, setDelay, setPause } from "../../../repositories/doctor.repository.ts";
+import { hasMessagingOptOut } from "../../../repositories/patient.repository.ts";
 import { describeDay, orderedActive, queueTurnAlerts } from "../booking.service.ts";
 import { CACHE_TTL_MS, assertClinicStaff, autoCloseThrottled, doctorForStaff, reachable, tellPaused, tellResumed, toCard, transitions, turnMessagesFor, type QueueContext } from "./shared.ts";
+
+/** Off duty: the doctor finishes the patient in the room, but nobody new is called in. */
+const OFF_DUTY_CALL = "The doctor is off duty. Go on duty to call the next patient.";
 
 /** The live queue: the doctor's day, statuses, calling next, pauses, delays, vitals, handoffs and reminders. */
 export function createQueueOps(ctx: QueueContext) {
@@ -226,6 +230,8 @@ export function createQueueOps(ctx: QueueContext) {
         throw new AppError(400, "This visit is booked for a later date. Reschedule it to today first.");
       }
       if (status === "in_consultation") {
+        // Off duty means not seeing new patients: the one in the room can be finished, nobody new is called in.
+        if ((await findDoctor(clinicOf(staff), appointment.doctorId))?.onDuty === false) throw new AppError(409, OFF_DUTY_CALL);
         const serving = (await listDayAppointments(appointment.doctorId, appointment.visitDate)).find(
           (row) => row.status === "in_consultation",
         );
@@ -238,7 +244,8 @@ export function createQueueOps(ctx: QueueContext) {
           appointment.id,
           status,
           {
-            arrivedAt: status === "arrived" ? now : null,
+            // Called in without checking in first: they arrive as they walk in.
+            arrivedAt: status === "arrived" || (status === "in_consultation" && !appointment.arrivedAt) ? now : null,
             startedAt: status === "in_consultation" ? now : null,
             completedAt: status === "done" || status === "no_show" || status === "cancelled" ? now : null,
           },
@@ -281,7 +288,8 @@ export function createQueueOps(ctx: QueueContext) {
         // "How was your visit?" is not sent here: the cron sends it about 2 hours after the visit
         // (sendFeedbackRequests), not in the same minute as the prescription and the bill.
         // Desk marked missed → rebook WhatsApp now (cron still catches auto-closed no-shows).
-        if (status === "no_show" && appointment.patientPhone) {
+        // Not to a patient who tapped "Stop reminders": the cron's rebook offer skips them too.
+        if (status === "no_show" && appointment.patientPhone && !(await hasMessagingOptOut(clinicOf(staff), appointment.patientPhone))) {
           const clinicRow = clinic ?? (await findClinicById(clinicOf(staff)));
           if (clinicRow?.automation?.noShowRebook && (outreachFlagOn() || !process.env.WHATSAPP_TOKEN)) {
             const day = formatClinicDate(appointment.visitDate, clinicRow.dateFormat, { monthStyle: "short" });
@@ -470,6 +478,8 @@ export function createQueueOps(ctx: QueueContext) {
       if (await getPause(scoped, today)) {
         throw new AppError(409, "The queue is paused. Resume it to call the next patient.");
       }
+      // Checked before the visit in the room is closed, so a refused call changes nothing.
+      if ((await findDoctor(clinicOf(staff), scoped))?.onDuty === false) throw new AppError(409, OFF_DUTY_CALL);
       const rows = orderedActive(await listDayAppointments(scoped, today));
       const current = rows.find((row) => row.status === "in_consultation");
       if (current) await this.setStatus(staff, current.id, "done");
@@ -477,8 +487,10 @@ export function createQueueOps(ctx: QueueContext) {
         (row) => (row.status === "arrived" || row.status === "booked") && !row.isHold,
       );
       if (!next) return { ok: true as const, appointmentId: null };
-      await this.setStatus(staff, next.id, next.status === "booked" ? "arrived" : "in_consultation");
-      if (next.status === "booked") await this.setStatus(staff, next.id, "in_consultation");
+      // Straight into the room: a booked patient who has not checked in is likely outside, so the
+      // "your turn" message goes to them (going through "arrived" first would skip it, and would
+      // tell the desk they had arrived).
+      await this.setStatus(staff, next.id, "in_consultation");
       return { ok: true as const, appointmentId: next.id };
     },
 

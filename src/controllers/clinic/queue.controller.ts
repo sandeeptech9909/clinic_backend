@@ -35,6 +35,7 @@ export function createQueueController(queue: QueueService, booking: BookingServi
         forceNewPatient?: boolean;
         age?: number | null;
         guardianName?: string | null;
+        birthDate?: string | null;
         consent: boolean;
         priority?: ApptPriority;
         consultationFee?: number | null;
@@ -105,6 +106,7 @@ export function createQueueController(queue: QueueService, booking: BookingServi
         forceNewPatient?: boolean;
         age?: number | null;
         guardianName?: string | null;
+        birthDate?: string | null;
         source?: "whatsapp" | "walkin" | "web";
         consent?: boolean;
         timeSlot?: string | null;

@@ -213,6 +213,7 @@ export const bookAppointmentBodySchema = z.object({
   forceNewPatient: z.boolean().optional(),
   age: z.number().int().min(0).max(130).nullable().optional(),
   guardianName: z.string().max(120).nullable().optional(),
+  birthDate: isoDateField.nullable().optional(),
   source: z.enum(["whatsapp", "walkin", "web"]).default("web"),
   consent: z.boolean().default(true),
   timeSlot: z.string().max(20).nullable().optional(),

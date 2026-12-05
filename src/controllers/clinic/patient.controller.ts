@@ -42,6 +42,7 @@ export function createPatientController(queue: QueueService, actor: ActorFn, pri
         forceNewPatient?: boolean;
         age?: number | null;
         guardianName?: string | null;
+        birthDate?: string | null;
       },
     ) => queue.createPatient(await actor(header), body),
     removePatient: async (header: string | undefined, patientId: string) =>

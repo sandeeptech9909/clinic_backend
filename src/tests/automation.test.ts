@@ -1093,6 +1093,43 @@ describe("automation against a database", () => {
     assert.equal(pdf.subarray(0, 5).toString(), "%PDF-");
     if (process.env.RX_SAMPLE_PATH) writeFileSync(process.env.RX_SAMPLE_PATH, pdf);
   });
+
+  test("Call next tells a booked patient waiting outside it is their turn, without a false arrival", async () => {
+    const messages = (appointmentId: string, prefix: RegExp) =>
+      collection<{ appointmentId: string; template: string }>("messages").countDocuments({ appointmentId, template: prefix } as never);
+    const outside = await book(shahId, today, "Called From Outside");
+    const arrivalsBefore = await collection("inbox_items").countDocuments({ clinicId, title: "Patient arrived", body: { $regex: "Called From Outside" } } as never);
+    // Call next until this patient is in the room.
+    for (let i = 0; i < 40; i += 1) {
+      const row = await collection<{ status: string }>("appointments").findOne({ _id: outside.id } as never);
+      if (row?.status === "in_consultation") break;
+      const result = await queue.nextPatient(owner, shahId);
+      if (!result.appointmentId) break;
+    }
+    const row = await collection<{ status: string; arrivedAt: string | null; startedAt: string | null }>("appointments").findOne({ _id: outside.id } as never);
+    assert.equal(row?.status, "in_consultation");
+    assert.ok(row?.arrivedAt && row.startedAt, "arrival and start are both recorded");
+    assert.equal(await messages(outside.id, /^your_turn/), 1, "the your-turn message is queued");
+    assert.equal(
+      await collection("inbox_items").countDocuments({ clinicId, title: "Patient arrived", body: { $regex: "Called From Outside" } } as never),
+      arrivalsBefore,
+      "the desk is not told they arrived",
+    );
+    await queue.setStatus(owner, outside.id, "done");
+  });
+
+  test("marking a missed visit sends no rebook offer to a patient who stopped reminders", async () => {
+    const { setMessagingOptOut } = await import("../repositories/patient.repository.ts");
+    const stoppedPhone = nextPhone();
+    const stopped = await book(shahId, today, "Stopped Reminders", stoppedPhone);
+    await setMessagingOptOut(clinicId, stoppedPhone, true);
+    await queue.setStatus(owner, stopped.id, "no_show");
+    assert.equal(await collection("messages").countDocuments({ appointmentId: stopped.id, template: /no_show_rebook/ } as never), 0);
+
+    const open = await book(shahId, today, "Still Wants Reminders");
+    await queue.setStatus(owner, open.id, "no_show");
+    assert.equal(await collection("messages").countDocuments({ appointmentId: open.id, template: /no_show_rebook/ } as never), 1, "others still get it");
+  });
 });
 
 test("every WhatsApp template passes Meta's body rules", async () => {

@@ -10,7 +10,7 @@ import {
 } from "../../domain.ts";
 import { AppError } from "../../lib/errors.ts";
 import { assertActiveSubscription } from "../../lib/subscription.ts";
-import { addDays, formatClinicDate, getClinicTimeParts, getClinicToday, isValidIsoDate, timeToMinutes, weekdayOf } from "../../lib/dates.ts";
+import { addDays, ageFromBirthDate, formatClinicDate, getClinicTimeParts, getClinicToday, isValidIsoDate, timeToMinutes, weekdayOf } from "../../lib/dates.ts";
 import { namesLikelySame } from "../../lib/patient-name.ts";
 import { toE164 } from "../../lib/phone.ts";
 import { createTtlCache } from "../../lib/ttl-cache.ts";
@@ -77,11 +77,15 @@ export type BookingInput = {
   forceNewPatient?: boolean;
   age?: number | null;
   guardianName?: string | null;
+  /** YYYY-MM-DD; when given it decides the age. */
+  birthDate?: string | null;
   source: "whatsapp" | "walkin" | "web";
   /** The patient booked themselves on the public booking page (from the clinic's QR). */
   selfBooked?: boolean;
   /** The desk moved this visit (not the patient), so an off-duty doctor does not block it. */
   deskMove?: boolean;
+  /** The patient moved their own visit (WhatsApp or the change link), whoever first booked it. */
+  byPatient?: boolean;
   /** Booking page: the WhatsApp number was checked with a code (false: the code could not be sent). */
   phoneVerified?: boolean | null;
   /** Booking page: the email the code went to. */
@@ -157,7 +161,9 @@ async function bookInside(notifications: NotificationService, input: BookingInpu
   const computedFirstName = input.firstName?.trim() || nameParts[0] || "";
   const computedLastName = input.lastName?.trim() || nameParts.slice(1).join(" ") || "";
   let name = (input.name?.trim() || `${computedFirstName} ${computedLastName}`.trim()).replace(/\s+/g, " ");
-  const age = input.age !== undefined ? input.age : null;
+  const birthDate = input.birthDate || null;
+  if (birthDate && ageFromBirthDate(birthDate) === null) throw new AppError(400, "Check the date of birth");
+  const age = birthDate ? ageFromBirthDate(birthDate) : input.age !== undefined ? input.age : null;
   // Desk picked an existing patient from phone lookup — reuse that id (family numbers stay separate).
   let existingPatient: Awaited<ReturnType<typeof findPatient>> | undefined;
   let formNameMatchesPatient = false;
@@ -194,7 +200,7 @@ async function bookInside(notifications: NotificationService, input: BookingInpu
   const doctor = await requireDoctor(input.clinicId, input.doctorId);
   if (!doctor.isActive) throw new AppError(400, "That doctor is not available");
   // Patients book themselves only while the doctor is on duty; the desk can still book.
-  if (!doctor.onDuty && !input.deskMove && (input.source === "whatsapp" || input.selfBooked)) {
+  if (!doctor.onDuty && !input.deskMove && (input.source === "whatsapp" || input.selfBooked || input.byPatient)) {
     throw new AppError(409, `${doctor.name} is not taking bookings right now. Please contact the clinic.`);
   }
   const allSchedules = await listSchedules(doctor.id);
@@ -313,6 +319,7 @@ async function bookInside(notifications: NotificationService, input: BookingInpu
       phoneE164: phone,
       age,
       guardianName,
+      birthDate,
       consentAt: now,
       consentVersion: CONSENT_VERSION,
     });
@@ -340,6 +347,8 @@ async function bookInside(notifications: NotificationService, input: BookingInpu
       lastName: existingPatient.lastName?.trim() ? existingPatient.lastName : fillName ? computedLastName || null : null,
       gender: input.gender ?? existingPatient.gender,
       age: age ?? existingPatient.age,
+      // A new birth date replaces the old; none typed keeps the one on file.
+      ...(birthDate ? { birthDate } : {}),
       // Fill a missing guardian from the form; never overwrite one already on file.
       guardianName: existingPatient.guardianName || input.guardianName?.trim() || null,
     });
@@ -625,6 +634,7 @@ export function createBookingService(notifications: NotificationService) {
           confirmInChat: options?.confirmInChat,
           // The desk can book an off-duty doctor, so it can move a visit to one too (a patient cannot).
           deskMove: options?.byDesk === true,
+          byPatient: options?.byDesk !== true,
           consent: true,
           consultationFee: appointment.consultationFee ?? null,
           paymentStatus: appointment.paymentStatus,

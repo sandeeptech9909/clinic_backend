@@ -120,3 +120,98 @@ export async function frequentMedicines(clinicId: string, doctorId: string, limi
   }
   return [...counts.values()].sort((a, b) => b.count - a.count).slice(0, limit).map((row) => row.item);
 }
+
+/** How a diagnosis is compared: case, spaces and trailing dots do not matter. */
+export function diagnosisKey(value: string | null | undefined) {
+  return (value ?? "").toLowerCase().replace(/\s+/g, " ").replace(/[.\s]+$/, "").trim();
+}
+
+export type RxPattern = {
+  diagnosis: string;
+  count: number;
+  medicines: PrescriptionItem[];
+  advice: string | null;
+  followUpDays: number | null;
+};
+
+const mode = <T>(values: T[]) => {
+  const counts = new Map<T, number>();
+  for (const value of values) counts.set(value, (counts.get(value) ?? 0) + 1);
+  let best: T | null = null;
+  let bestCount = 0;
+  for (const [value, count] of counts) if (count > bestCount) [best, bestCount] = [value, count];
+  return best;
+};
+
+/**
+ * What this doctor usually writes for each diagnosis, from their recent prescriptions: the medicines
+ * in at least half of them (the latest way each was written), the advice and the follow-up they give most.
+ */
+export async function doctorRxPatterns(clinicId: string, doctorId: string, excludeAppointmentId: string, limit = 40) {
+  const rows = await collection<VisitRxDoc>("appointments")
+    .find({ clinicId, doctorId, _id: { $ne: excludeAppointmentId }, "digitalRx.diagnosis": { $nin: [null, ""] }, deletedAt: null } as never, {
+      projection: { visitDate: 1, digitalRx: 1 },
+      sort: { visitDate: -1 },
+      limit: 400,
+      ...mongoOptions(),
+    })
+    .toArray();
+  const groups = new Map<string, { label: string; rxs: DigitalRx[] }>();
+  for (const row of rows) {
+    const rx = row.digitalRx;
+    const key = diagnosisKey(rx?.diagnosis);
+    if (!rx || !key) continue;
+    const group = groups.get(key);
+    if (group) group.rxs.push(rx);
+    else groups.set(key, { label: rx.diagnosis!.trim(), rxs: [rx] });
+  }
+  const patterns: RxPattern[] = [];
+  for (const { label, rxs } of groups.values()) {
+    const meds = new Map<string, { item: PrescriptionItem; count: number }>();
+    for (const rx of rxs) {
+      const seen = new Set<string>();
+      for (const item of rx.medicines ?? []) {
+        const key = item.medicineName.trim().toLowerCase();
+        if (!key || seen.has(key)) continue;
+        seen.add(key);
+        const known = meds.get(key);
+        if (known) known.count += 1;
+        else meds.set(key, { item, count: 1 }); // newest first, so the latest way it was written
+      }
+    }
+    const needed = Math.ceil(rxs.length / 2);
+    patterns.push({
+      diagnosis: label,
+      count: rxs.length,
+      medicines: [...meds.values()].filter((row) => row.count >= needed).sort((a, b) => b.count - a.count).slice(0, 8).map((row) => row.item),
+      advice: mode(rxs.map((rx) => rx.advice?.trim()).filter((value): value is string => Boolean(value))),
+      followUpDays: mode(rxs.map((rx) => rx.followUpDays).filter((value): value is number => typeof value === "number" && value > 0)),
+    });
+  }
+  return patterns.sort((a, b) => b.count - a.count).slice(0, limit);
+}
+
+/** The follow-up this doctor gives most often, for a default when the diagnosis has none of its own. */
+export async function usualFollowUpDays(clinicId: string, doctorId: string) {
+  const rows = await collection<VisitRxDoc>("appointments")
+    .find({ clinicId, doctorId, "digitalRx.followUpDays": { $gt: 0 }, deletedAt: null } as never, {
+      projection: { "digitalRx.followUpDays": 1 },
+      sort: { visitDate: -1 },
+      limit: 200,
+      ...mongoOptions(),
+    })
+    .toArray();
+  // Only once it is a habit: a few prescriptions say little.
+  if (rows.length < 3) return null;
+  return mode(rows.map((row) => row.digitalRx!.followUpDays as number));
+}
+
+/** The patient's earlier prescriptions here, newest first, to find the courses still running. */
+export async function earlierPrescriptions(clinicId: string, patientId: string, appointmentId: string, onOrBefore: string, limit = 20) {
+  return collection<VisitRxDoc>("appointments")
+    .find(
+      { clinicId, patientId, _id: { $ne: appointmentId }, visitDate: { $lte: onOrBefore }, "digitalRx.medicines.0": { $exists: true }, deletedAt: null } as never,
+      { projection: { visitDate: 1, doctorName: 1, digitalRx: 1 }, sort: { visitDate: -1 }, limit, ...mongoOptions() },
+    )
+    .toArray();
+}

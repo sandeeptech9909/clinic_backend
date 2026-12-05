@@ -73,6 +73,7 @@ const ROUTE_PERMISSIONS: Array<[RegExp, Permission[]]> = [
   // The doctor's own work on a visit: either permission opens it, since the desk is built on the queue.
   [/^\/appointments\/:[^/]+\/(prescription|rx-help|notes|vitals|video)/, ["doctorDesk"]],
   [/^\/rx-templates/, ["doctorDesk"]],
+  [/^\/rx-library/, ["doctorDesk"]],
   [/^\/queue$/, ["queue", "doctorDesk"]],
   [/^\/doctors\/:[^/]+\/(next|delay|pause)$/, ["queue", "doctorDesk"]],
   [/^\/(walk-ins|appointments)/, ["queue"]],

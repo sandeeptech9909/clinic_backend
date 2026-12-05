@@ -1,3 +1,4 @@
+import { ageFromBirthDate } from "../lib/dates.ts";
 import type { Filter } from "mongodb";
 import { collection, mongoOptions } from "../db/database.ts";
 import {
@@ -29,6 +30,8 @@ export type PatientRecord = {
   consentAt: string;
   consentVersion: string;
   guardianName: string | null;
+  /** YYYY-MM-DD when the desk entered it; age is then worked out from it every time. */
+  birthDate: string | null;
   recallEveryMonths: number | null;
   nextRecallDate: string | null;
   medical: PatientMedical;
@@ -60,6 +63,7 @@ type PatientDoc = {
   consentAt: string;
   consentVersion: string;
   guardianName: string | null;
+  birthDate?: string | null;
   deletedAt: string | null;
   createdAt: string;
   recallEveryMonths?: number | null;
@@ -77,11 +81,13 @@ function mapPatient(row: PatientDoc): PatientRecord {
     lastName: row.lastName ?? null,
     gender: row.gender ?? null,
     phoneE164: row.phoneE164,
-    age: row.age,
+    // A birth date keeps the age current; otherwise the age as typed.
+    age: ageFromBirthDate(row.birthDate) ?? row.age,
     language: row.language,
     consentAt: row.consentAt,
     consentVersion: row.consentVersion,
     guardianName: row.guardianName,
+    birthDate: row.birthDate ?? null,
     recallEveryMonths: row.recallEveryMonths ?? null,
     nextRecallDate: row.nextRecallDate ?? null,
     medical: { ...EMPTY_MEDICAL, ...(row.medical ?? {}) },
@@ -155,6 +161,7 @@ export async function insertPatient(input: {
   phoneE164: string;
   age: number | null;
   guardianName: string | null;
+  birthDate?: string | null;
   consentAt: string;
   consentVersion: string;
 }) {
@@ -177,6 +184,7 @@ export async function insertPatient(input: {
       consentAt: input.consentAt,
       consentVersion: input.consentVersion,
       guardianName: input.guardianName,
+      birthDate: input.birthDate ?? null,
       deletedAt: null,
       createdAt: input.consentAt,
     },
@@ -213,9 +221,11 @@ export async function updatePatientDetails(
     gender?: "male" | "female" | "other" | null;
     age?: number | null;
     guardianName?: string | null;
+    birthDate?: string | null;
   },
 ) {
   const update: Record<string, unknown> = {};
+  if (details.birthDate !== undefined) update.birthDate = details.birthDate;
   if (details.guardianName !== undefined) update.guardianName = details.guardianName;
   if (details.firstName !== undefined) update.firstName = details.firstName;
   if (details.lastName !== undefined) update.lastName = details.lastName;

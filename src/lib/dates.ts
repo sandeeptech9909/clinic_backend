@@ -134,3 +134,15 @@ export function overlappingShiftDay(rows: Array<{ weekday: number; startTime: st
   }
   return null;
 }
+
+/**
+ * Whole years from a date of birth to today (clinic day). Null for a missing, invalid or future date,
+ * or one over 120 years ago. A patient saved with a birth date never has a stale age.
+ */
+export function ageFromBirthDate(birthDate: string | null | undefined, today = kolkataToday()): number | null {
+  if (!birthDate || !isValidIsoDate(birthDate) || birthDate > today) return null;
+  const [by, bm, bd] = birthDate.split("-").map(Number) as [number, number, number];
+  const [ty, tm, td] = today.split("-").map(Number) as [number, number, number];
+  const years = ty - by - (tm < bm || (tm === bm && td < bd) ? 1 : 0);
+  return years >= 0 && years <= 120 ? years : null;
+}

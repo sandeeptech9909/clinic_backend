@@ -1,4 +1,5 @@
 import { z } from "zod/v4";
+import { isoDateField } from "../../lib/validation.ts";
 
 export const patientSchema = z.object({
   id: z.string(),
@@ -57,6 +58,7 @@ export const patientVisitSchema = z.object({
 
 export const patientDetailResponseSchema = patientSchema.extend({
   guardianName: z.string().nullable().optional(),
+  birthDate: z.string().nullable().optional(),
   recallEveryMonths: z.number().nullable().optional(),
   nextRecallDate: z.string().nullable().optional(),
   visits: z.array(patientVisitSchema),
@@ -85,6 +87,7 @@ export const patientsByPhoneResponseSchema = z.object({
   patients: z.array(
     patientSchema.extend({
       guardianName: z.string().nullable().optional(),
+      birthDate: z.string().nullable().optional(),
       visitCount: z.number(),
       lastVisit: patientVisitSchema.nullable(),
     }),
@@ -103,6 +106,7 @@ export const createPatientBodySchema = z.object({
   forceNewPatient: z.boolean().optional(),
   age: z.number().int().min(0).max(130).nullable().optional(),
   guardianName: z.string().max(120).nullable().optional(),
+  birthDate: isoDateField.nullable().optional(),
 });
 
 export const createPatientResponseSchema = z.object({

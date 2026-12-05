@@ -2,11 +2,15 @@ import { randomUUID } from "node:crypto";
 import type { PrescriptionItem, StaffRecord } from "../../domain.ts";
 import { clinicOf } from "../../lib/access.ts";
 import { AppError } from "../../lib/errors.ts";
+import { addDays } from "../../lib/dates.ts";
+import { longestCourseDays } from "../../lib/rx-link.ts";
 import { findAppointment } from "../../repositories/appointment.repository.ts";
 import { findDoctor } from "../../repositories/doctor.repository.ts";
 import {
   countRxTemplateUse,
   deleteRxTemplate,
+  doctorRxPatterns,
+  earlierPrescriptions,
   findRxTemplate,
   findRxTemplateByName,
   frequentMedicines,
@@ -14,6 +18,7 @@ import {
   lastPrescriptionBefore,
   listRxTemplates,
   updateRxTemplate,
+  usualFollowUpDays,
   type RxTemplateRecord,
 } from "../../repositories/rx-template.repository.ts";
 
@@ -30,7 +35,7 @@ export type RxTemplateInput = {
 };
 
 /** Prescriptions carry a doctor's name: only a doctor or the owner writes them, or their templates. */
-function assertPrescriber(staff: StaffRecord) {
+export function assertPrescriber(staff: StaffRecord) {
   if (staff.role !== "doctor" && staff.role !== "owner") throw new AppError(403, "Only a doctor or the clinic owner can use prescription templates");
   if (staff.role === "doctor" && !staff.doctorId) throw new AppError(403, "This login is not linked to a doctor");
 }
@@ -49,6 +54,11 @@ function cleanInput(input: RxTemplateInput) {
       dosage: (item.dosage ?? "").trim().slice(0, 60),
       duration: (item.duration ?? "").trim().slice(0, 60),
       instruction: (item.instruction ?? "").trim().slice(0, 160),
+      // The structure too (1-0-1, after food, 5 days), so a template line can be changed tap by tap
+      // and drives dose reminders like a line written by hand.
+      pattern: item.pattern?.trim().slice(0, 20) || null,
+      timing: item.timing ?? null,
+      days: item.days && item.days > 0 ? Math.min(365, Math.floor(item.days)) : null,
     }))
     .filter((item) => item.medicineName);
   if (medicines.length > 30) throw new AppError(400, "A template can have up to 30 medicines");
@@ -60,7 +70,7 @@ function cleanInput(input: RxTemplateInput) {
 }
 
 /** Whose template this is: a doctor's own; the owner may pick a doctor or share it with all. */
-async function ownerOf(staff: StaffRecord, input: Pick<RxTemplateInput, "shared" | "doctorId">) {
+export async function ownerOf(staff: StaffRecord, input: Pick<RxTemplateInput, "shared" | "doctorId">) {
   if (staff.role === "doctor") return staff.doctorId!;
   if (input.shared || !input.doctorId) return null;
   if (!(await findDoctor(clinicOf(staff), input.doctorId))) throw new AppError(404, "Doctor not found");
@@ -128,10 +138,28 @@ export function createRxTemplateService() {
       const visit = await findAppointment(clinicOf(staff), appointmentId);
       if (!visit) throw new AppError(404, "Visit not found");
       if (staff.role === "doctor" && visit.doctorId !== staff.doctorId) throw new AppError(403, "You can only prescribe for your own patients");
-      return {
-        last: await lastPrescriptionBefore(clinicOf(staff), visit.patientId, visit.id, visit.visitDate),
-        frequent: await frequentMedicines(clinicOf(staff), visit.doctorId),
-      };
+      const clinicId = clinicOf(staff);
+      const [last, frequent, patterns, followUpDays, earlier] = await Promise.all([
+        lastPrescriptionBefore(clinicId, visit.patientId, visit.id, visit.visitDate),
+        frequentMedicines(clinicId, visit.doctorId),
+        doctorRxPatterns(clinicId, visit.doctorId, visit.id),
+        usualFollowUpDays(clinicId, visit.doctorId),
+        earlierPrescriptions(clinicId, visit.patientId, visit.id, visit.visitDate),
+      ]);
+      // Courses from earlier visits with days left on this visit's day, newest first, one per medicine.
+      const running: Array<{ item: PrescriptionItem; since: string; until: string; doctorName: string | null }> = [];
+      const seen = new Set<string>();
+      for (const row of earlier) {
+        for (const item of row.digitalRx?.medicines ?? []) {
+          const key = item.medicineName.trim().toLowerCase();
+          const days = item.days ?? longestCourseDays([item.duration]);
+          if (!key || !days || seen.has(key)) continue;
+          seen.add(key);
+          const until = addDays(row.visitDate, days - 1);
+          if (until >= visit.visitDate) running.push({ item, since: row.visitDate, until, doctorName: row.digitalRx?.doctorName ?? row.doctorName ?? null });
+        }
+      }
+      return { last, frequent, patterns, usualFollowUpDays: followUpDays, running };
     },
   };
 }

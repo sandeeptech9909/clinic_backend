@@ -95,6 +95,7 @@ export function registerQueueRoutes(app: AppInstance, controller: QueueControlle
           forceNewPatient: z.boolean().optional(),
           age: z.number().int().min(0).max(130).nullable().optional(),
           guardianName: z.string().max(120).nullable().optional(),
+          birthDate: isoDateField.nullable().optional(),
           consent: z.boolean(),
           priority: z.enum(["normal", "high", "emergency"]).optional(),
           consultationFee: z.number().min(0).max(1_000_000).nullable().optional(),

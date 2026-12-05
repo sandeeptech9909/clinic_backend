@@ -2,7 +2,7 @@ import { recordConsent, recordPatientView } from "../patient-privacy.service.ts"
 import { type StaffRecord } from "../../../domain.ts";
 import { clinicOf } from "../../../lib/access.ts";
 import { AppError } from "../../../lib/errors.ts";
-import { addMonths, getClinicToday } from "../../../lib/dates.ts";
+import { addMonths, ageFromBirthDate, getClinicToday } from "../../../lib/dates.ts";
 import { assertRateLimit } from "../../../lib/rate-limit.ts";
 import { maskPhone, toE164 } from "../../../lib/phone.ts";
 import { listPatientVisits, visitSummaryFor } from "../../../repositories/appointment.repository.ts";
@@ -79,6 +79,7 @@ export function createPatientOps(ctx: QueueContext) {
           age: patient.age,
           phoneMasked: maskPhone(patient.phoneE164),
           guardianName: patient.guardianName,
+          birthDate: patient.birthDate,
           visitCount: ownVisits.length,
           lastVisit: ownVisits[0]
             ? {
@@ -144,6 +145,7 @@ export function createPatientOps(ctx: QueueContext) {
         age: patient.age,
         phoneMasked: maskPhone(patient.phoneE164),
         guardianName: patient.guardianName,
+        birthDate: patient.birthDate,
         recallEveryMonths: patient.recallEveryMonths,
         nextRecallDate: patient.nextRecallDate,
         visits,
@@ -168,6 +170,7 @@ export function createPatientOps(ctx: QueueContext) {
         forceNewPatient?: boolean;
         age?: number | null;
         guardianName?: string | null;
+        birthDate?: string | null;
       },
     ) {
       // A doctor without reception does this for their own queue; doctorForStaff keeps them to it.
@@ -179,6 +182,12 @@ export function createPatientOps(ctx: QueueContext) {
       const lastName = input.lastName?.trim() || nameParts.slice(1).join(" ") || "";
       const fullName = (input.name?.trim() || `${firstName} ${lastName}`.trim()).replace(/\s+/g, " ");
       if (fullName.length < 2) throw new AppError(400, "Patient name must be at least 2 characters");
+      const birthDate = input.birthDate || null;
+      if (birthDate) {
+        const years = ageFromBirthDate(birthDate);
+        if (years === null) throw new AppError(400, "Check the date of birth");
+        input = { ...input, age: years };
+      }
       if (input.age != null && input.age < 18 && !input.guardianName?.trim()) {
         // Selected patient may already have a guardian on file.
         const selected = input.patientId ? await findPatient(clinicOf(staff), input.patientId) : undefined;
@@ -216,6 +225,7 @@ export function createPatientOps(ctx: QueueContext) {
               : existing.age
             : (existing.age ?? input.age ?? null),
           guardianName: existing.guardianName || guardian,
+          ...(birthDate && deskPicked ? { birthDate } : {}),
         });
         return { id: existing.id, name: existing.name, ok: true as const, existing: true as const };
       }
@@ -231,6 +241,7 @@ export function createPatientOps(ctx: QueueContext) {
         gender: input.gender ?? null,
         phoneE164: phone,
         age: input.age ?? null,
+        birthDate,
         consentAt: now,
         consentVersion: "2026-10-19",
         guardianName: input.guardianName?.trim() || null,

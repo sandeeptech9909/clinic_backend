@@ -54,6 +54,16 @@ describe("prescription templates and repeat last Rx", () => {
     const made = await rx.create(doctor, fever);
     assert.equal(made.doctorId, doctor.doctorId, "a doctor's template is their own");
     assert.equal(made.medicines.length, 2);
+    const structured = await rx.create(doctor, {
+      name: "Structured",
+      medicines: [{ medicineName: "Tab. Dolo 650", dosage: "1 Tab", duration: "3 Days", instruction: "1-0-1 · After food", pattern: "1-0-1", timing: "after_food", days: 3 }],
+    });
+    assert.deepEqual(
+      { pattern: structured.medicines[0]!.pattern, timing: structured.medicines[0]!.timing, days: structured.medicines[0]!.days },
+      { pattern: "1-0-1", timing: "after_food", days: 3 },
+      "a template keeps the dose pattern, timing and days",
+    );
+    await rx.remove(doctor, structured.id);
     await assert.rejects(rx.create(doctor, fever), /already exists/);
     await assert.rejects(rx.create(doctor, { name: "Empty", medicines: [] }), /at least one medicine/);
     await assert.rejects(rx.list(desk), { statusCode: 403 });
@@ -91,5 +101,45 @@ describe("prescription templates and repeat last Rx", () => {
     // The first visit has no earlier prescription of its own.
     assert.equal((await rx.forVisit(doctor, first)).last, null);
     await assert.rejects(rx.forVisit(desk, second), { statusCode: 403 });
+  });
+
+  test("rx help learns the doctor's habits per diagnosis and finds medicines still running", async () => {
+    const book = (visitDate: string, phone: string) =>
+      booking.book({ clinicId, doctorId: doctor.doctorId!, visitDate, name: `Habit ${phone.slice(-3)}`, phone, age: 40, guardianName: null, source: "whatsapp", consent: true });
+    const para = { medicineName: "Tab. Dolo 650", dosage: "1 Tab", duration: "3 Days", instruction: "1-0-1", pattern: "1-0-1", timing: "after_food" as const, days: 3 };
+    const cetirizine = { medicineName: "Tab. Cetirizine 10mg", dosage: "1 Tab", duration: "5 Days", instruction: "0-0-1", pattern: "0-0-1", timing: "bedtime" as const, days: 5 };
+    const once = { medicineName: "Syp. Rare Tonic", dosage: "10 ml", duration: "5 Days", instruction: "1-0-0", days: 5 };
+    const amlo = { medicineName: "Tab. Amlodipine 5mg", dosage: "1 Tab", duration: "30 Days", instruction: "1-0-0", pattern: "1-0-0", days: 30 };
+    const save = (id: string, rx: { diagnosis: string; medicines: object[]; advice?: string; followUpDays?: number }) =>
+      savePrescription(id, { doctorId: doctor.doctorId!, doctorName: "Dr. Mehta", createdAt: new Date().toISOString(), ...rx } as never);
+
+    const a = await book(today, "+919811177101");
+    const b = await book(today, "+919811177102");
+    const c = await book(today, "+919811177103");
+    await save(a, { diagnosis: "Viral Fever", medicines: [para, cetirizine, once], advice: "Fluids and rest", followUpDays: 5 });
+    await save(b, { diagnosis: "viral fever.", medicines: [para, cetirizine], advice: "Fluids and rest", followUpDays: 5 });
+    await save(c, { diagnosis: "Viral fever", medicines: [para], advice: "Steam", followUpDays: 3 });
+
+    // The same patient back in 10 days: the 30-day BP tablet is still running, the 3-day course is not.
+    const patientVisit = await book(today, "+919811177104");
+    await save(patientVisit, { diagnosis: "Hypertension", medicines: [amlo, para], followUpDays: 30 });
+    const back = await book(addDays(today, 10), "+919811177104");
+
+    const help = await rx.forVisit(doctor, back);
+    const fever = help.patterns.find((row) => row.diagnosis.toLowerCase().startsWith("viral fever"));
+    assert.ok(fever, "spelling and case of the diagnosis do not split it");
+    assert.equal(fever.count, 3);
+    assert.deepEqual(
+      fever.medicines.map((row) => row.medicineName),
+      ["Tab. Dolo 650", "Tab. Cetirizine 10mg"],
+      "medicines in at least half of the prescriptions, most used first; a one-off is left out",
+    );
+    assert.equal(fever.advice, "Fluids and rest");
+    assert.equal(fever.followUpDays, 5);
+
+    assert.deepEqual(help.running.map((row) => row.item.medicineName), ["Tab. Amlodipine 5mg"], "only the course with days left");
+    assert.equal(help.running[0]!.until, addDays(today, 29));
+    assert.equal(help.running[0]!.item.pattern, "1-0-0", "comes back with its dose, ready to continue");
+    assert.equal(help.usualFollowUpDays, 5, "the follow-up this doctor gives most");
   });
 });

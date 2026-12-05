@@ -89,6 +89,13 @@ export function registerRxTemplateRoutes(app: AppInstance, service: RxTemplateSe
               })
               .nullable(),
             frequent: z.array(item),
+            /** What this doctor usually writes for each diagnosis. */
+            patterns: z.array(
+              z.object({ diagnosis: z.string(), count: z.number(), medicines: z.array(item), advice: z.string().nullable(), followUpDays: z.number().nullable() }),
+            ),
+            usualFollowUpDays: z.number().nullable(),
+            /** Medicines from earlier visits still running on this visit's day. */
+            running: z.array(z.object({ item, since: z.string(), until: z.string(), doctorName: z.string().nullable() })),
           }),
         },
       },

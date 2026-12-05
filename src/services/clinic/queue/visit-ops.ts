@@ -23,6 +23,7 @@ export function createVisitOps(ctx: QueueContext) {
         forceNewPatient?: boolean;
         age?: number | null;
         guardianName?: string | null;
+        birthDate?: string | null;
         consent: boolean;
         priority?: ApptPriority;
         consultationFee?: number | null;
@@ -54,6 +55,7 @@ export function createVisitOps(ctx: QueueContext) {
         forceNewPatient: input.forceNewPatient === true,
         age: input.age ?? null,
         guardianName: input.guardianName ?? null,
+        birthDate: input.birthDate ?? null,
         source: "walkin",
         // The desk registers the walk-in either way; the switch decides only WhatsApp messages.
         consent: true,
@@ -87,6 +89,7 @@ export function createVisitOps(ctx: QueueContext) {
         forceNewPatient?: boolean;
         age?: number | null;
         guardianName?: string | null;
+        birthDate?: string | null;
         source?: "whatsapp" | "walkin" | "web";
         consent?: boolean;
         timeSlot?: string | null;
@@ -119,6 +122,7 @@ export function createVisitOps(ctx: QueueContext) {
         forceNewPatient: input.forceNewPatient === true,
         age: input.age ?? null,
         guardianName: input.guardianName ?? null,
+        birthDate: input.birthDate ?? null,
         source: input.source || "web",
         consent: input.consent ?? true,
         timeSlot: input.timeSlot ?? null,
