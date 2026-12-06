@@ -238,6 +238,36 @@ describe("patient care, plans, packages, pharmacy and attendance", () => {
     assert.equal(own.people.length, 0, "reception sees only their own days");
     await assert.rejects(ops.markDay(deskStaff, { staffId: desk.id, date: today, mark: "absent" }), /owner/);
   });
+
+  test("a doctor's Mark in / out moves duty, going on duty marks in, and leave shows as leave", async () => {
+    const { findDoctor, insertLeave, listDoctors, setDoctorDuty } = await import("../repositories/doctor.repository.ts");
+    const { markDoctorInOnDuty } = await import("../services/clinic/doctor-attendance.ts");
+    const doctor = (await listDoctors(clinicId)).find((row) => row.staffId)!;
+    const doctorStaff = { ...staff("doctor", clinicId, doctor.staffId!), doctorId: doctor.id } as StaffRecord;
+    await collection("attendance").deleteMany({ staffId: doctor.staffId } as never);
+
+    await setDoctorDuty(clinicId, doctor.id, false);
+    await ops.punch(doctorStaff, "in");
+    assert.equal((await findDoctor(clinicId, doctor.id))?.onDuty, true, "Mark in puts the doctor on duty");
+    await ops.punch(doctorStaff, "out");
+    assert.equal((await findDoctor(clinicId, doctor.id))?.onDuty, false, "Mark out takes them off");
+
+    // Going on duty on a fresh day marks in once; a second time changes nothing.
+    await collection("attendance").deleteMany({ staffId: doctor.staffId } as never);
+    assert.equal(await markDoctorInOnDuty(clinicId, doctor.staffId), true);
+    assert.ok((await collection<{ inAt: string | null }>("attendance").findOne({ staffId: doctor.staffId, date: today } as never))?.inAt);
+    assert.equal(await markDoctorInOnDuty(clinicId, doctor.staffId), false);
+
+    // A leave saved on the doctor's hours counts as leave in their month.
+    const leaveDay = addDays(today, 1);
+    await insertLeave(doctor.id, leaveDay, "Conference");
+    const owner = staff("owner", clinicId, (await listClinicStaff(clinicId)).find((row) => row.role === "owner")!.id);
+    const view = await ops.attendance(owner, leaveDay.slice(0, 7));
+    const row = view.people.find((person) => person.staffId === doctor.staffId)!;
+    const leaveRow = row.days.find((day: { date: string }) => day.date === leaveDay) as { mark?: string; status?: string } | undefined;
+    assert.equal(leaveRow?.mark ?? leaveRow?.status, "leave");
+    await setDoctorDuty(clinicId, doctor.id, true);
+  });
 });
 
 describe("ABHA, insurance and video consults", () => {

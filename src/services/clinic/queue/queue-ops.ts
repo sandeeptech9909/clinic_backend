@@ -469,6 +469,36 @@ export function createQueueOps(ctx: QueueContext) {
       return { ok: true as const, targetDoctorName: targetDoctor.name, tokenNo: token, appointmentId: newId };
     },
 
+    /**
+     * Every open visit of one doctor today goes to another doctor (the doctor had to leave). Each is a
+     * normal hand-off, so the patient gets the new token on WhatsApp. Ones that cannot move (the other
+     * day is full) stay where they are and come back in `left`.
+     */
+    async handoffDay(staff: StaffRecord, doctorId: string, targetDoctorId: string) {
+      await doctorForStaff(staff, doctorId);
+      const clinic = await findClinicById(clinicOf(staff));
+      const today = getClinicToday(clinic?.timezone || "Asia/Kolkata");
+      const open = (await listDayAppointments(doctorId, today)).filter((row) =>
+        ["booked", "arrived", "in_consultation"].includes(row.status),
+      );
+      // The ones already in the building go first, in token order.
+      open.sort((a, b) => Number(a.status === "booked") - Number(b.status === "booked") || a.tokenNo - b.tokenNo);
+      let moved = 0;
+      let targetDoctorName = "";
+      const left: Array<{ tokenNo: number; patientName: string; reason: string }> = [];
+      for (const visit of open) {
+        try {
+          const done = await this.handoff(staff, visit.id, { targetDoctorId });
+          targetDoctorName = done.targetDoctorName;
+          moved += 1;
+        } catch (error) {
+          left.push({ tokenNo: visit.tokenNo, patientName: visit.patientName, reason: error instanceof AppError ? error.message : "Could not move" });
+        }
+      }
+      if (moved === 0 && left.length > 0) throw new AppError(400, left[0]!.reason);
+      return { ok: true as const, moved, targetDoctorName, left };
+    },
+
 
     async nextPatient(staff: StaffRecord, doctorId: string) {
       const clinic = await findClinicById(clinicOf(staff));

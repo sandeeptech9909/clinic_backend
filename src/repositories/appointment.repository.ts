@@ -441,7 +441,23 @@ export async function countCompletedByDoctorIds(doctorIds: string[]) {
 }
 
 export async function autoClosePastAppointments(clinicId: string, todayDate: string) {
-  // Automatically rollover/close uncompleted visits from past days when clinic opens today
+  // Automatically rollover/close uncompleted visits from past days when clinic opens today.
+  // A visit on its doctor's leave day was the clinic's doing, not a missed visit: it closes as
+  // cancelled, so no "you missed your visit" message goes out and the patient's record stays clean.
+  const stale = await collection<AppointmentDoc>("appointments")
+    .find({ clinicId, visitDate: { $lt: todayDate }, status: { $in: ["booked", "arrived"] }, deletedAt: null }, mongoOptions())
+    .project<{ _id: string; doctorId: string; visitDate: string }>({ _id: 1, doctorId: 1, visitDate: 1 })
+    .toArray();
+  if (stale.length > 0) {
+    const leaves = await collection<{ doctorId: string; leaveDate: string }>("leaves")
+      .find({ doctorId: { $in: [...new Set(stale.map((row) => row.doctorId))] }, leaveDate: { $in: [...new Set(stale.map((row) => row.visitDate))] } }, mongoOptions())
+      .toArray();
+    const onLeave = new Set(leaves.map((row) => `${row.doctorId}:${row.leaveDate}`));
+    const ids = stale.filter((row) => onLeave.has(`${row.doctorId}:${row.visitDate}`)).map((row) => row._id);
+    if (ids.length > 0) {
+      await collection<AppointmentDoc>("appointments").updateMany({ _id: { $in: ids } }, { $set: { status: "cancelled" } }, mongoOptions());
+    }
+  }
   await collection<AppointmentDoc>("appointments").updateMany(
     {
       clinicId,
@@ -1177,4 +1193,63 @@ export async function visitSummaryFor(clinicId: string, patientIds: string[], to
     )
     .toArray();
   return new Map(rows.map((row) => [row._id, { visits: row.visits, lastVisit: row.lastVisit ?? null, nextVisit: row.nextVisit ?? null }]));
+}
+
+export type VisitHistoryFilter = {
+  fromDate: string;
+  toDate: string;
+  doctorId?: string;
+  status?: ApptStatus;
+  source?: ApptSource;
+  payment?: PaymentStatus;
+  q?: string;
+  page: number;
+  pageSize: number;
+};
+
+/**
+ * Every visit in a date range, newest first, one page at a time: the History table. Rows moved by a
+ * reschedule are left out (the new booking stands for them). Counts by status and by how the patient
+ * came use every other filter, so the chips always add up to what the table can show.
+ */
+export async function pageVisitHistory(clinicId: string, filter: VisitHistoryFilter) {
+  const base: Record<string, unknown> = {
+    clinicId,
+    deletedAt: null,
+    visitDate: { $gte: filter.fromDate, $lte: filter.toDate },
+    $or: [{ rescheduledToDate: { $exists: false } }, { rescheduledToDate: null }],
+  };
+  if (filter.doctorId && filter.doctorId !== "all") base.doctorId = filter.doctorId;
+  if (filter.payment) base.paymentStatus = filter.payment === "pending" ? { $nin: ["paid", "free"] } : filter.payment;
+  const text = (filter.q ?? "").trim();
+  if (text) {
+    const { patientSearchFilter } = await import("./patient.repository.ts");
+    const matched = await collection<PatientDoc>("patients")
+      .find(patientSearchFilter(clinicId, text) as never, { ...mongoOptions(), projection: { _id: 1 } })
+      .limit(2000)
+      .toArray();
+    const or: object[] = [{ patientId: { $in: matched.map((row) => row._id) } }];
+    // A short number is also a queue number ("12").
+    if (/^#?\d{1,4}$/.test(text)) or.push({ tokenNo: Number(text.replace("#", "")) });
+    base.$and = [{ $or: or }];
+  }
+  const query = { ...base };
+  if (filter.status) query.status = filter.status;
+  if (filter.source) query.source = filter.source;
+  const withoutStatus = { ...base, ...(filter.source ? { source: filter.source } : {}) };
+  const withoutSource = { ...base, ...(filter.status ? { status: filter.status } : {}) };
+  const appointments = collection<AppointmentDoc>("appointments");
+  const [rows, total, byStatus, bySource] = await Promise.all([
+    appointments
+      .find(query, mongoOptions())
+      .sort({ visitDate: -1, tokenNo: -1 })
+      .skip((filter.page - 1) * filter.pageSize)
+      .limit(filter.pageSize)
+      .toArray(),
+    appointments.countDocuments(query, mongoOptions()),
+    appointments.aggregate<{ _id: string; count: number }>([{ $match: withoutStatus }, { $group: { _id: "$status", count: { $sum: 1 } } }], mongoOptions()).toArray(),
+    appointments.aggregate<{ _id: string; count: number }>([{ $match: withoutSource }, { $group: { _id: "$source", count: { $sum: 1 } } }], mongoOptions()).toArray(),
+  ]);
+  const tally = (list: Array<{ _id: string; count: number }>) => Object.fromEntries(list.map((row) => [row._id, row.count])) as Record<string, number>;
+  return { rows: await hydrate(rows), total, byStatus: tally(byStatus), bySource: tally(bySource) };
 }

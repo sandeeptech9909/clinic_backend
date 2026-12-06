@@ -241,7 +241,7 @@ export async function updatePatientDetails(
 }
 
 /** The search box: a name, part of a name, or a phone number (with or without the country code). */
-function patientSearchFilter(clinicId: string, query: string) {
+export function patientSearchFilter(clinicId: string, query: string) {
   const text = query.trim();
   let digits = text.replace(/\D/g, "");
   // Drop a leading country code so "919876…" and "9876…" both match the national tail.

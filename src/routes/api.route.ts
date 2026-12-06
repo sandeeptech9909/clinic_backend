@@ -80,6 +80,7 @@ import { createClinicTemplatesController } from "../controllers/clinic/templates
 import { createTemplateAdminService } from "../services/whatsapp/template-admin.service.ts";
 import type { StorageService } from "../services/storage/r2-storage.service.ts";
 
+import { registerAdminClinicSupportRoutes } from "./admin/admin-clinic-support.route.ts";
 import { registerAdminRoutes } from "./admin/index.ts";
 import { registerClinicRoutes } from "./clinic/index.ts";
 import { registerPublicQueueRoutes } from "./public/public-queue.route.ts";
@@ -220,6 +221,7 @@ export function registerApiRoutes(app: AppInstance, services: Services) {
     credits: adminCreditsCtrl,
     pricing: adminPricingCtrl,
   });
+  registerAdminClinicSupportRoutes(app, { queue: services.queue, notifications: services.notifications, actor });
   registerAdminClinicCareRoutes(app, {
     auth: services.auth,
     doctors: services.doctors,

@@ -92,6 +92,8 @@ export function createQueueController(queue: QueueService, booking: BookingServi
       appointmentId: string,
       body: { targetDoctorId: string; notes?: string },
     ) => queue.handoff(await actor(header), appointmentId, body),
+    handoffDay: async (header: string | undefined, doctorId: string, targetDoctorId: string) =>
+      queue.handoffDay(await actor(header), doctorId, targetDoctorId),
     bookAppointment: async (
       header: string | undefined,
       body: {
@@ -121,6 +123,8 @@ export function createQueueController(queue: QueueService, booking: BookingServi
       header: string | undefined,
       filter: { doctorId?: string; visitDate?: string; fromDate?: string; toDate?: string },
     ) => queue.listAppointments(await actor(header), filter),
+    visitHistory: async (header: string | undefined, input: Parameters<typeof queue.visitHistory>[1]) =>
+      queue.visitHistory(await actor(header), input),
     availableDoctorDays: async (header: string | undefined, doctorId: string) =>
       queue.availableDoctorDays(await actor(header), doctorId),
     setPriority: async (header: string | undefined, appointmentId: string, priority: ApptPriority) =>

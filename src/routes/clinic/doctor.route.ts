@@ -158,13 +158,37 @@ export function registerDoctorRoutes(app: AppInstance, controller: DoctorControl
       controller.addLeave(request.headers.authorization, request.params.doctorId, request.body.leaveDate, request.body.reason),
   );
 
+  app.get(
+    "/doctors/:doctorId/leaves/impact",
+    {
+      schema: {
+        params: z.object({ doctorId: z.string().max(64) }),
+        querystring: z.object({ dates: z.string().max(60 * 11) }),
+        response: {
+          200: z.object({
+            today: z.string(),
+            days: z.array(
+              z.object({
+                date: z.string(),
+                visits: z.array(z.object({ id: z.string(), tokenNo: z.number(), patientName: z.string(), status: z.string() })),
+              }),
+            ),
+            takers: z.array(z.object({ id: z.string(), name: z.string(), free: z.number() })),
+          }),
+        },
+      },
+    },
+    async (request) =>
+      controller.leaveImpact(request.headers.authorization, request.params.doctorId, request.query.dates.split(",").filter(Boolean)),
+  );
+
   app.post(
     "/doctors/:doctorId/leaves/batch",
     {
       schema: {
         params: z.object({ doctorId: z.string().max(64) }),
         body: z.object({ leaveDates: z.array(dateField).min(1).max(60), reason: z.string().max(200).nullable() }),
-        response: { 200: z.object({ sent: z.number(), added: z.number(), skipped: z.number() }) },
+        response: { 200: z.object({ sent: z.number(), added: z.number(), skipped: z.number(), inClinic: z.number() }) },
       },
     },
     async (request) =>

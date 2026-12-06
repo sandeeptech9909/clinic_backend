@@ -36,7 +36,7 @@ import {
 import { findClinicById, updateClinic } from "../../repositories/clinic.repository.ts";
 import { findPatient } from "../../repositories/patient.repository.ts";
 import { listClinicStaff } from "../../repositories/staff.repository.ts";
-import { listDoctors, listSchedules } from "../../repositories/doctor.repository.ts";
+import { listDoctors, listLeaves, listSchedules, setDoctorDuty } from "../../repositories/doctor.repository.ts";
 import { clinicOpenWindowsForDate } from "./booking.service.ts";
 import { monthReport, salaryFor, weekdayOfIso, workingDaysInMonth, type DayRecord, type Shift } from "../../lib/attendance-rules.ts";
 import { renderSalarySlipPdf } from "./salary-slip-pdf.service.ts";
@@ -149,6 +149,14 @@ async function attendanceReports(clinicId: string, month: string, today: string,
     const records: DayRecord[] = allRows
       .filter((row) => row.staffId === person.id)
       .map((row) => ({ date: row.date, inTime: clinicClock(row.inAt, timeZone), outTime: clinicClock(row.outAt, timeZone), mark: row.mark, note: row.note }));
+    // A doctor's leave (saved on their hours) is leave here too, unless the day was marked otherwise.
+    if (doctor) {
+      for (const leave of await listLeaves(doctor.id)) {
+        const date = leave.leaveDate.slice(0, 10);
+        if (date < from || date > to || records.some((row) => row.date === date)) continue;
+        records.push({ date, inTime: null, outTime: null, mark: "leave", note: leave.reason ?? "Leave" });
+      }
+    }
     // Without a joining date, count from the day the login was made.
     const joinedOn = profile?.joinedOn ?? person.createdAt?.slice(0, 10) ?? null;
     const { days, summary } = monthReport({ month, today, records, shiftFor, closed, joinedOn, missingIsAbsent: person.role !== "doctor" });
@@ -463,6 +471,8 @@ export function createClinicOpsService() {
         day.outAt = now;
       }
       await saveAttendance(day);
+      // A doctor's Mark in puts them on duty, and Mark out takes them off: one tap, not two.
+      if (staff.role === "doctor" && staff.doctorId) await setDoctorDuty(clinicId, staff.doctorId, action === "in");
       return day;
     },
 

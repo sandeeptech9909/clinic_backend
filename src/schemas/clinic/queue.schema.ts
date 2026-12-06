@@ -290,3 +290,47 @@ export const dashboardOverviewResponseSchema = z.object({
   ),
   lanes: z.array(dashboardLaneSchema),
 });
+
+export const visitHistoryQuerySchema = z.object({
+  fromDate: isoDateField,
+  toDate: isoDateField,
+  doctorId: z.string().max(64).optional(),
+  status: z.enum(["booked", "arrived", "in_consultation", "done", "no_show", "cancelled"]).optional(),
+  source: z.enum(["whatsapp", "walkin", "web"]).optional(),
+  payment: z.enum(["paid", "pending", "free"]).optional(),
+  q: z.string().max(100).optional().default(""),
+  page: z.coerce.number().int().min(1).max(10_000).optional().default(1),
+  pageSize: z.coerce.number().int().min(10).max(100).optional().default(20),
+});
+
+export const visitHistoryResponseSchema = z.object({
+  items: z.array(
+    z.object({
+      id: z.string(),
+      tokenNo: z.number(),
+      visitDate: z.string(),
+      timeSlot: z.string().nullable(),
+      doctorId: z.string(),
+      doctorName: z.string(),
+      patientId: z.string(),
+      patientName: z.string(),
+      patientGender: z.string().nullable(),
+      patientAge: z.number().nullable(),
+      patientPhoneMasked: z.string(),
+      source: z.string(),
+      online: z.boolean(),
+      status: z.string(),
+      priority: z.string(),
+      consultationFee: z.number().nullable(),
+      paymentStatus: z.string(),
+      paymentMode: z.string().nullable(),
+      createdAt: z.string(),
+      arrivedAt: z.string().nullable(),
+    }),
+  ),
+  total: z.number(),
+  page: z.number(),
+  pageSize: z.number(),
+  byStatus: z.record(z.string(), z.number()),
+  bySource: z.record(z.string(), z.number()),
+});

@@ -1,8 +1,9 @@
+import { AppError } from "../../../lib/errors.ts";
 import { type ApptPriority, type PatientVitals, type PaymentMode, type PaymentStatus, type StaffRecord } from "../../../domain.ts";
 import { clinicOf } from "../../../lib/access.ts";
 import { getClinicToday } from "../../../lib/dates.ts";
 import { maskPhone } from "../../../lib/phone.ts";
-import { listClinicAppointments } from "../../../repositories/appointment.repository.ts";
+import { listClinicAppointments, pageVisitHistory, type VisitHistoryFilter } from "../../../repositories/appointment.repository.ts";
 import { findClinicById } from "../../../repositories/clinic.repository.ts";
 import { assertClinicStaff, assertDeskPaymentMode, doctorForStaff, type QueueContext } from "./shared.ts";
 
@@ -192,6 +193,45 @@ export function createVisitOps(ctx: QueueContext) {
           digitalRx: r.digitalRx ?? null,
         };
       });
+    },
+
+    /** Every visit in a range, newest first, a page at a time (the History table). A doctor sees their own. */
+    async visitHistory(staff: StaffRecord, input: VisitHistoryFilter) {
+      assertClinicStaff(staff);
+      if (input.fromDate > input.toDate) throw new AppError(400, "The start date is after the end date");
+      const days = (Date.parse(input.toDate) - Date.parse(input.fromDate)) / 86_400_000;
+      if (days > 366) throw new AppError(400, "Pick a range of up to a year");
+      const filter = staff.role === "doctor" ? { ...input, doctorId: staff.doctorId ?? "none" } : input;
+      const result = await pageVisitHistory(clinicOf(staff), filter);
+      return {
+        items: result.rows.map((r) => ({
+          id: r.id,
+          tokenNo: r.tokenNo,
+          visitDate: r.visitDate,
+          timeSlot: r.timeSlot ?? null,
+          doctorId: r.doctorId,
+          doctorName: r.doctorName,
+          patientId: r.patientId,
+          patientName: r.patientName,
+          patientGender: r.patientGender ?? null,
+          patientAge: r.patientAge ?? null,
+          patientPhoneMasked: maskPhone(r.patientPhone),
+          source: r.source,
+          online: r.online === true,
+          status: r.status,
+          priority: r.priority ?? "normal",
+          consultationFee: r.consultationFee ?? null,
+          paymentStatus: r.paymentStatus ?? "pending",
+          paymentMode: r.paymentMode ?? null,
+          createdAt: r.createdAt,
+          arrivedAt: r.arrivedAt ?? null,
+        })),
+        total: result.total,
+        page: input.page,
+        pageSize: input.pageSize,
+        byStatus: result.byStatus,
+        bySource: result.bySource,
+      };
     },
   };
 }

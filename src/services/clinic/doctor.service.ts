@@ -23,7 +23,7 @@ import {
   softDeleteDoctor,
   updateDoctor,
   enforceDoctorActiveSeats, findLeave, schedulesAndLeavesFor, setDoctorDuty } from "../../repositories/doctor.repository.ts";
-import { countOpenAppointmentsForDoctor, listBookedOnDate, listDoctorBookedFrom } from "../../repositories/appointment.repository.ts";
+import { countActive, countOpenAppointmentsForDoctor, listBookedOnDate, listDoctorBookedFrom } from "../../repositories/appointment.repository.ts";
 import { writeAudit } from "../../repositories/audit.repository.ts";
 import {
   findDeletedStaffByEmail,
@@ -33,6 +33,7 @@ import {
   softDeleteStaff,
 } from "../../repositories/staff.repository.ts";
 import { sendDoctorLoginEmail } from "../email/mail.service.ts";
+import { markDoctorInOnDuty } from "./doctor-attendance.ts";
 import type { NotificationService } from "../whatsapp/notification.service.ts";
 
 /** Most days one leave request can mark: about two months. */
@@ -377,7 +378,46 @@ export function createDoctorService(notifications: NotificationService) {
     async setDuty(staff: StaffRecord, doctorId: string, onDuty: boolean) {
       assertCanManageDoctor(staff, doctorId);
       if (!(await setDoctorDuty(clinicOf(staff), doctorId, onDuty))) throw new AppError(404, "Doctor not found");
-      return { ok: true as const, onDuty };
+      // On duty for the first time today is arriving: attendance is marked in too.
+      const markedIn = onDuty ? await markDoctorInOnDuty(clinicOf(staff), (await findDoctor(clinicOf(staff), doctorId))?.staffId) : false;
+      return { ok: true as const, onDuty, markedIn };
+    },
+
+    /**
+     * What a leave would touch, before it is saved: the open visits on each picked day and, when today is
+     * one of them, the other doctors working today who could take today's patients (with free places).
+     */
+    async leaveImpact(staff: StaffRecord, doctorId: string, leaveDates: string[]) {
+      assertCanManageDoctor(staff, doctorId);
+      const clinicId = clinicOf(staff);
+      const doctor = await findDoctor(clinicId, doctorId);
+      if (!doctor) throw new AppError(404, "Doctor not found");
+      const dates = [...new Set(leaveDates)].filter(isValidIsoDate).sort().slice(0, MAX_LEAVE_DAYS);
+      const clinic = await findClinicById(clinicId);
+      const today = getClinicToday(clinic?.timezone || "Asia/Kolkata");
+      const days = await Promise.all(
+        dates.map(async (date) => ({
+          date,
+          visits: (await listBookedOnDate(doctorId, date)).map((visit) => ({
+            id: visit.id,
+            tokenNo: visit.tokenNo,
+            patientName: visit.patientName,
+            status: visit.status,
+          })),
+        })),
+      );
+      const todayVisits = days.find((day) => day.date === today)?.visits.length ?? 0;
+      const takers: Array<{ id: string; name: string; free: number }> = [];
+      if (todayVisits > 0) {
+        for (const other of await listDoctors(clinicId)) {
+          if (other.id === doctorId || !other.isActive) continue;
+          const shifts = (await listSchedules(other.id)).filter((row) => row.weekday === weekdayOf(today));
+          if (shifts.length === 0 || (await findLeave(other.id, today))) continue;
+          const free = shifts.reduce((sum, row) => sum + row.maxTokens, 0) - (await countActive(other.id, today));
+          if (free > 0) takers.push({ id: other.id, name: other.name, free });
+        }
+      }
+      return { today, days, takers };
     },
 
     async addLeave(staff: StaffRecord, doctorId: string, leaveDate: string, reason: string | null) {
@@ -411,6 +451,8 @@ export function createDoctorService(notifications: NotificationService) {
         for (const { date, booked } of bookedByDay) {
           await insertLeave(doctorId, date, reason);
           for (const appointment of booked) {
+            // Already at the clinic (an emergency leave today): the desk moves or sends them home in person.
+            if (appointment.status !== "booked") continue;
             await notifications.queueTemplate({
               clinicId,
               appointmentId: appointment.id,
@@ -422,7 +464,11 @@ export function createDoctorService(notifications: NotificationService) {
         }
       });
       await notifications.deliverQueued(clinicId);
-      const sent = bookedByDay.reduce((sum, day) => sum + day.booked.length, 0);
+      const today = getClinicToday(clinic?.timezone || "Asia/Kolkata");
+      // Leave today is the doctor gone now: off duty, so nobody books or calls them in.
+      if (fresh.includes(today) && doctor.onDuty) await setDoctorDuty(clinicId, doctorId, false);
+      const inClinic = (bookedByDay.find((day) => day.date === today)?.booked ?? []).filter((visit) => visit.status !== "booked");
+      const sent = bookedByDay.reduce((sum, day) => sum + day.booked.filter((visit) => visit.status === "booked").length, 0);
       const label = (date: string) => formatClinicDate(date, clinic?.dateFormat, { monthStyle: "short" });
       const days = fresh.length === 1 ? label(fresh[0]!) : `${fresh.length} days (${label(fresh[0]!)} to ${label(fresh.at(-1)!)})`;
       const { pushClinicInbox } = await import("../inbox.notify.ts");
@@ -430,13 +476,21 @@ export function createDoctorService(notifications: NotificationService) {
         clinicId,
         type: "leave",
         title: `${doctor.name} on leave`,
-        body:
+        body: [
           sent > 0
             ? `Unavailable on ${days}. WhatsApp leave notice queued for ${sent} booking${sent === 1 ? "" : "s"}.`
             : `Unavailable on ${days}. No bookings needed a WhatsApp leave notice.`,
-        href: `/app/doctors/${doctorId}/edit`,
+          inClinic.length > 0
+            ? `${inClinic.length} patient${inClinic.length === 1 ? " is" : "s are"} already at the clinic: move them to another doctor in the queue, or send them home. ${inClinic
+                .map((visit) => `#${visit.tokenNo} ${visit.patientName}`)
+                .join(", ")}.`
+            : "",
+        ]
+          .filter(Boolean)
+          .join(" "),
+        href: inClinic.length > 0 ? "/app/queue" : `/app/doctors/${doctorId}/edit`,
       });
-      return { sent, added: fresh.length, skipped: dates.length - fresh.length };
+      return { sent, added: fresh.length, skipped: dates.length - fresh.length, inClinic: inClinic.length };
     },
 
     async deleteLeave(staff: StaffRecord, doctorId: string, leaveDate: string) {

@@ -2,6 +2,8 @@ import { z } from "zod/v4";
 import type { AppInstance } from "../types.ts";
 import { isoDateField } from "../../lib/validation.ts";
 import {
+  visitHistoryQuerySchema,
+  visitHistoryResponseSchema,
   appointmentsResponseSchema,
   availableDaysResponseSchema,
   bookAppointmentBodySchema,
@@ -56,6 +58,15 @@ export function registerQueueRoutes(app: AppInstance, controller: QueueControlle
       },
     },
     async (request) => controller.listAppointments(request.headers.authorization, request.query),
+  );
+
+  app.get(
+    "/appointments/history",
+    { schema: { querystring: visitHistoryQuerySchema, response: { 200: visitHistoryResponseSchema } } },
+    async (request) => {
+      const { fromDate, toDate, doctorId, status, source, payment, q, page, pageSize } = request.query;
+      return controller.visitHistory(request.headers.authorization, { fromDate, toDate, doctorId, status, source, payment, q, page, pageSize });
+    },
   );
 
   app.post(
@@ -252,6 +263,26 @@ export function registerQueueRoutes(app: AppInstance, controller: QueueControlle
     },
     async (request) =>
       controller.handoff(request.headers.authorization, request.params.appointmentId, request.body),
+  );
+
+  app.post(
+    "/doctors/:doctorId/today/handoff",
+    {
+      schema: {
+        params: z.object({ doctorId: z.string().max(64) }),
+        body: z.object({ targetDoctorId: z.string().max(64) }),
+        response: {
+          200: z.object({
+            ok: z.literal(true),
+            moved: z.number(),
+            targetDoctorName: z.string(),
+            left: z.array(z.object({ tokenNo: z.number(), patientName: z.string(), reason: z.string() })),
+          }),
+        },
+      },
+    },
+    async (request) =>
+      controller.handoffDay(request.headers.authorization, request.params.doctorId, request.body.targetDoctorId),
   );
 
   app.patch(

@@ -271,6 +271,20 @@ export async function markMessageFailed(id: string, errorText: string) {
   );
 }
 
+/**
+ * Support's manual retry: failed outbound messages go back to the send queue with a fresh attempt
+ * count (one message, or every failed one when `id` is left out). Only rows created after `since`
+ * qualify, so an old turn alert is never resent. Returns how many were queued again.
+ */
+export async function requeueFailedMessages(clinicId: string, since: string, id?: string) {
+  const result = await collection<MessageDoc>("messages").updateMany(
+    { clinicId, direction: "out", status: "failed", createdAt: { $gte: since }, ...(id ? { _id: id } : {}) },
+    { $set: { status: "queued", attempts: 0, error: null } },
+    mongoOptions(),
+  );
+  return result.modifiedCount;
+}
+
 export async function updateDeliveryStatus(
   waMessageId: string,
   status: string,
