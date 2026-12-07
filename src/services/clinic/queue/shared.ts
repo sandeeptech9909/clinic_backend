@@ -12,7 +12,7 @@ import { collection, mongoOptions } from "../../../db/database.ts";
 import { logicalTemplateName, templateNameFamily } from "../../../whatsapp/template-catalog.ts";
 import type { AppointmentRecord } from "../../../repositories/appointment.repository.ts";
 import type { ClinicRecord } from "../../../repositories/clinic.repository.ts";
-import { orderedActive, type createBookingService } from "../booking.service.ts";
+import { orderedActive, queueClock, slotState, type QueueClock, type createBookingService } from "../booking.service.ts";
 import type { NotificationService } from "../../whatsapp/notification.service.ts";
 export type BookingService = ReturnType<typeof createBookingService>;
 
@@ -99,11 +99,20 @@ export type QueueServiceOptions = {
 export const MIN_REFILL_COURSE_DAYS = 14;
 export const REFILL_LEAD_DAYS = 3;
 
+const ACTIVE_FOR_SLOT = new Set(["booked", "arrived"]);
 
-export function toCard(row: ReturnType<typeof orderedActive>[number], active: ReturnType<typeof orderedActive>, delay: number) {
+
+export function toCard<T extends AppointmentRecord & { avgConsultMinutes: number }>(row: T, active: T[], delay: number, clock?: QueueClock) {
   const position = Math.max(0, active.findIndex((item) => item.id === row.id));
   const minutes = position * row.avgConsultMinutes + delay;
+  // Booked time vs the clock: "due" goes ahead of walk-ins, "late" lost it, "early" waits for it.
+  const slot = clock && ACTIVE_FOR_SLOT.has(row.status) ? slotState(row, clock) : "none";
   let waitLabel = position === 0 ? "Now" : `${Math.max(0, Math.round(minutes * 0.7))}–${Math.round(minutes * 1.3)} min`;
+  if (slot === "early" && row.timeSlot) {
+    waitLabel = `At ${row.timeSlot.split("-")[0]!.trim()}`;
+  } else if (slot === "late" && row.status === "booked") {
+    waitLabel = "Late";
+  }
   if (row.isHold) {
     waitLabel = "On Hold";
   } else if (row.priority === "emergency") {
@@ -127,6 +136,7 @@ export function toCard(row: ReturnType<typeof orderedActive>[number], active: Re
     followUpNotes: row.followUpNotes ?? null,
     followUpStatus: row.followUpStatus ?? null,
     timeSlot: row.timeSlot ?? null,
+    slotState: slot,
     priority: row.priority ?? "normal",
     isHold: row.isHold ?? false,
     holdReason: row.holdReason ?? null,
@@ -580,7 +590,7 @@ export function reachable(row: AppointmentRecord) {
 
 export async function tellPaused(notifications: NotificationService, clinic: ClinicRecord, doctorId: string, today: string, backInMinutes: number | null) {
   const doctor = await findDoctor(clinic.id, doctorId);
-  const waiting = orderedActive(await listDayAppointments(doctorId, today)).filter(reachable);
+  const waiting = orderedActive(await listDayAppointments(doctorId, today), queueClock(clinic.timezone)).filter(reachable);
   let count = 0;
   for (const row of waiting) {
     const queued = await notifications.queueTemplate({
@@ -604,7 +614,7 @@ export async function tellPaused(notifications: NotificationService, clinic: Cli
 
 export async function tellResumed(notifications: NotificationService, clinic: ClinicRecord, doctorId: string, today: string, pausedSince: string) {
   const doctor = await findDoctor(clinic.id, doctorId);
-  const active = orderedActive(await listDayAppointments(doctorId, today));
+  const active = orderedActive(await listDayAppointments(doctorId, today), queueClock(clinic.timezone));
   // The next few in line (as many as the turn alert covers) who heard about the pause.
   const front = active
     .filter((row) => row.status === "booked" || row.status === "arrived")

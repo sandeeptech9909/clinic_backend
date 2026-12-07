@@ -10,7 +10,7 @@ import { countActive, countCompletedByDoctorIds, findAppointment, insertAppointm
 import { findClinicById } from "../../../repositories/clinic.repository.ts";
 import { findDoctor, findLeave, getPause, listDoctors, listSchedules, setDelay, setPause } from "../../../repositories/doctor.repository.ts";
 import { hasMessagingOptOut } from "../../../repositories/patient.repository.ts";
-import { describeDay, orderedActive, queueTurnAlerts } from "../booking.service.ts";
+import { callableNow, describeDay, orderedActive, queueClock, queueTurnAlerts, slotState } from "../booking.service.ts";
 import { CACHE_TTL_MS, assertClinicStaff, autoCloseThrottled, doctorForStaff, reachable, tellPaused, tellResumed, toCard, transitions, turnMessagesFor, type QueueContext } from "./shared.ts";
 
 /** Off duty: the doctor finishes the patient in the room, but nobody new is called in. */
@@ -31,7 +31,7 @@ export function createQueueOps(ctx: QueueContext) {
       // Same answer for every desk role; served from cache until this clinic's queue changes.
       return cachedRead(clinicId, ["queue", "doctors"], `queue:${scopedDoctor}:${visitDate}`, CACHE_TTL_MS, async () => {
       const day = await describeDay(clinicId, scopedDoctor, visitDate);
-      const active = orderedActive(day.rows);
+      const active = orderedActive(day.rows, day.clock);
       const waitingRows = active.filter((row) => row.status === "booked" || row.status === "arrived");
       // When each waiting patient was told their turn is close, and asked to come in now.
       const alerts = await turnMessagesFor(clinicId, waitingRows.map((row) => row.id));
@@ -39,16 +39,16 @@ export function createQueueOps(ctx: QueueContext) {
         doctor: { id: day.doctor.id, name: day.doctor.name },
         delayMinutes: day.delay,
         paused: day.paused,
-        nowServing: day.serving ? toCard(day.serving, active, day.delay) : null,
+        nowServing: day.serving ? toCard(day.serving, active, day.delay, day.clock) : null,
         waiting: waitingRows.map((row) => ({
-          ...toCard(row, active, day.delay),
+          ...toCard(row, active, day.delay, day.clock),
           hasWhatsApp: Boolean(row.patientPhone) && !row.noWhatsApp,
           alertedAt: alerts.get(row.id)?.alertedAt ?? null,
           remindedAt: alerts.get(row.id)?.remindedAt ?? null,
         })),
         done: day.rows
           .filter((row) => row.status === "done" || row.status === "no_show" || row.status === "cancelled")
-          .map((row) => toCard(row, active, day.delay)),
+          .map((row) => toCard(row, active, day.delay, day.clock)),
       };
       });
     },
@@ -81,15 +81,15 @@ export function createQueueOps(ctx: QueueContext) {
       for (const [index, doctor] of scopedDoctors.entries()) {
         const day = days[index];
         if (!day) continue;
-        const active = orderedActive(day.rows);
-        const nowServingCard = day.serving ? toCard(day.serving, active, day.delay) : null;
+        const active = orderedActive(day.rows, day.clock);
+        const nowServingCard = day.serving ? toCard(day.serving, active, day.delay, day.clock) : null;
         const waiting = active
           .filter((row) => row.status === "booked" || row.status === "arrived")
-          .map((row) => toCard(row, active, day.delay));
+          .map((row) => toCard(row, active, day.delay, day.clock));
         // Closed visits stay on the board (cancelled / no-show included); "checked/done" KPIs count only status=done.
         const done = day.rows
           .filter((row) => row.status === "done" || row.status === "no_show" || row.status === "cancelled")
-          .map((row) => toCard(row, active, day.delay));
+          .map((row) => toCard(row, active, day.delay, day.clock));
         const checkedToday = day.rows.filter((row) => row.status === "done").length;
         const patientsChecked = completedTotals.get(doctor.id) ?? 0;
         patientsCheckedTotal += patientsChecked;
@@ -510,18 +510,24 @@ export function createQueueOps(ctx: QueueContext) {
       }
       // Checked before the visit in the room is closed, so a refused call changes nothing.
       if ((await findDoctor(clinicOf(staff), scoped))?.onDuty === false) throw new AppError(409, OFF_DUTY_CALL);
-      const rows = orderedActive(await listDayAppointments(scoped, today));
+      const clock = queueClock(clinic?.timezone || "Asia/Kolkata");
+      const rows = orderedActive(await listDayAppointments(scoped, today), clock);
       const current = rows.find((row) => row.status === "in_consultation");
       if (current) await this.setStatus(staff, current.id, "done");
-      const next = orderedActive(await listDayAppointments(scoped, today)).find(
-        (row) => (row.status === "arrived" || row.status === "booked") && !row.isHold,
-      );
-      if (!next) return { ok: true as const, appointmentId: null };
+      // Next is the first patient who can be seen now: checked in, or due. A timed appointment later
+      // in the day is not called early just because the room is free.
+      const line = orderedActive(await listDayAppointments(scoped, today), clock);
+      const next = line.find((row) => callableNow(row, clock));
+      if (!next) {
+        // Nobody can be seen now. Say when the next booked patient is due, so the doctor knows why.
+        const upcoming = line.find((row) => row.status === "booked" && !row.isHold && slotState(row, clock) === "early");
+        return { ok: true as const, appointmentId: null, called: null, nextAt: upcoming?.timeSlot ?? null };
+      }
       // Straight into the room: a booked patient who has not checked in is likely outside, so the
       // "your turn" message goes to them (going through "arrived" first would skip it, and would
       // tell the desk they had arrived).
       await this.setStatus(staff, next.id, "in_consultation");
-      return { ok: true as const, appointmentId: next.id };
+      return { ok: true as const, appointmentId: next.id, called: { tokenNo: next.tokenNo, patientName: next.patientName }, nextAt: null };
     },
 
 
@@ -542,7 +548,7 @@ export function createQueueOps(ctx: QueueContext) {
       let told = 0;
       if (input.paused) {
         if (input.finishCurrent) {
-          const current = orderedActive(await listDayAppointments(scoped, today)).find((row) => row.status === "in_consultation");
+          const current = orderedActive(await listDayAppointments(scoped, today), queueClock(clinic?.timezone)).find((row) => row.status === "in_consultation");
           if (current) await this.setStatus(staff, current.id, "done");
         }
         const since = existing?.since ?? new Date().toISOString();
@@ -602,7 +608,7 @@ export function createQueueOps(ctx: QueueContext) {
       const doctor = await findDoctor(clinicOf(staff), scoped);
       if (!doctor) throw new AppError(404, "Doctor not found");
       // Only those not at the clinic yet: the waiting room can see the doctor is late.
-      const active = orderedActive(await listDayAppointments(scoped, today)).filter(reachable);
+      const active = orderedActive(await listDayAppointments(scoped, today), queueClock(clinic?.timezone)).filter(reachable);
       await transaction(async () => {
         await setDelay(scoped, today, minutes);
         for (const appointment of active) {

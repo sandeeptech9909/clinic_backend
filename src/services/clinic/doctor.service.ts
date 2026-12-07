@@ -6,6 +6,7 @@ import { clinicOf } from "../../lib/access.ts";
 import { AppError } from "../../lib/errors.ts";
 import { hashPassword, temporaryPassword } from "../../lib/password.ts";
 import { formatClinicDate, getClinicToday, isValidIsoDate, overlappingShiftDay, timeToMinutes, weekdayOf } from "../../lib/dates.ts";
+import { slotStartMinutes } from "./booking.service.ts";
 import { applyPlanCompliance } from "../../lib/plan-compliance.ts";
 import { toE164 } from "../../lib/phone.ts";
 import { findClinicById } from "../../repositories/clinic.repository.ts";
@@ -343,10 +344,22 @@ export function createDoctorService(notifications: NotificationService) {
       const workDays = new Set(rows.map((row) => row.weekday));
       const ahead = await listDoctorBookedFrom(doctorId, getClinicToday(clinic?.timezone || "Asia/Kolkata"));
       const stranded: typeof ahead = [];
+      // Still a working day, but the booked time now falls outside the new hours (10–2 became 10–12
+      // with a 1 PM booking). The doctor is in that day, so the patient is not told "not available":
+      // the desk is told, to move the time.
+      const offHours: typeof ahead = [];
       for (const visit of ahead) {
-        if (workDays.has(weekdayOf(visit.visitDate))) continue;
         if (await findLeave(doctorId, visit.visitDate)) continue; // told when the leave was added
-        stranded.push(visit);
+        if (!workDays.has(weekdayOf(visit.visitDate))) {
+          stranded.push(visit);
+          continue;
+        }
+        const start = visit.source === "walkin" ? null : slotStartMinutes(visit.timeSlot);
+        if (start === null) continue;
+        const inside = rows.some(
+          (row) => row.weekday === weekdayOf(visit.visitDate) && start >= timeToMinutes(row.startTime) && start < timeToMinutes(row.endTime),
+        );
+        if (!inside) offHours.push(visit);
       }
       await transaction(async () => {
         await replaceSchedules(doctorId, rows);
@@ -371,7 +384,21 @@ export function createDoctorService(notifications: NotificationService) {
           href: "/app/appointments",
         });
       }
-      return { ok: true as const, patientsTold: stranded.length };
+      if (offHours.length > 0) {
+        const { pushClinicInbox } = await import("../inbox.notify.ts");
+        const names = offHours
+          .slice(0, 5)
+          .map((visit) => `${visit.patientName} (${visit.visitDate}, ${visit.timeSlot})`)
+          .join(", ");
+        await pushClinicInbox({
+          clinicId,
+          type: "leave",
+          title: `${doctor?.name ?? "Doctor"}: ${offHours.length} booking${offHours.length === 1 ? "" : "s"} now outside hours`,
+          body: `Change the time for: ${names}${offHours.length > 5 ? ` and ${offHours.length - 5} more` : ""}.`,
+          href: "/app/appointments",
+        });
+      }
+      return { ok: true as const, patientsTold: stranded.length, outsideHours: offHours.length };
     },
 
     /** The doctor goes on or off duty. Off duty, patients cannot book them; visits already booked stay. */

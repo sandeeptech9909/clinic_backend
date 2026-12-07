@@ -55,6 +55,8 @@ export const cardSchema = z.object({
   followUpNotes: z.string().nullable().optional(),
   followUpStatus: z.string().nullable().optional(),
   timeSlot: z.string().nullable().optional(),
+  /** A timed appointment against the clock: due (goes ahead of walk-ins), early, late, or none. */
+  slotState: z.enum(["none", "early", "due", "late"]).optional(),
   priority: z.enum(["normal", "high", "emergency"]).catch("normal").default("normal"),
   isHold: z.boolean().catch(false).default(false),
   holdReason: z.string().nullable().optional(),
@@ -117,7 +119,14 @@ export const walkInResponseSchema = z.object({
   patientId: z.string(),
   status: z.string(),
 });
-export const nextResponseSchema = z.object({ ok: z.literal(true), appointmentId: z.string().nullable() });
+export const nextResponseSchema = z.object({
+  ok: z.literal(true),
+  appointmentId: z.string().nullable(),
+  /** Who was called in, or null when nobody can be seen now. */
+  called: z.object({ tokenNo: z.number(), patientName: z.string() }).nullable().optional(),
+  /** When nobody was called: the time of the next booked patient, if one is due later today. */
+  nextAt: z.string().nullable().optional(),
+});
 
 export const finishFollowUpSchema = z.object({
   followUpDays: z.number().int().positive().max(365).optional(),

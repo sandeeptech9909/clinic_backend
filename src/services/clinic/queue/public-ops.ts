@@ -20,7 +20,7 @@ export function createPublicOps(ctx: QueueContext) {
     }
     const today = getClinicToday(clinic.timezone);
     const day = await describeDay(clinic.id, targetDoctorId, today);
-    const active = orderedActive(day.rows);
+    const active = orderedActive(day.rows, day.clock);
     // Everyone still in line except the patient currently with the doctor.
     const waitingRows = active.filter((row) => row.status !== "in_consultation");
     // Recently finished visits (token order) — patients scan the QR to see who already went.

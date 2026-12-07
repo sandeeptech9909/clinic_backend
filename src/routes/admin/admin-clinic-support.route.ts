@@ -11,7 +11,7 @@ import { listMessages, requeueFailedMessages } from "../../repositories/message.
 import { visitHistoryQuerySchema } from "../../schemas/clinic/queue.schema.ts";
 import { requireSuperadmin } from "../../services/admin/admin-clinic.service.ts";
 import type { createQueueService } from "../../services/clinic/queue.service.ts";
-import type { NotificationService } from "../../services/whatsapp/notification.service.ts";
+import { clinicMaySend, type NotificationService } from "../../services/whatsapp/notification.service.ts";
 
 const params = z.object({ clinicId: z.string().min(1).max(64) });
 const retryBody = z.object({ messageId: z.string().min(1).max(64).optional() });
@@ -110,6 +110,9 @@ export function registerAdminClinicSupportRoutes(
   // sender then picks them up, so credits, templates and the 24-hour window rules all still apply.
   app.post("/admin/clinics/:clinicId/messages/retry", { schema: { params, body: retryBody } }, async (request) => {
     const { staff, clinic } = await clinicFor(request.headers.authorization, request.params.clinicId);
+    if (!clinicMaySend(clinic)) {
+      throw new AppError(409, "This clinic is suspended, archived or its plan has lapsed, so WhatsApp is off. Reactivate it first.");
+    }
     const since = new Date(Date.now() - RETRY_WINDOW_MS).toISOString();
     const requeued = await requeueFailedMessages(clinic.id, since, request.body.messageId);
     if (request.body.messageId && requeued === 0) {

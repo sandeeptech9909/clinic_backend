@@ -5,11 +5,14 @@ import type { InteractiveReply } from "../../whatsapp/provider.ts";
 import { UnrecoverableError } from "bullmq";
 import { findAppointment } from "../../repositories/appointment.repository.ts";
 import { findClinicById } from "../../repositories/clinic.repository.ts";
+import { isTrialExpired } from "../../lib/subscription.ts";
+import type { ClinicRecord } from "../../repositories/clinic.repository.ts";
 import {
   enqueueOutbound,
   findOutbound,
   hasRecentInbound,
   listRetryable,
+  markMessageBlocked,
   markMessageFailed,
   markMessageSent,
   updateDeliveryStatus,
@@ -56,8 +59,10 @@ export function createNotificationService(
       template: string;
       params: string[];
       to: string;
-    }): Promise<{ id: string | null; created: boolean; skipped?: "off" | "credits" }> {
+    }): Promise<{ id: string | null; created: boolean; skipped?: "off" | "credits" | "inactive" }> {
       const clinic = await findClinicById(input.clinicId);
+      // Suspended, archived, deleted or plan lapsed: the clinic sends nothing to patients.
+      if (!clinicMaySend(clinic)) return { id: null, created: false, skipped: "inactive" };
       // A lab sends its own twin of a clinic template, in a lab's words.
       const twin = clinic?.kind === "lab" ? LAB_TEMPLATE_TWINS[logicalTemplateName(input.template)] : undefined;
       if (twin && clinic) {
@@ -105,6 +110,11 @@ export function createNotificationService(
       interactive?: InteractiveReply | null;
       author?: "desk" | null;
     }) {
+      // A reply to a patient who wrote in still goes (it tells them the clinic is paused and whom to
+      // call). A message the desk starts does not, once the clinic is no longer active.
+      if (input.author === "desk" && !clinicMaySend(await findClinicById(input.clinicId))) {
+        return { id: null, created: false };
+      }
       return enqueueOutbound({
         clinicId: input.clinicId,
         appointmentId: input.appointmentId ?? null,
@@ -144,6 +154,12 @@ export function createNotificationService(
       if (!message || message.direction !== "out" || message.status !== "queued") return;
       const appointment = message.appointmentId ? await findAppointment(message.clinicId, message.appointmentId) : undefined;
       const clinic = await findClinicById(message.clinicId);
+      // Queued before the clinic was suspended, archived or lapsed (or retried after): it stays
+      // unsent. Only a plain reply to a patient's own message may still go.
+      if (message.template && !clinicMaySend(clinic)) {
+        await markMessageBlocked(message.id, "Not sent: clinic is not active (suspended, archived or plan lapsed)");
+        throw new UnrecoverableError("Clinic is not active");
+      }
       // Never fall back to the clinic reception line — that mis-delivers patient templates.
       const to = ((message as { to?: string | null }).to || appointment?.patientPhone || "").trim();
       // Queued rows already store the Meta name chosen at queue time (live or *_pro).
@@ -302,3 +318,10 @@ export function createNotificationService(
 }
 
 export type NotificationService = ReturnType<typeof createNotificationService>;
+
+/** Patient messages go out only while the clinic is active and its plan is current. */
+export function clinicMaySend(clinic: ClinicRecord | undefined | null): clinic is ClinicRecord {
+  if (!clinic || clinic.deletedAt || clinic.orgFrozen) return false;
+  if (clinic.status && clinic.status !== "active") return false;
+  return !isTrialExpired(clinic);
+}

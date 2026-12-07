@@ -715,13 +715,18 @@ export async function queueTurnAlerts(
   // "Head to the clinic" only makes sense on the day. Sending it early also uses up the once-only
   // alert, so the patient would hear nothing when their turn really comes.
   if (visitDate !== getClinicToday(clinic.timezone)) return [];
-  const active = orderedActive(await listDayAppointments(doctorId, visitDate));
+  const clock = queueClock(clinic.timezone);
+  const active = orderedActive(await listDayAppointments(doctorId, visitDate), clock);
   const ids: string[] = [];
   for (const [index, appointment] of active.entries()) {
     const position = index;
     if (position === 0 || position > clinic.turnAlertAhead) continue;
     // Already at the clinic (checked in at the desk or said so on WhatsApp): no "head to the clinic".
     if (appointment.status !== "booked") continue;
+    // A 5 PM appointment near the front of a quiet line at 1 PM is not "almost your turn": the
+    // once-only alert waits until shortly before their time.
+    const start = appointment.source === "walkin" ? null : slotStartMinutes(appointment.timeSlot);
+    if (start !== null && start - clock.minutes > SLOT_ALERT_LEAD_MINUTES) continue;
     if (await hasTemplate(appointment.id, "turn_alert")) continue;
     const queued = await notifications.queueTemplate({
       clinicId,
@@ -740,25 +745,109 @@ export async function queueTurnAlerts(
   return ids;
 }
 
-export function orderedActive(rows: AppointmentRecord[]) {
+/**
+ * How a timed appointment stands against the clock. A booked time is held from a little before it
+ * starts until a grace period after: in that window the patient goes ahead of the walk-in line.
+ * Before it ("early") they wait for their time; after it ("late") the time is lost and, once they
+ * check in, they wait like a walk-in from the moment they arrived.
+ */
+export const SLOT_EARLY_MINUTES = 15;
+export const SLOT_GRACE_MINUTES = 15;
+/** "Head to the clinic" goes to a timed patient at most this long before their time. */
+export const SLOT_ALERT_LEAD_MINUTES = 45;
+
+export type SlotState = "none" | "early" | "due" | "late";
+export type QueueClock = { date: string; minutes: number; timeZone: string };
+
+export function queueClock(timeZone = "Asia/Kolkata", now = new Date()): QueueClock {
+  const parts = getClinicTimeParts(timeZone, now);
+  return { date: parts.date, minutes: parts.minutes, timeZone };
+}
+
+/** Minutes after midnight (clinic time) the patient checked in, or null. */
+function arrivedMinutes(row: Pick<AppointmentRecord, "arrivedAt">, clock: QueueClock) {
+  if (!row.arrivedAt) return null;
+  const at = new Date(row.arrivedAt);
+  if (Number.isNaN(at.getTime())) return null;
+  const parts = getClinicTimeParts(clock.timeZone, at);
+  // Checked in on an earlier day (a visit carried over): treat it as first thing today.
+  return parts.date < clock.date ? 0 : parts.minutes;
+}
+
+export function slotState(
+  row: Pick<AppointmentRecord, "timeSlot" | "source" | "visitDate" | "status" | "arrivedAt">,
+  clock: QueueClock,
+): SlotState {
+  // A walk-in has no booked time to keep, whatever slot the desk noted.
+  const range = row.source === "walkin" || !row.timeSlot ? null : parseSlotRange(row.timeSlot);
+  if (!range) return "none";
+  const [start, end] = range;
+  if (row.visitDate > clock.date) return "early";
+  if (row.visitDate < clock.date) return "none";
+  const due = clock.minutes >= start - SLOT_EARLY_MINUTES;
+  // A booked time is kept until it ends (a 30-minute visit, a lab's 8–10 window), and at least the
+  // grace period after it starts.
+  const keptUntil = Math.max(start + SLOT_GRACE_MINUTES, end);
+  if (row.status === "arrived") {
+    const arrived = arrivedMinutes(row, clock);
+    if (arrived !== null && arrived > keptUntil) return "late";
+    return due ? "due" : "early";
+  }
+  if (clock.minutes > keptUntil) return "late";
+  return due ? "due" : "early";
+}
+
+/**
+ * Who the doctor can call now: anyone checked in, or a patient not yet checked in whose time has
+ * come (or who has no booked time). A timed patient is never called hours before their time.
+ */
+export function callableNow(row: AppointmentRecord, clock: QueueClock) {
+  if (row.isHold) return false;
+  if (row.status === "arrived") return true;
+  return row.status === "booked" && slotState(row, clock) !== "early";
+}
+
+/**
+ * The line in calling order. In the room first, then emergency and high priority. Then:
+ *   1. checked in, booked time now (by booked time),
+ *   2. checked in walk-ins and untimed bookings (by queue number),
+ *   3. checked in before their time, or after losing it (by booked time / arrival),
+ *   4. not here yet, booked time now (by booked time),
+ *   5. not here yet, untimed (by queue number),
+ *   6. not here yet, time already passed (late),
+ *   7. not here yet, time still to come (by booked time).
+ * A patient at the clinic always goes before one still on the road.
+ */
+export function orderedActive<T extends AppointmentRecord>(rows: T[], clock: QueueClock = queueClock()) {
   const priorityRank = (p?: string) => {
     if (p === "emergency") return 0;
     if (p === "high") return 1;
     return 2;
   };
+  const place = (row: T): [number, number] => {
+    const state = slotState(row, clock);
+    const start = slotStartMinutes(row.timeSlot) ?? 0;
+    if (row.status === "arrived") {
+      if (state === "due") return [1, start];
+      if (state === "none") return [2, row.tokenNo];
+      return [3, state === "late" ? (arrivedMinutes(row, clock) ?? start) : start];
+    }
+    if (state === "due") return [4, start];
+    if (state === "none") return [5, row.tokenNo];
+    if (state === "late") return [6, start];
+    return [7, start];
+  };
   return rows
     .filter((row) => ACTIVE.has(row.status))
+    .map((row) => ({ row, at: place(row) }))
     .sort((a, b) => {
-      if (a.status === "in_consultation" && b.status !== "in_consultation") return -1;
-      if (b.status === "in_consultation" && a.status !== "in_consultation") return 1;
-      const rankDiff = priorityRank(a.priority) - priorityRank(b.priority);
+      if (a.row.status === "in_consultation" && b.row.status !== "in_consultation") return -1;
+      if (b.row.status === "in_consultation" && a.row.status !== "in_consultation") return 1;
+      const rankDiff = priorityRank(a.row.priority) - priorityRank(b.row.priority);
       if (rankDiff !== 0) return rankDiff;
-      // A patient at the clinic goes before one who is not here yet, so the doctor is never kept
-      // waiting for someone still on the road. Among each, the queue number decides.
-      const hereDiff = (a.status === "arrived" ? 0 : 1) - (b.status === "arrived" ? 0 : 1);
-      if (hereDiff !== 0) return hereDiff;
-      return a.tokenNo - b.tokenNo;
-    });
+      return a.at[0] - b.at[0] || a.at[1] - b.at[1] || a.row.tokenNo - b.row.tokenNo;
+    })
+    .map((entry) => entry.row);
 }
 
 async function requireDoctor(clinicId: string, doctorId: string): Promise<DoctorRecord> {
@@ -809,9 +898,10 @@ export async function describeDay(clinicId: string, doctorId: string, visitDate:
   const doctor = { ...found, avgConsultMinutes };
   const [delay, paused] = await Promise.all([getDelay(doctor.id, visitDate), getPause(doctor.id, visitDate)]);
   const rows = (await listDayAppointments(doctor.id, visitDate)).map((row) => ({ ...row, avgConsultMinutes }));
-  const active = orderedActive(rows);
+  const clock = queueClock((await findClinicById(clinicId))?.timezone || "Asia/Kolkata");
+  const active = orderedActive(rows, clock);
   const serving = active.find((row) => row.status === "in_consultation") ?? null;
-  return { doctor, delay, paused, rows, serving };
+  return { doctor, delay, paused, rows, serving, clock };
 }
 
 function minutesToHhmm(total: number): string {

@@ -258,6 +258,15 @@ export async function markMessageSent(id: string, waMessageId: string, how?: { s
   );
 }
 
+/** Fails a message at once, with no further attempts (the clinic may not send it). */
+export async function markMessageBlocked(id: string, errorText: string) {
+  await collection<MessageDoc>("messages").updateOne(
+    { _id: id, status: "queued" },
+    { $set: { status: "failed", error: errorText, attempts: 3 } },
+    mongoOptions(),
+  );
+}
+
 export async function markMessageFailed(id: string, errorText: string) {
   // One atomic pipeline update: concurrent workers cannot lose an attempt, and the status
   // flips to "failed" in the same write that records the third attempt.
