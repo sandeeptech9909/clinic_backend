@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import PDFDocument from "pdfkit";
 import type { ClinicRecord } from "../../repositories/clinic.repository.ts";
-import { DEFAULT_DENTAL_INVOICE_STYLE, type DentalCase, type DentalInvoice, type DentalInvoiceStyle, type DentalLabClient } from "../../repositories/dental-lab.repository.ts";
+import { DEFAULT_DENTAL_INVOICE_STYLE, type DentalInvoice, type DentalInvoiceStyle, type DentalLabClient } from "../../repositories/dental-lab.repository.ts";
 import { fetchLogo, scriptRuns } from "../clinic/rx-pdf.service.ts";
 
 const require = createRequire(import.meta.url);
@@ -246,7 +246,7 @@ export function renderDentalInvoicePdf(input: {
     doc.rect(left, y, width, 24).fill(ACCENT);
     const head = (label: string, x: number, w?: number, align?: "right") => text(label, x, y + 8, { size: 8, color: "#ffffff", width: w, align });
     head("NO.", cols.no);
-    head("SERVICE / CASE DETAILS", cols.service);
+    head("ITEM / DETAILS", cols.service);
     head("DELIVERY", cols.delivery);
     head("UNITS", cols.units, 30, "right");
     head("RATE (₹)", cols.rate, 52, "right");
@@ -254,20 +254,32 @@ export function renderDentalInvoicePdf(input: {
     y += 32;
   };
   tableHead();
+  let lastGroup: string | null = null;
   invoice.items.forEach((item, index) => {
     if (y > 700) {
       doc.addPage();
       y = 60;
       tableHead();
+      lastGroup = null;
     }
+    // A new order: one band with its id and patient ref, then its items under it.
+    if (item.groupId && item.groupId !== lastGroup) {
+      const count = invoice.items.filter((other) => other.groupId === item.groupId).length;
+      doc.rect(left, y - 6, width, 20).fill(TINT);
+      text(`ORDER ${item.groupId}${item.patientRef ? `  ·  Ref ${item.patientRef}` : ""}${count > 1 ? `  ·  ${count} items` : ""}`, cols.no, y, { size: 8.5, color: ACCENT });
+      y += 22;
+      lastGroup = item.groupId;
+    }
+    const sub = [item.orderId && item.orderId !== item.groupId ? item.orderId : null, item.details].filter(Boolean).join(" · ");
     text(String(index + 1), cols.no, y, { size: 10 });
     text(item.service, cols.service, y, { size: 10, width: 215 });
-    if (item.details) text(item.details, cols.service, y + 15, { size: 8, color: MUTED, width: 215 });
+    if (sub) text(sub, cols.service, y + 15, { size: 8, color: MUTED, width: 215 });
     text(formatDentalDate(item.deliveryDate), cols.delivery, y + 1, { size: 9, color: MUTED });
     text(String(item.units), cols.units, y, { size: 10, width: 30, align: "right" });
     text(money(item.rate), cols.rate, y, { size: 10, width: 52, align: "right" });
     text(money(item.amount), cols.amount, y, { size: 10, width: right - cols.amount - 8, align: "right" });
-    y += item.details ? 36 : 26;
+    // A long detail line wraps: the row grows with it, so the next line never runs over it.
+    y += sub ? 26 + heightOf(sub, 8, 215) : 26;
     doc.moveTo(left, y - 6).lineTo(right, y - 6).lineWidth(0.6).strokeColor(LINE).stroke();
   });
 
@@ -437,178 +449,6 @@ export function renderDentalStatementPdf(input: {
   return done;
 }
 
-const FAULT_WORDS = { lab: "Lab", clinic: "Clinic", other: "Other" } as const;
-
-/**
- * The case slip that travels with the work through the lab: the case number large, the clinic and
- * patient, the work, shade and teeth on an FDI chart, the clinic's notes, and a stage checklist
- * for the technicians to sign. In the lab's own letterhead.
- */
-export function renderDentalCaseSlipPdf(input: {
-  lab: ClinicRecord;
-  caseRow: DentalCase;
-  clientName: string;
-  statusLabel: string;
-  ownerEmail: string | null;
-  style?: DentalInvoiceStyle;
-  logo?: Buffer | null;
-}): Promise<Buffer> {
-  const row = input.caseRow;
-  const { doc, done, text, heightOf, left, right, width, top, ACCENT, TINT, STRONG_TINT } = labDocument({ ...input, title: `Case ${row.caseNo}` });
-
-  // ——— Title, case number and flags ———
-  text("Case slip", left, top + 14, { size: 22 });
-  text(`#${row.caseNo}`, left, top + 8, { size: 30, color: ACCENT, width, align: "right" });
-  let flagX = left + 130;
-  const flag = (label: string, color: string) => {
-    doc.font("latin").fontSize(8.5);
-    const w = doc.widthOfString(label) + 14;
-    doc.roundedRect(flagX, top + 20, w, 18, 9).fill(color);
-    text(label, flagX + 7, top + 24.5, { size: 8.5, color: "#ffffff" });
-    flagX += w + 6;
-  };
-  if (row.urgent) flag("URGENT", "#b91c1c");
-  const claim = row.remakeOf ? { remake: "REMAKE", warranty: "WARRANTY", exchange: "EXCHANGE" }[row.remakeOf.type ?? "remake"] : null;
-  if (row.remakeOf) flag(`${claim} OF #${row.remakeOf.caseNo}`, row.remakeOf.type === "warranty" ? "#1d4ed8" : "#b45309");
-
-  // ——— Who and when ———
-  const boxTop = top + 56;
-  doc.rect(left, boxTop, width, 92).fill(TINT);
-  const pair = (label: string, value: string, x: number, y: number, w = 220) => {
-    text(label.toUpperCase(), x, y, { size: 7.5, color: ACCENT });
-    text(value || "-", x, y + 11, { size: 10.5, width: w });
-  };
-  const patient = [row.patientName, row.patientAge ? `${row.patientAge} y` : null, row.patientGender ? row.patientGender[0]!.toUpperCase() + row.patientGender.slice(1) : null].filter(Boolean).join(" · ");
-  pair("Clinic", input.clientName, left + 14, boxTop + 12);
-  pair("Doctor", row.doctorName ?? "-", left + 14, boxTop + 50);
-  pair("Patient", patient, left + 250, boxTop + 12, 130);
-  pair("Status", input.statusLabel, left + 250, boxTop + 50, 130);
-  pair("Received", formatDentalDate(row.createdAt.slice(0, 10)), left + 395, boxTop + 12, 100);
-  pair("Needed by", formatDentalDate(row.dueDate), left + 395, boxTop + 50, 100);
-
-  // ——— The work ———
-  let y = boxTop + 110;
-  const cells: Array<[string, string, number]> = [
-    ["Work", row.workName, 170],
-    ["Material", row.material ?? "-", 110],
-    ["Shade", row.shade ?? "-", 70],
-    ["Units", String(row.units), 50],
-    ["Arch", row.arch ? row.arch[0]!.toUpperCase() + row.arch.slice(1) : "-", width - 400],
-  ];
-  doc.rect(left, y, width, 22).fill(ACCENT);
-  let cx = left;
-  for (const [label, , w] of cells) {
-    text(label.toUpperCase(), cx + 8, y + 7, { size: 8, color: "#ffffff" });
-    cx += w;
-  }
-  y += 22;
-  cx = left;
-  for (const [, value, w] of cells) {
-    text(value, cx + 8, y + 9, { size: label(value), width: w - 12 });
-    cx += w;
-  }
-  function label(value: string) {
-    return value.length > 26 ? 9.5 : 11;
-  }
-  y += 34;
-  doc.moveTo(left, y).lineTo(right, y).lineWidth(0.6).strokeColor(LINE).stroke();
-
-  // ——— Teeth on the FDI chart ———
-  y += 14;
-  text("TEETH (FDI)", left, y, { size: 8, color: ACCENT });
-  if (row.warrantyMonths) text(`Warranty ${row.warrantyMonths} months from delivery`, left, y, { size: 8, color: MUTED, width, align: "right" });
-  y += 14;
-  const picked = new Set(row.teeth);
-  const box = 23;
-  const gap = 3;
-  const half = 8 * (box + gap);
-  const startX = left + (width - (2 * half + 14)) / 2;
-  const drawRow = (teeth: number[], ry: number) => {
-    teeth.forEach((tooth, index) => {
-      const x = startX + index * (box + gap) + (index >= teeth.length / 2 ? 14 : 0);
-      const on = picked.has(tooth);
-      doc.roundedRect(x, ry, box, box, 5).lineWidth(0.8).fillAndStroke(on ? ACCENT : "#ffffff", on ? ACCENT : LINE);
-      text(String(tooth), x, ry + 7, { size: 8.5, color: on ? "#ffffff" : MUTED, width: box, align: "center" });
-    });
-  };
-  const permanent = [
-    [18, 17, 16, 15, 14, 13, 12, 11, 21, 22, 23, 24, 25, 26, 27, 28],
-    [48, 47, 46, 45, 44, 43, 42, 41, 31, 32, 33, 34, 35, 36, 37, 38],
-  ];
-  const milk = [
-    [55, 54, 53, 52, 51, 61, 62, 63, 64, 65],
-    [85, 84, 83, 82, 81, 71, 72, 73, 74, 75],
-  ];
-  text("Upper", left, y + 7, { size: 8, color: MUTED });
-  drawRow(permanent[0]!, y);
-  // The midline between the right and left sides.
-  const midX = startX + half + 5;
-  doc.moveTo(midX, y - 4).lineTo(midX, y + 2 * box + gap + 4).lineWidth(0.8).strokeColor(MUTED).stroke();
-  y += box + gap;
-  text("Lower", left, y + 7, { size: 8, color: MUTED });
-  drawRow(permanent[1]!, y);
-  y += box + 10;
-  if (row.teeth.some((tooth) => tooth > 50)) {
-    const milkHalf = 5 * (box + gap);
-    const milkStart = left + (width - (2 * milkHalf + 14)) / 2;
-    const drawMilk = (teeth: number[], ry: number) =>
-      teeth.forEach((tooth, index) => {
-        const x = milkStart + index * (box + gap) + (index >= 5 ? 14 : 0);
-        const on = picked.has(tooth);
-        doc.roundedRect(x, ry, box, box, 5).lineWidth(0.8).fillAndStroke(on ? ACCENT : "#ffffff", on ? ACCENT : LINE);
-        text(String(tooth), x, ry + 7, { size: 8.5, color: on ? "#ffffff" : MUTED, width: box, align: "center" });
-      });
-    text("Milk", left, y + 7, { size: 8, color: MUTED });
-    drawMilk(milk[0]!, y);
-    y += box + gap;
-    drawMilk(milk[1]!, y);
-    y += box + 10;
-  }
-  if (row.teeth.length) text(`Selected: ${row.teeth.join(", ")}`, left, y, { size: 9, color: MUTED, width, align: "center" });
-  y += 20;
-
-  // ——— Instructions, and the remake's reason ———
-  const notes = row.notes?.trim();
-  if (notes || row.remakeOf) {
-    const lines = [
-      ...(row.remakeOf ? [`${claim![0]}${claim!.slice(1).toLowerCase()} of case #${row.remakeOf.caseNo}: ${row.remakeOf.reason} (fault: ${FAULT_WORDS[row.remakeOf.fault]}, ${row.remakeOf.chargeable ? "charged" : "no charge"})`] : []),
-      ...(notes ? [notes] : []),
-    ].join("\n");
-    const h = Math.min(120, heightOf(lines, 10, width - 28) + 32);
-    doc.rect(left, y, width, h).fill(STRONG_TINT);
-    text("INSTRUCTIONS", left + 14, y + 10, { size: 8, color: ACCENT });
-    doc.font("latin").fontSize(10).fillColor(INK).text(lines, left + 14, y + 23, { width: width - 28, height: h - 30, ellipsis: true });
-    y += h + 16;
-  }
-  if (row.files.length) {
-    text(`Files with this case: ${row.files.map((file) => file.fileName).join(", ")}`, left, y, { size: 8.5, color: MUTED, width });
-    y += heightOf(row.files.map((file) => file.fileName).join(", "), 8.5, width) + 12;
-  }
-
-  // ——— Stage checklist for the technicians ———
-  const stages = ["Model / die", "Framework / coping", "Build-up / ceramic", "Trial", "Finishing / glaze", "Quality check", "Dispatch"];
-  const rowH = 24;
-  if (y + 30 + stages.length * rowH > 790) {
-    doc.addPage();
-    y = 60;
-  }
-  text("WORK STAGES", left, y, { size: 8, color: ACCENT });
-  y += 14;
-  const cols = [left, left + 150, left + 310, left + 400];
-  doc.rect(left, y, width, 20).fill(TINT);
-  ["Stage", "Technician", "Date", "Sign"].forEach((head, index) => text(head, cols[index]! + 8, y + 6, { size: 8.5, color: MUTED }));
-  y += 20;
-  for (const stage of stages) {
-    text(stage, cols[0]! + 8, y + 7, { size: 9.5 });
-    doc.moveTo(left, y + rowH).lineTo(right, y + rowH).lineWidth(0.5).strokeColor(LINE).stroke();
-    y += rowH;
-  }
-  for (const x of cols.slice(1)) doc.moveTo(x, y - stages.length * rowH - 20).lineTo(x, y).lineWidth(0.5).strokeColor(LINE).stroke();
-
-  text(`${input.lab.name} · Printed ${formatDentalDate(new Date().toLocaleDateString("en-CA", { timeZone: input.lab.timezone || "Asia/Kolkata" }))} · ClinicTurn`, left, 805, { size: 7.5, color: MUTED, width, align: "center" });
-  doc.end();
-  return done;
-}
 
 export type DentalReportColumn = { label: string; width: number; align?: "left" | "right" };
 export type DentalReportSection = { title: string; columns: DentalReportColumn[]; rows: string[][]; totals?: string[]; empty?: string };
@@ -707,3 +547,4 @@ export function renderDentalReportPdf(input: {
   doc.end();
   return done;
 }
+

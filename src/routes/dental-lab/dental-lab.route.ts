@@ -96,12 +96,23 @@ export function registerDentalLabRoutes(app: AppInstance, service: DentalLabServ
           on: z.enum(["entered", "delivered"]).optional(),
           warranty: z.enum(["active", "ended"]).optional(),
           claims: z.enum(["1", "0"]).optional(),
+          page: z.coerce.number().int().min(1).optional(),
+          pageSize: z.coerce.number().int().min(10).max(50).optional(),
         }),
       },
     },
-    async (request) => service.searchCases(await me(request), { ...request.query, claims: request.query.claims === "1" }),
+    async (request) =>
+      service.searchCases(await me(request), {
+        ...request.query,
+        claims: request.query.claims === "1",
+        page: request.query.page,
+        pageSize: request.query.pageSize,
+      }),
   );
   app.get("/dental-lab/cases/:caseId", { schema: { params: z.object({ caseId: id }) } }, async (request) => service.labCase(await me(request), request.params.caseId));
+  app.put("/dental-lab/cases/:caseId", { schema: { params: z.object({ caseId: id }), body: caseBody } }, async (request) =>
+    service.editCase(await me(request), request.params.caseId, request.body),
+  );
   app.post(
     "/dental-lab/cases/:caseId/status",
     { schema: { params: z.object({ caseId: id }), body: z.object({ status: statusEnum, note: z.string().max(300).nullable().optional() }) } },
@@ -126,6 +137,33 @@ export function registerDentalLabRoutes(app: AppInstance, service: DentalLabServ
     },
     async (request) => service.remakeCase(await me(request), request.params.caseId, request.body),
   );
+  // ——— Delivery: trips (challans) to clinics ———
+  app.get("/dental-lab/deliveries", async (request) => service.deliveries(await me(request)));
+  app.post(
+    "/dental-lab/dispatches",
+    {
+      schema: {
+        body: z.object({
+          caseIds: z.array(id).min(1).max(100),
+          mode: z.enum(["own", "courier", "pickup"]),
+          carrier: z.string().max(60).nullable().optional(),
+          trackingNo: z.string().max(60).nullable().optional(),
+          handedTo: z.string().max(60).nullable().optional(),
+          note: z.string().max(300).nullable().optional(),
+        }),
+      },
+    },
+    async (request) => service.dispatchItems(await me(request), request.body),
+  );
+  app.post(
+    "/dental-lab/deliveries",
+    { schema: { body: z.object({ caseIds: z.array(id).min(1).max(100), receivedBy: z.string().max(60).nullable().optional(), note: z.string().max(300).nullable().optional() }) } },
+    async (request) => service.deliverItems(await me(request), request.body),
+  );
+  app.get("/dental-lab/dispatches/:dispatchId/challan", { schema: { params: z.object({ dispatchId: id }) } }, async (request, reply) => {
+    const { pdf, fileName } = await service.dispatchChallan(await me(request), request.params.dispatchId);
+    return sendFile(reply as never, { contentType: "application/pdf", fileName, data: pdf });
+  });
   app.get("/dental-lab/cases/:caseId/slip", { schema: { params: z.object({ caseId: id }) } }, async (request, reply) => {
     const { pdf, fileName } = await service.caseSlip(await me(request), request.params.caseId);
     return sendFile(reply as never, { contentType: "application/pdf", fileName, data: pdf });
@@ -152,6 +190,40 @@ export function registerDentalLabRoutes(app: AppInstance, service: DentalLabServ
     const { pdf, fileName } = await service.labInvoicePdf(await me(request), request.params.invoiceId);
     return sendFile(reply as never, { contentType: "application/pdf", fileName, data: pdf });
   });
+
+  app.get("/dental-lab/dashboard", async (request) => service.dashboard(await actor(request.headers.authorization)));
+
+  // ——— Lab: a clinic's QR order link ———
+  app.post("/dental-lab/clients/:clientId/order-link", { schema: { params: z.object({ clientId: id }), body: z.object({ renew: z.boolean().optional() }).optional() } }, async (request) =>
+    service.orderLink(await actor(request.headers.authorization), request.params.clientId, request.body?.renew === true),
+  );
+
+  // ——— Public: a clinic orders from its QR code. No login, no payment; the lab accepts it. ———
+  const orderKey = z.object({ key: z.string().min(16).max(64) });
+  app.get("/public/dental-order/:key", { schema: { params: orderKey } }, async (request) => {
+    await assertRateLimit(`dental-order-form:${clientIp(request)}`, 60, 60_000);
+    const form = await service.publicOrderForm(request.params.key);
+    if (!form) throw new AppError(404, "This order link is not valid any more. Ask the lab for a new QR code.");
+    return form;
+  });
+  app.post(
+    "/public/dental-order/:key",
+    { schema: { params: orderKey, body: caseBody.extend({ phone: z.string().max(20).nullable().optional(), orderedBy: z.string().max(80).nullable().optional() }) } },
+    async (request) => {
+      // Wrong numbers are limited per link, so the clinic's mobile cannot be guessed.
+      await assertRateLimit(`dental-order:${request.params.key}`, 20, 60 * 60_000);
+      await assertRateLimit(`dental-order-ip:${clientIp(request)}`, 30, 60 * 60_000);
+      return service.publicPlaceOrder(request.params.key, request.body);
+    },
+  );
+  app.post(
+    "/public/dental-order/:key/cases/:caseId/files",
+    { bodyLimit: 13 * 1024 * 1024, schema: { params: orderKey.extend({ caseId: id }), body: fileBody } },
+    async (request) => {
+      await assertRateLimit(`dental-order-file:${clientIp(request)}`, 30, 60 * 60_000);
+      return service.publicOrderFile(request.params.key, request.params.caseId, request.body);
+    },
+  );
 
   // ——— Public: the invoice link in the lab's WhatsApp or email ———
   app.get("/public/dental-invoice", { schema: { querystring: z.object({ t: z.string().min(20).max(400) }) } }, async (request, reply) => {

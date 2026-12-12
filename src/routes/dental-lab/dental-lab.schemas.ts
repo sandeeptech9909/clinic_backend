@@ -5,6 +5,17 @@ export const statusEnum = z.enum(["placed", "received", "in_progress", "trial", 
 export const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 export const id = z.string().min(1).max(64);
 
+/** One more item in the same order: what to make, for which teeth. */
+export const itemBody = z.object({
+  rateId: z.string().max(64).nullable().optional(),
+  workName: z.string().max(80).nullable().optional(),
+  material: z.string().max(60).nullable().optional(),
+  teeth: z.array(z.number().int()).max(32).default([]),
+  arch: z.enum(["upper", "lower", "both"]).nullable().optional(),
+  shade: z.string().max(20).nullable().optional(),
+  units: z.number().int().min(1).max(64).nullable().optional(),
+});
+
 export const caseBody = z.object({
   patientName: z.string().max(80),
   patientAge: z.number().int().min(1).max(120).nullable().optional(),
@@ -20,6 +31,8 @@ export const caseBody = z.object({
   dueDate: isoDate.nullable().optional(),
   urgent: z.boolean().optional(),
   notes: z.string().max(600).nullable().optional(),
+  /** Items after the first, in one order. Up to 10 in all. */
+  moreItems: z.array(itemBody).max(9).optional(),
 });
 
 export const fileBody = z.object({ fileName: z.string().max(160), data: z.string().max(12 * 1024 * 1024) });

@@ -9,7 +9,7 @@ const require = createRequire(import.meta.url);
 const fontFile = (pkg: string, file: string) => require.resolve(`@fontsource/${pkg}/files/${file}`);
 
 /** The built-in PDF fonts only cover Latin, and patient names are often in Hindi or Gujarati. */
-const FONTS = {
+export const FONTS = {
   latin: fontFile("noto-sans-devanagari", "noto-sans-devanagari-latin-400-normal.woff"),
   devanagari: fontFile("noto-sans-devanagari", "noto-sans-devanagari-devanagari-400-normal.woff"),
   gujarati: fontFile("noto-sans-gujarati", "noto-sans-gujarati-gujarati-400-normal.woff"),
@@ -36,7 +36,7 @@ export function scriptRuns(text: string): Array<{ script: Script; text: string }
   return runs;
 }
 
-const BOLD = {
+export const BOLD = {
   latin: fontFile("noto-sans-devanagari", "noto-sans-devanagari-latin-700-normal.woff"),
   devanagari: fontFile("noto-sans-devanagari", "noto-sans-devanagari-devanagari-700-normal.woff"),
   gujarati: fontFile("noto-sans-gujarati", "noto-sans-gujarati-gujarati-700-normal.woff"),

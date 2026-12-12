@@ -55,6 +55,7 @@ import type { NotificationService } from "./notification.service.ts";
 import { recordWhatsAppReading } from "../clinic/care.service.ts";
 import { classifyPatientMessage, firstTimeToday, frontDeskText } from "./ai-front-desk.ts";
 import { labelLatestInbound, triageLatestInbound } from "./inbox-triage.ts";
+import { dentalLabWhatsAppReply } from "../dental-lab/dental-lab-bot.ts";
 import { listDoseAnswers, recordDoseAnswer } from "../../repositories/recall.repository.ts";
 
 type BookingService = ReturnType<typeof createBookingService>;
@@ -120,7 +121,12 @@ export function createBotService(booking: BookingService, notifications: Notific
         // A voice note, photo, or location cannot answer a booking question. It is logged for the
         // desk and answered, and the conversation state is left as it was.
         let reply: BotReply;
-        if (kind === "text") {
+        if (clinic.kind === "dental_lab") {
+          // A dental lab's number talks to clinics, not patients, and only once its own WhatsApp is live.
+          const labReply = await dentalLabWhatsAppReply(clinic, phone, text.trim().slice(0, 500), kind);
+          if (!labReply) return "";
+          reply = labReply;
+        } else if (kind === "text") {
           reply = await replyFor(booking, clinic, phone, await buttonForVisit(clinic.id, phone, text.trim().slice(0, 500), metadata?.replyTo));
         } else {
           const lang = await conversationLanguage(clinic.id, phone);

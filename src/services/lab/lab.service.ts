@@ -33,6 +33,8 @@ import {
 import { collection, mongoOptions } from "../../db/database.ts";
 import type { NotificationService } from "../whatsapp/notification.service.ts";
 import { preparationLine, testNames } from "./lab-messages.ts";
+import { renderLabTestOrderPdf } from "./lab-order-pdf.service.ts";
+import { fetchLogo } from "../clinic/rx-pdf.service.ts";
 
 const SAMPLE_TYPES: SampleType[] = ["blood", "urine", "stool", "swab", "other"];
 /** Largest report PDF a lab can upload. */
@@ -418,6 +420,34 @@ export function createLabService(notifications: NotificationService, secret: str
     },
 
     /** Saves the report PDF privately and sends the patient a link that only they can open. */
+    /** The test order slip for one visit, in the lab's letterhead: to print for the patient and keep with the sample. */
+    async orderSlip(staff: StaffRecord, appointmentId: string) {
+      const clinic = await labForCollector(staff);
+      const visit = await findAppointment(clinic.id, appointmentId);
+      const lab = await findLabVisit(clinic.id, appointmentId);
+      assertOwnVisit(staff, lab);
+      if (!visit || !lab) throw new AppError(404, "Lab visit not found");
+      const [catalog, logo] = await Promise.all([listLabTests(clinic.id), fetchLogo(clinic.logoUrl)]);
+      const pdf = await renderLabTestOrderPdf({
+        lab: clinic,
+        logo,
+        visit: lab,
+        catalog,
+        appointment: {
+          tokenNo: visit.tokenNo,
+          visitDate: visit.visitDate,
+          timeSlot: visit.timeSlot ?? null,
+          patientName: visit.patientName,
+          patientAge: visit.patientAge ?? null,
+          patientGender: visit.patientGender ?? null,
+          phoneMasked: visit.patientPhone ? maskPhone(visit.patientPhone, clinic.country) : null,
+          paymentStatus: visit.paymentStatus ?? "pending",
+          paymentMode: visit.paymentMode ?? null,
+        },
+      });
+      return { pdf, fileName: `test-order-${visit.visitDate}-${visit.tokenNo}.pdf` };
+    },
+
     async uploadReport(staff: StaffRecord, appointmentId: string, input: { fileName: string; data: string }) {
       const clinic = await labFor(staff);
       const visit = await findAppointment(clinic.id, appointmentId);

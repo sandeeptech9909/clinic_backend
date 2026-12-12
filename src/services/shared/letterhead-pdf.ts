@@ -1,0 +1,355 @@
+import PDFDocument from "pdfkit";
+import { BOLD, FONTS, scriptRuns } from "../clinic/rx-pdf.service.ts";
+
+/**
+ * One house style for every document a ClinicTurn account hands out (the prescription's look):
+ * a thin colour bar, the account's own letterhead (logo or monogram, name, what it is, address and
+ * phone), a title band with the document's number and date, bordered detail grids, clean tables
+ * that carry across pages with their header, and a footer band with page numbers on every page.
+ * The colour, name and details all come from the account: a clinic, a diagnostic lab or a dental lab.
+ */
+
+export const INK = "#0f2a27";
+export const MUTED = "#5b6f6a";
+export const LINE = "#dbe7e3";
+const DEFAULT_ACCENT = "#0f766e";
+
+/** A lighter shade of a colour: 0 = the colour, 1 = white. */
+export function shade(hex: string, amount: number) {
+  const value = /^#[0-9a-f]{6}$/i.test(hex) ? hex : DEFAULT_ACCENT;
+  const channel = (index: number) => {
+    const c = parseInt(value.slice(1 + index * 2, 3 + index * 2), 16);
+    return Math.round(c + (255 - c) * amount)
+      .toString(16)
+      .padStart(2, "0");
+  };
+  return `#${channel(0)}${channel(1)}${channel(2)}`;
+}
+
+export type Letterhead = {
+  /** The account: "City Dental Lab", "Sunrise Clinic", "Pathcare Diagnostics". */
+  name: string;
+  /** What it is, in the accent colour: "Dental laboratory", "General Physician · Pediatrics". */
+  tagline?: string | null;
+  address?: string | null;
+  phone?: string | null;
+  email?: string | null;
+  /** Extra lines under the contact, like a GSTIN or NABL number. */
+  extra?: string[];
+  logo?: Buffer | null;
+};
+
+export type Cell = { label: string; value: string; share: number; strong?: boolean; tone?: string };
+export type Column = { label: string; width: number; align?: "left" | "right" | "center" };
+export type TableRow = { cells: Array<string | { text: string; sub?: string | null; strong?: boolean; color?: string }>; band?: string | null; highlight?: boolean };
+
+const W = 595.28;
+const H = 841.89;
+const M = 40;
+const FOOTER = 50;
+
+export function letterheadDocument(input: {
+  title: string;
+  accent?: string | null;
+  head: Letterhead;
+  /** Right of the letterhead: the document's big id and lines under it (doctor, status…). */
+  right?: { title: string; titleColor?: "accent" | "ink"; lines?: string[] } | null;
+  /** The band under the letterhead: "TEST ORDER" on the left, "No. … · date" on the right. */
+  band: { label: string; meta?: string | null };
+  footer: { note?: string | null; line: string };
+}) {
+  const accent = input.accent && /^#[0-9a-f]{6}$/i.test(input.accent) ? input.accent : DEFAULT_ACCENT;
+  const tint = shade(accent, 0.93);
+  const strongTint = shade(accent, 0.85);
+  const doc = new PDFDocument({ size: "A4", margin: 0, bufferPages: true, info: { Title: input.title, Author: input.head.name } });
+  const chunks: Buffer[] = [];
+  const done = new Promise<Buffer>((resolve, reject) => {
+    doc.on("data", (chunk: Buffer) => chunks.push(chunk));
+    doc.on("end", () => resolve(Buffer.concat(chunks)));
+    doc.on("error", reject);
+  });
+  for (const [name, file] of Object.entries(FONTS)) doc.registerFont(name, file);
+  for (const [name, file] of Object.entries(BOLD)) doc.registerFont(`${name}-bold`, file);
+  const inner = W - M * 2;
+
+  /** Text in any script (Latin, Hindi, Gujarati) at a point; returns the height used. */
+  const text = (value: string, x: number, y: number, opts: { size?: number; color?: string; bold?: boolean; width?: number; align?: "left" | "right" | "center" } = {}) => {
+    // The rupee sign is only in the Devanagari file of the font.
+    const runs = scriptRuns(value || " ").flatMap((run) =>
+      run.script !== "latin" ? [run] : run.text.split(/(₹)/).filter(Boolean).map((part) => ({ script: part === "₹" ? ("devanagari" as const) : run.script, text: part })),
+    );
+    doc.fontSize(opts.size ?? 10).fillColor(opts.color ?? INK);
+    // Mixed fonts on one aligned line: PDFKit cannot align continued runs, so place each by its width.
+    if (runs.length > 1 && opts.width && opts.align && opts.align !== "left") {
+      const font = (script: string) => (opts.bold ? `${script}-bold` : script);
+      const widths = runs.map((run) => doc.font(font(run.script)).widthOfString(run.text));
+      const total = widths.reduce((sum, w) => sum + w, 0);
+      if (total <= opts.width) {
+        let cx = opts.align === "right" ? x + opts.width - total : x + (opts.width - total) / 2;
+        runs.forEach((run, index) => {
+          doc.font(font(run.script)).text(run.text, cx, y, { lineBreak: false });
+          cx += widths[index]!;
+        });
+        doc.y = y + doc.currentLineHeight(true);
+        return doc.y - y;
+      }
+    }
+    runs.forEach((run, index) => {
+      doc.font(opts.bold ? `${run.script}-bold` : run.script);
+      if (index === 0) doc.text(run.text, x, y, { width: opts.width, align: opts.align, continued: index < runs.length - 1, lineGap: 1.5 });
+      else doc.text(run.text, { continued: index < runs.length - 1 });
+    });
+    return doc.y - y;
+  };
+  const heightOf = (value: string, size: number, width: number, bold = false) => {
+    doc.font(bold ? "latin-bold" : "latin").fontSize(size);
+    return doc.heightOfString(value || " ", { width, lineGap: 1.5 });
+  };
+  const label = (value: string, x: number, y: number, width?: number, color = MUTED) => text(value.toUpperCase(), x, y, { size: 7.5, color, bold: true, width });
+
+  // ——— Letterhead ———
+  doc.rect(0, 0, W, 6).fill(accent);
+  let y = 28;
+  let textX = M;
+  const logoSize = 56;
+  let drewLogo = false;
+  if (input.head.logo) {
+    try {
+      doc.image(input.head.logo, M, y, { fit: [logoSize, logoSize] });
+      drewLogo = true;
+    } catch {
+      drewLogo = false;
+    }
+  }
+  if (!drewLogo) {
+    // No logo: a monogram in the account's colour, so the page never looks bare.
+    const initials =
+      input.head.name
+        .split(/\s+/)
+        .filter((word) => /^[A-Za-z0-9]/.test(word))
+        .slice(0, 2)
+        .map((word) => word[0]!.toUpperCase())
+        .join("") || "+";
+    doc.roundedRect(M, y, logoSize, logoSize, 12).fill(accent);
+    text(initials, M, y + 17, { size: 18, bold: true, color: "#ffffff", width: logoSize, align: "center" });
+  }
+  textX = M + logoSize + 14;
+  const rightW = input.right ? inner * 0.36 : 0;
+  const leftW = inner - (textX - M) - rightW - 10;
+  text(input.head.name, textX, y - 2, { size: 17, bold: true, width: leftW });
+  let ly = doc.y + 1;
+  if (input.head.tagline) {
+    text(input.head.tagline, textX, ly, { size: 9, color: accent, width: leftW });
+    ly = doc.y + 1;
+  }
+  const contact = [input.head.address, [input.head.phone ? `Phone ${input.head.phone}` : null, input.head.email].filter(Boolean).join(" · "), ...(input.head.extra ?? [])].filter(Boolean).join("\n");
+  if (contact) {
+    text(contact, textX, ly, { size: 8.5, color: MUTED, width: leftW });
+    ly = doc.y;
+  }
+  let ry = y;
+  if (input.right) {
+    const rx = W - M - rightW;
+    text(input.right.title, rx, y - 2, { size: input.right.title.length > 14 ? 15 : 18, bold: true, color: input.right.titleColor === "ink" ? INK : accent, width: rightW, align: "right" });
+    ry = doc.y + 1;
+    for (const line of input.right.lines ?? []) {
+      text(line, rx, ry, { size: 8.5, color: MUTED, width: rightW, align: "right" });
+      ry = doc.y;
+    }
+  }
+  y = Math.max(ly, ry, 28 + logoSize) + 12;
+  doc.moveTo(M, y).lineTo(W - M, y).lineWidth(1).strokeColor(LINE).stroke();
+  y += 12;
+
+  // ——— Title band ———
+  doc.rect(M, y, inner, 26).fill(accent);
+  text(input.band.label.toUpperCase(), M + 12, y + 8, { size: 10, bold: true, color: "#ffffff", width: inner / 2 });
+  if (input.band.meta) text(input.band.meta, M + inner / 3, y + 8.5, { size: 9, color: shade(accent, 0.85), width: (inner * 2) / 3 - 12, align: "right" });
+  y += 36;
+
+  const bottom = H - FOOTER - 14;
+  const state = { y };
+  /** Room for `height` more on this page, or a new page. Returns true when a page was added. */
+  const ensure = (height: number) => {
+    if (state.y + height <= bottom) return false;
+    doc.addPage();
+    doc.rect(0, 0, W, 6).fill(accent);
+    text(`${input.head.name} · ${input.band.label}${input.band.meta ? ` · ${input.band.meta}` : ""} (continued)`, M, 18, { size: 8, color: MUTED, width: inner });
+    state.y = 40;
+    return true;
+  };
+
+  /** Rows of bordered label/value cells; each row's shares add up to 1. */
+  const grid = (rows: Cell[][]) => {
+    for (const row of rows) {
+      const heights = row.map((cell) => heightOf(cell.value, 10, inner * cell.share - 16, cell.strong));
+      const rowH = Math.max(32, 18 + Math.max(...heights) + 6);
+      ensure(rowH);
+      let x = M;
+      for (const cell of row) {
+        const w = inner * cell.share;
+        doc.rect(x, state.y, w, rowH).lineWidth(0.7).strokeColor(LINE).stroke();
+        label(cell.label, x + 8, state.y + 6, w - 16);
+        text(cell.value || "—", x + 8, state.y + 16, { size: 10, bold: cell.strong, color: cell.tone ?? INK, width: w - 16 });
+        x += w;
+      }
+      state.y += rowH;
+    }
+    state.y += 10;
+  };
+
+  /** A small heading for the next block. */
+  const section = (title: string, right?: string | null) => {
+    ensure(40);
+    label(title, M, state.y, inner / 2);
+    if (right) text(right, M + inner / 2, state.y - 1, { size: 8, color: MUTED, width: inner / 2, align: "right" });
+    state.y += 13;
+  };
+
+  /** A labelled paragraph. */
+  const block = (title: string, body: string) => {
+    ensure(30 + heightOf(body, 10.5, inner));
+    label(title, M, state.y);
+    state.y += 11 + text(body, M, state.y + 11, { size: 10.5, width: inner }) + 9;
+  };
+
+  /** A tinted box for instructions the reader must not miss. */
+  const note = (title: string, body: string, strong = false) => {
+    const h = heightOf(body, 10, inner - 24) + 30;
+    ensure(h + 8);
+    doc.roundedRect(M, state.y, inner, h, 5).fill(strong ? strongTint : tint);
+    label(title, M + 12, state.y + 9, inner - 24, accent);
+    text(body, M + 12, state.y + 21, { size: 10, width: inner - 24 });
+    state.y += h + 10;
+  };
+
+  /** A bordered table; its header repeats on a new page. A row's `band` starts a group (an order). */
+  const table = (columns: Column[], rows: TableRow[], options: { empty?: string } = {}) => {
+    const widths = columns.map((column) => column.width);
+    const flex = widths.findIndex((width) => width === 0);
+    if (flex >= 0) widths[flex] = inner - widths.reduce((sum, width) => sum + width, 0);
+    const head = () => {
+      doc.rect(M, state.y, inner, 22).fill(tint);
+      doc.rect(M, state.y, inner, 22).lineWidth(0.7).strokeColor(LINE).stroke();
+      let x = M;
+      columns.forEach((column, index) => {
+        text(column.label, x + 6, state.y + 7, { size: 8, bold: true, color: MUTED, width: widths[index]! - 12, align: column.align });
+        x += widths[index]!;
+      });
+      state.y += 22;
+    };
+    ensure(60);
+    head();
+    if (!rows.length) {
+      doc.rect(M, state.y, inner, 28).lineWidth(0.7).strokeColor(LINE).stroke();
+      text(options.empty ?? "Nothing here", M + 8, state.y + 9, { size: 10, color: MUTED });
+      state.y += 28;
+    }
+    for (const row of rows) {
+      const cellHeights = row.cells.map((cell, index) => {
+        const width = widths[index]! - 12;
+        if (typeof cell === "string") return heightOf(cell, 9.5, width);
+        return heightOf(cell.text, 10, width, cell.strong) + (cell.sub ? heightOf(cell.sub, 8, width) + 1 : 0);
+      });
+      const rowH = Math.max(...cellHeights) + 14;
+      if (ensure(rowH + (row.band ? 20 : 0))) head();
+      if (row.band) {
+        doc.rect(M, state.y, inner, 20).fill(shade(accent, 0.96));
+        doc.rect(M, state.y, inner, 20).lineWidth(0.7).strokeColor(LINE).stroke();
+        text(row.band, M + 8, state.y + 6, { size: 8.5, bold: true, color: accent, width: inner - 16 });
+        state.y += 20;
+      }
+      if (row.highlight) doc.rect(M, state.y, inner, rowH).fill(tint);
+      let x = M;
+      row.cells.forEach((cell, index) => {
+        const width = widths[index]! - 12;
+        const align = columns[index]!.align;
+        if (typeof cell === "string") text(cell, x + 6, state.y + 7, { size: 9.5, width, align });
+        else {
+          text(cell.text, x + 6, state.y + 7, { size: 10, bold: cell.strong, color: cell.color ?? INK, width, align });
+          if (cell.sub) text(cell.sub, x + 6, doc.y + 1, { size: 8, color: MUTED, width, align });
+        }
+        x += widths[index]!;
+      });
+      doc.rect(M, state.y, inner, rowH).lineWidth(0.7).strokeColor(LINE).stroke();
+      state.y += rowH;
+    }
+    state.y += 12;
+  };
+
+  /** Coloured pills in a row, like URGENT or ITEM 1 OF 2. */
+  const pills = (items: Array<{ text: string; color?: string }>, x = M, at?: number) => {
+    let px = x;
+    const py = at ?? state.y;
+    for (const item of items) {
+      doc.font("latin-bold").fontSize(8);
+      const w = doc.widthOfString(item.text) + 16;
+      doc.roundedRect(px, py, w, 18, 9).fill(item.color ?? accent);
+      text(item.text, px + 8, py + 4.5, { size: 8, bold: true, color: "#ffffff" });
+      px += w + 6;
+    }
+    if (at === undefined && items.length) state.y += 26;
+  };
+
+  /** Lines to sign, side by side, above the footer. */
+  const signatures = (labels: Array<{ label: string; name?: string | null }>) => {
+    ensure(70);
+    state.y = Math.max(state.y + 24, Math.min(bottom - 40, state.y + 40));
+    const w = (inner - (labels.length - 1) * 40) / labels.length;
+    labels.forEach((sign, index) => {
+      const x = M + index * (w + 40);
+      doc.moveTo(x, state.y).lineTo(x + w, state.y).lineWidth(0.8).strokeColor(INK).stroke();
+      if (sign.name) text(sign.name, x, state.y + 5, { size: 10, bold: true, width: w, align: "center" });
+      text(sign.label, x, sign.name ? doc.y : state.y + 6, { size: 8, color: MUTED, width: w, align: "center" });
+    });
+    state.y += 40;
+  };
+
+  /** The footer band and "Page n of N" on every page; then the PDF. */
+  const finish = () => {
+    const range = doc.bufferedPageRange();
+    for (let index = range.start; index < range.start + range.count; index += 1) {
+      doc.switchToPage(index);
+      doc.rect(0, H - FOOTER, W, FOOTER).fill(tint);
+      let fy = H - FOOTER + 9;
+      if (input.footer.note) {
+        // One line of note at most: a long note is cut, so it never runs into the line under it.
+        doc.font("latin").fontSize(7.5).fillColor(MUTED).text(input.footer.note, M, fy, { width: inner - 80, height: 11, ellipsis: true, lineBreak: false });
+        fy += 15;
+      } else fy += 8;
+      text(input.footer.line, M, fy, { size: 7.5, color: MUTED, width: inner - 80 });
+      text(`Page ${index - range.start + 1} of ${range.count}`, W - M - 70, H - FOOTER + 18, { size: 7.5, color: MUTED, width: 70, align: "right" });
+    }
+    doc.end();
+    return done;
+  };
+
+  return {
+    doc,
+    text,
+    heightOf,
+    label,
+    grid,
+    section,
+    block,
+    note,
+    table,
+    pills,
+    signatures,
+    ensure,
+    finish,
+    accent,
+    tint,
+    strongTint,
+    M,
+    W,
+    H,
+    inner,
+    get y() {
+      return state.y;
+    },
+    set y(value: number) {
+      state.y = value;
+    },
+  };
+}

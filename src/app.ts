@@ -65,6 +65,7 @@ export async function buildApp(env: Env) {
   await seedIfEmpty({
     // Demo clinic and demo logins exist for local development only.
     demo: env.NODE_ENV !== "production",
+    demoDentalLab: env.NODE_ENV === "development",
     admin:
       env.BOOTSTRAP_ADMIN_EMAIL && env.BOOTSTRAP_ADMIN_PASSWORD
         ? { email: env.BOOTSTRAP_ADMIN_EMAIL, password: env.BOOTSTRAP_ADMIN_PASSWORD }

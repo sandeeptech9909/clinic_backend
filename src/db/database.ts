@@ -298,6 +298,8 @@ async function ensureIndexes() {
 export type SeedOptions = {
   /** Insert the demo clinic, demo staff, and the demo platform admin. Never enable in production. */
   demo?: boolean;
+  /** Also add the local demo dental lab (lab@citylab.test). Local development only, never in tests or production. */
+  demoDentalLab?: boolean;
   /** Create the first platform superadmin when none exists (used when demo data is off). */
   admin?: { email: string; password: string };
 };
@@ -306,6 +308,11 @@ export async function seedIfEmpty(options: SeedOptions = { demo: true }) {
   const demo = options.demo ?? false;
   await ensurePlatformAdmin(demo, options.admin);
   if (!demo) return;
+  await seedDemoClinic();
+  if (options.demoDentalLab) await ensureDemoDentalLab();
+}
+
+async function seedDemoClinic() {
   const existing = await collection<Document & { _id: string }>("clinics").findOne({}, mongoOptions());
   if (existing) return;
 
@@ -440,6 +447,46 @@ export async function seedIfEmpty(options: SeedOptions = { demo: true }) {
     );
   }
   await collection<Document & { _id: string }>("token_counters").insertOne({ _id: `${mehtaId}:${today}`, seq: people.length }, mongoOptions());
+}
+
+/**
+ * Local development only: one dental lab with an owner login, so the lab desk can be opened from
+ * the login page's local buttons. Added once, even on a database that already has the demo clinic.
+ */
+async function ensureDemoDentalLab() {
+  const email = "lab@citylab.test";
+  const staffRows = collection<Document & { _id: string }>("staff");
+  if (await staffRows.findOne({ emailKey: email }, mongoOptions())) return;
+  const now = new Date().toISOString();
+  const labId = crypto.randomUUID();
+  await collection<Document & { _id: string }>("clinics").insertOne(
+    {
+      _id: labId,
+      orgId: labId,
+      orgPrimary: true,
+      orgFrozen: false,
+      kind: "dental_lab",
+      specialty: "Dental lab",
+      slug: "city-dental-lab",
+      name: "City Dental Lab",
+      address: "Navrangpura, Ahmedabad",
+      phone: "+917900000001",
+      plan: "pro",
+      subscriptionStatus: "active",
+      trialDays: 0,
+      trialEndsAt: null,
+      timezone: "Asia/Kolkata",
+      defaultLanguage: "en",
+      turnAlertAhead: 2,
+      retentionDays: 365,
+      createdAt: now,
+    },
+    mongoOptions(),
+  );
+  await staffRows.insertOne(
+    { _id: crypto.randomUUID(), clinicId: labId, role: "owner", name: "Lab Owner", email, emailKey: email, passwordHash: hashPassword("lab12345") },
+    mongoOptions(),
+  );
 }
 
 async function ensurePlatformAdmin(demo: boolean, admin?: { email: string; password: string }) {

@@ -82,6 +82,10 @@ export function registerLabRoutes(app: AppInstance, lab: LabService, actor: (hea
     async (request) => lab.saveSettings(await actor(request.headers.authorization), request.body),
   );
 
+  app.get("/lab/visits/:appointmentId/slip", { schema: { params: visitParams } }, async (request, reply) => {
+    const { pdf, fileName } = await lab.orderSlip(await actor(request.headers.authorization), request.params.appointmentId);
+    return reply.header("content-type", "application/pdf").header("content-disposition", `inline; filename="${fileName}"`).header("cache-control", "private, no-store").send(pdf);
+  });
   app.post("/lab/visits/:appointmentId/reached", { schema: { params: visitParams } }, async (request) =>
     lab.reached(await actor(request.headers.authorization), request.params.appointmentId),
   );

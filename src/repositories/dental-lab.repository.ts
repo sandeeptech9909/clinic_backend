@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { Binary } from "mongodb";
 import { collection, mongoOptions } from "../db/database.ts";
 
@@ -24,6 +25,8 @@ export type DentalLabClient = {
   /** Rates for this clinic instead of the price list's: rate id → rupees per unit. */
   rateOverrides: Record<string, number>;
   active: boolean;
+  /** The secret in this clinic's order link and QR code. Whoever has it can send the lab orders for this clinic. */
+  orderKey?: string | null;
   createdAt: string;
   createdBy: string;
 };
@@ -56,9 +59,29 @@ export type DentalRemake = {
   type?: DentalRemakeType;
   caseId: string;
   caseNo: number;
+  /** The first item's id as shown ("CDL-0042-2"), kept so a remake of one item of a bigger order names it right. */
+  orderLabel?: string;
   reason: string;
   fault: DentalRemakeFault;
   chargeable: boolean;
+};
+
+/** How the finished work left the lab: one trip (challan) can carry many items, of many orders, to one clinic. */
+export type DentalDispatchMode = "own" | "courier" | "pickup";
+export type DentalDispatch = {
+  /** Shared by every item that went in the same trip. */
+  id: string;
+  /** The lab's challan number: "CDL-DC-0007". */
+  no: number;
+  mode: DentalDispatchMode;
+  /** Courier company (DTDC, Blue Dart…) for a courier. */
+  carrier: string | null;
+  trackingNo: string | null;
+  /** Who carries it: the lab's delivery person, or who collected it for a pickup. */
+  handedTo: string | null;
+  at: string;
+  by: string;
+  byName: string;
 };
 
 export type DentalCase = {
@@ -88,6 +111,22 @@ export type DentalCase = {
   deliveredAt: string | null;
   /** The warranty in months, from the price list when the case was entered. */
   warrantyMonths?: number | null;
+  /**
+   * A fixed last day of warranty. Set on a warranty replacement: it carries the first work's
+   * warranty to its end, it does not start a new one. Null: the warranty runs from this case's delivery.
+   */
+  warrantyUntil?: string | null;
+  /**
+   * One clinic order can carry several items (zirconia crown + PFM bridge…). Each item is its own row
+   * (own warranty, status, remake and invoice line); items of one order share orderNo (the first item's
+   * caseNo) and are numbered by itemNo. Null on a one-item order.
+   */
+  orderNo?: number | null;
+  itemNo?: number | null;
+  /** The trip it went out in (set when dispatched). */
+  dispatch?: DentalDispatch | null;
+  /** Who at the clinic took it, when delivered. */
+  receivedBy?: string | null;
   /** Set when this case is a remake of an earlier one. */
   remakeOf?: DentalRemake | null;
   /** The case numbers made again in place of this one. */
@@ -99,6 +138,12 @@ export type DentalCase = {
 export type DentalInvoiceItem = {
   caseId: string | null;
   caseNo: number | null;
+  /** The item's id as billed ("CDL-0042-2", or "CDL-0042" for a one-item order). */
+  orderId?: string | null;
+  /** The order it belongs to ("CDL-0042"): lines of one order sit together under it. */
+  groupId?: string | null;
+  /** The clinic's patient ref, shown once per order on the bill. */
+  patientRef?: string | null;
   service: string;
   details: string | null;
   deliveryDate: string | null;
@@ -248,6 +293,42 @@ export async function findDentalLabProfile(labId: string): Promise<DentalLabProf
   };
 }
 
+/**
+ * The lab's short code for order ids, made once from its name ("City Dental Lab" → "CDL") and kept.
+ * If another lab has those letters, a number is added ("CDL2").
+ */
+export async function ensureDentalLabCode(labId: string, labName: string): Promise<string> {
+  const existing = (await profiles().findOne({ _id: labId }, mongoOptions())) as { labCode?: string } | null;
+  if (existing?.labCode) return existing.labCode;
+  const letters = labName
+    .toUpperCase()
+    .split(/[^A-Z0-9]+/)
+    .filter(Boolean)
+    .map((word) => word[0])
+    .join("")
+    .slice(0, 3);
+  const base = letters.length >= 2 ? letters : (labName.toUpperCase().replace(/[^A-Z]/g, "").slice(0, 3) || "LAB").padEnd(2, "X");
+  for (let attempt = 1; attempt < 200; attempt += 1) {
+    const code = attempt === 1 ? base : `${base}${attempt}`;
+    try {
+      await profiles().updateOne({ _id: labId, labCode: { $exists: false } } as never, { $set: { labCode: code } } as never, { ...mongoOptions(), upsert: true });
+    } catch (error) {
+      // Taken by another lab (unique index), or this lab got its code meanwhile: look again.
+      if ((error as { code?: number }).code !== 11000) throw error;
+    }
+    const row = (await profiles().findOne({ _id: labId }, mongoOptions())) as { labCode?: string } | null;
+    if (row?.labCode) return row.labCode;
+  }
+  throw new Error("Could not make a lab code");
+}
+
+/** "CDL-0042": the lab's code and the order number. */
+export const dentalOrderId = (labCode: string, caseNo: number) => `${labCode}-${String(caseNo).padStart(4, "0")}`;
+
+/** The id of one item: "CDL-0042" on a one-item order, "CDL-0042-2" for the 2nd item of a bigger one. */
+export const dentalItemId = (labCode: string, row: { caseNo: number; orderNo?: number | null; itemNo?: number | null }) =>
+  row.orderNo ? `${dentalOrderId(labCode, row.orderNo)}-${row.itemNo ?? 1}` : dentalOrderId(labCode, row.caseNo);
+
 export async function saveDentalLabProfile(labId: string, patch: { materials?: string[]; invoice?: DentalInvoiceStyle; automation?: DentalLabAutomation }) {
   const current = await findDentalLabProfile(labId);
   await profiles().updateOne(
@@ -273,6 +354,19 @@ export async function listDentalClients(labId: string) {
 
 export async function findDentalClient(labId: string, clientId: string) {
   return fromDoc<DentalLabClient>(await clients().findOne({ _id: clientId, labId }, mongoOptions()));
+}
+
+/** The secret of a clinic's order link, made the first time it is needed. */
+export async function ensureDentalOrderKey(client: DentalLabClient) {
+  if (client.orderKey) return client.orderKey;
+  const key = randomBytes(18).toString("base64url");
+  await clients().updateOne({ _id: client.id, labId: client.labId, orderKey: null } as never, { $set: { orderKey: key } }, mongoOptions());
+  return (await clients().findOne({ _id: client.id }, mongoOptions()))?.orderKey ?? key;
+}
+
+/** The clinic whose order link (QR code) carries this key. */
+export async function findDentalClientByOrderKey(key: string) {
+  return fromDoc<DentalLabClient>(await clients().findOne({ orderKey: key }, mongoOptions()));
 }
 
 export async function insertDentalClient(row: DentalLabClient) {
@@ -304,6 +398,24 @@ export async function updateDentalRate(labId: string, rateId: string, patch: Par
 
 // Cases
 
+/** The items of one multi-item order, in item order. */
+export async function listDentalOrderItems(labId: string, orderNo: number) {
+  const rows = await cases().find({ labId, orderNo } as never, mongoOptions()).sort({ itemNo: 1 }).limit(50).toArray();
+  return rows.map((row) => fromDoc<DentalCase>(row)!);
+}
+
+/** Every item that went out in one trip (challan), in order then item order. */
+export async function listDentalCasesByDispatch(labId: string, dispatchId: string) {
+  const rows = await cases().find({ labId, "dispatch.id": dispatchId } as never, mongoOptions()).sort({ caseNo: 1 }).limit(200).toArray();
+  return rows.map((row) => fromDoc<DentalCase>(row)!);
+}
+
+/** Every case made again in place of this one (remakes, warranty replacements, exchanges), oldest first. */
+export async function listDentalClaimsOf(labId: string, caseId: string) {
+  const rows = await cases().find({ labId, "remakeOf.caseId": caseId } as never, mongoOptions()).sort({ createdAt: 1 }).limit(200).toArray();
+  return rows.map((row) => fromDoc<DentalCase>(row)!);
+}
+
 export async function listDentalCases(filter: { labId?: string; clientId?: string; status?: DentalCaseStatus[]; uninvoiced?: boolean }, limit = 300) {
   const query: Record<string, unknown> = {};
   if (filter.labId) query.labId = filter.labId;
@@ -312,6 +424,86 @@ export async function listDentalCases(filter: { labId?: string; clientId?: strin
   if (filter.uninvoiced) query.invoiceId = null;
   const rows = await cases().find(query, mongoOptions()).sort({ createdAt: -1 }).limit(limit).toArray();
   return rows.map((row) => fromDoc<DentalCase>(row)!);
+}
+
+function escapeRegex(value: string) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/** Mongo-side case search: narrow first, then the service applies date/warranty and pages. */
+export async function queryDentalCasesForSearch(
+  filter: {
+    labId: string;
+    clientId?: string;
+    tooth?: number;
+    material?: string;
+    claims?: boolean;
+    /** "CDL-0042": the whole order (all its items). With itemNo: "CDL-0042-2", that one item. */
+    orderNo?: number;
+    itemNo?: number;
+    /** Each word becomes an $and of $or across case fields / matching client / invoice ids. */
+    textWords?: string[];
+    clientIdsByWord?: string[][];
+    invoiceIdsByWord?: string[][];
+  },
+  limit = 5000,
+) {
+  const and: Record<string, unknown>[] = [{ labId: filter.labId }];
+  if (filter.clientId) and.push({ clientId: filter.clientId });
+  if (filter.tooth) and.push({ teeth: filter.tooth });
+  if (filter.claims) and.push({ remakeOf: { $ne: null } });
+  if (filter.orderNo != null) {
+    if (filter.itemNo != null) and.push({ orderNo: filter.orderNo, itemNo: filter.itemNo });
+    else and.push({ $or: [{ orderNo: filter.orderNo }, { caseNo: filter.orderNo, orderNo: null }] });
+  }
+  if (filter.material) {
+    const rx = { $regex: escapeRegex(filter.material), $options: "i" };
+    and.push({ $or: [{ material: rx }, { workName: rx }] });
+  }
+  const words = filter.textWords ?? [];
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i]!;
+    const rx = { $regex: escapeRegex(word), $options: "i" };
+    const ors: Record<string, unknown>[] = [
+      { patientName: rx },
+      { doctorName: rx },
+      { workName: rx },
+      { material: rx },
+      { shade: rx },
+      { notes: rx },
+      { "remakeOf.reason": rx },
+    ];
+    if (/^\d+$/.test(word)) ors.push({ caseNo: Number(word) });
+    const clientIds = filter.clientIdsByWord?.[i] ?? [];
+    if (clientIds.length) ors.push({ clientId: { $in: clientIds } });
+    const invoiceIds = filter.invoiceIdsByWord?.[i] ?? [];
+    if (invoiceIds.length) ors.push({ invoiceId: { $in: invoiceIds } });
+    and.push({ $or: ors });
+  }
+  const query = and.length === 1 ? and[0]! : { $and: and };
+  const rows = await cases().find(query, mongoOptions()).sort({ createdAt: -1 }).limit(limit).toArray();
+  return rows.map((row) => fromDoc<DentalCase>(row)!);
+}
+
+/** Invoice numbers for the cases on one page — avoids loading every invoice for the lab. */
+export async function dentalInvoiceNosByIds(ids: string[]) {
+  const unique = [...new Set(ids.filter(Boolean))];
+  if (!unique.length) return new Map<string, string>();
+  const rows = await invoices()
+    .find({ _id: { $in: unique } } as never, { ...mongoOptions(), projection: { invoiceNo: 1 } })
+    .toArray();
+  return new Map(rows.map((row) => [String(row._id), String((row as { invoiceNo?: string }).invoiceNo ?? "")]));
+}
+
+/** Invoice ids whose number matches a search word (capped). */
+export async function findDentalInvoiceIdsByNo(labId: string, needle: string, limit = 40) {
+  const q = needle.trim();
+  if (!q) return [] as string[];
+  const rows = await invoices()
+    .find({ labId, invoiceNo: { $regex: escapeRegex(q), $options: "i" } } as never, { ...mongoOptions(), projection: { _id: 1 } })
+    .limit(limit)
+    .toArray();
+  return rows.map((row) => String(row._id));
 }
 
 export async function findDentalCase(id: string) {
@@ -382,8 +574,13 @@ export async function ensureDentalLabIndexes() {
   await clients().createIndex({ labId: 1, name: 1 });
   await rates().createIndex({ labId: 1, name: 1 });
   await cases().createIndex({ labId: 1, createdAt: -1 });
+  await cases().createIndex({ labId: 1, clientId: 1, createdAt: -1 });
+  await cases().createIndex({ labId: 1, teeth: 1 });
   await cases().createIndex({ labId: 1, caseNo: 1 }, { unique: true });
+  await cases().createIndex({ labId: 1, "dispatch.id": 1 }, { partialFilterExpression: { "dispatch.id": { $type: "string" } } });
   await invoices().createIndex({ labId: 1, invoiceDate: -1 });
   await invoices().createIndex({ labId: 1, invoiceNo: 1 }, { unique: true });
   await files().createIndex({ caseId: 1 });
+  // Each lab's short code is its own, so an order id ("CDL-0042") names one case in all of ClinicTurn.
+  await profiles().createIndex({ labCode: 1 }, { unique: true, partialFilterExpression: { labCode: { $type: "string" } } });
 }
