@@ -1,4 +1,4 @@
-import { PLAN_LIMITS, type StaffRecord, planLimitsFor } from "../../domain.ts";
+import { type StaffRecord, planLimitsFor } from "../../domain.ts";
 import { clinicOf } from "../../lib/access.ts";
 import { AppError } from "../../lib/errors.ts";
 import { findClinicById, findClinicByWhatsappPhoneNumberId } from "../../repositories/clinic.repository.ts";

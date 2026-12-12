@@ -128,17 +128,6 @@ export const nextResponseSchema = z.object({
   nextAt: z.string().nullable().optional(),
 });
 
-export const finishFollowUpSchema = z.object({
-  followUpDays: z.number().int().positive().max(365).optional(),
-  followUpDate: isoDateField.optional(),
-  notes: z.string().max(1000).optional(),
-});
-
-export const handoffSchema = z.object({
-  targetDoctorId: z.string(),
-  notes: z.string().max(1000).optional(),
-});
-
 export const updatePriorityBodySchema = z.object({
   priority: z.enum(["normal", "high", "emergency"]),
 });

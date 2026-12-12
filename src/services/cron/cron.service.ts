@@ -38,6 +38,7 @@ import { checkSystemHealth, recordCronHeartbeat } from "./system-alerts.ts";
 import type { NotificationService } from "../whatsapp/notification.service.ts";
 import { outreachFlagOn } from "../../whatsapp/template-catalog.ts";
 import { sendPlanExpiryNotices } from "./plan-expiry.ts";
+import { createDentalLabService } from "../dental-lab/dental-lab.service.ts";
 import { purgeAbandonedUnverifiedSignups } from "./purge-unverified-signups.ts";
 import { runEnterpriseAutomations } from "./enterprise-automations.ts";
 import { sendCareReminders } from "./care-reminders.ts";
@@ -349,8 +350,10 @@ async function sendDailySummary(clinic: ClinicRecord, local: { date: string; min
 
 export function createCronService(
   notifications: NotificationService,
-  options: { redisUrl?: string } = {},
+  options: { redisUrl?: string; sessionSecret?: string; apiPublicUrl?: string } = {},
 ) {
+  // Dental labs' overdue invoice reminders need the signed invoice link, so only with the secret.
+  const dentalLab = options.sessionSecret && options.apiPublicUrl ? createDentalLabService(notifications, options.sessionSecret, options.apiPublicUrl) : null;
   return {
     async run(now = new Date()) {
       let failures = 0;
@@ -382,6 +385,15 @@ export function createCronService(
       } catch {
         failures++;
         console.error("cron whatsapp setup guide failed");
+      }
+      if (dentalLab) {
+        try {
+          await dentalLab.sendOverdueReminders(now);
+          await dentalLab.runLabAutomations(now);
+        } catch {
+          failures++;
+          console.error("cron dental lab reminders failed");
+        }
       }
       try {
         await purgeAbandonedUnverifiedSignups(now);

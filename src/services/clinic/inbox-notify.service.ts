@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { PLAN_LIMITS, planLimitsFor } from "../../domain.ts";
+import { planLimitsFor } from "../../domain.ts";
 import { findClinicById } from "../../repositories/clinic.repository.ts";
 import { hasOpenDoctorAlert, insertInboxItem, type InboxType } from "../../repositories/inbox.repository.ts";
 

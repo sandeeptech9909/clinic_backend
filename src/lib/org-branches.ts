@@ -1,4 +1,4 @@
-import { PLAN_LIMITS, planLimitsFor } from "../domain.ts";
+import { planLimitsFor } from "../domain.ts";
 import {
   findClinicById,
   listClinicsByOrgId,

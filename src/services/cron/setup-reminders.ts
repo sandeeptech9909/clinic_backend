@@ -36,6 +36,8 @@ export async function sendSetupReminders(now = new Date(), send?: typeof sendSet
   let sent = 0;
   for (const clinic of await listClinics()) {
     if (clinic.deletedAt || !clinic.createdAt) continue;
+    // A dental lab is set up by ClinicTurn admin; it has no doctors or hours to finish.
+    if (clinic.kind === "dental_lab") continue;
     const age = now.getTime() - new Date(clinic.createdAt).getTime();
     const due = SETUP_REMINDERS.find((row) => age >= row.after && age < row.until);
     if (!due) continue;

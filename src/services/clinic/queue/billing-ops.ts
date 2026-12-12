@@ -9,12 +9,11 @@ import { writeAudit } from "../../../repositories/audit.repository.ts";
 import { findClinicById } from "../../../repositories/clinic.repository.ts";
 import { afterVisitChanged } from "../after-visit.ts";
 import { clearAdvancePaymentReceipt } from "../../../repositories/message.repository.ts";
-import { collection } from "../../../db/database.ts";
 import { assertDesk, assertDeskPaymentMode, buildInvoicePdf, doctorForStaff, issueCreditNoteForRefund, latestOutboundDelivery, paymentReminderSent, receiptSent, refundMoneyOnVisit, type QueueContext } from "./shared.ts";
 
 /** Fees at the desk: payment status, payment reminders, receipts, invoice lines, invoice and credit-note PDFs. */
 export function createBillingOps(ctx: QueueContext) {
-  const { booking, notifications, options } = ctx;
+  const { notifications, options } = ctx;
   return {
     /**
      * Due fee: desk asks the patient on WhatsApp to pay (Razorpay link, UPI id, or pay at desk).

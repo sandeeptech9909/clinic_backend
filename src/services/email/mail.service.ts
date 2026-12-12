@@ -3,7 +3,6 @@ import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
 import type { ClinicRecord } from "../../repositories/clinic.repository.ts";
 import { insertOutboxEmail, type OutboxEmailDoc } from "../../repositories/mail-outbox.repository.ts";
-import { formatClinicDate } from "../../lib/dates.ts";
 
 export interface SendClinicWelcomeEmailParams {
   clinic: ClinicRecord;
@@ -760,19 +759,24 @@ export async function sendPlanEndingEmail(input: {
   days: number;
   endsOn: string;
   payUrl: string | null;
+  /** A dental lab renews for a month or a year: both links, with their prices. */
+  yearly?: { payUrl: string; monthlyPrice: number; annualPrice: number } | null;
 }): Promise<boolean> {
   const when =
     input.days < 0 ? "has ended" : input.days === 0 ? "ends today" : input.days === 1 ? "ends tomorrow" : `ends in ${input.days} days`;
-  const payLine = input.payUrl
-    ? `<p><a href="${escapeHtml(input.payUrl)}">Renew online for one month</a>. Your clinic stays open as soon as the payment goes through.</p>`
-    : "<p>Open Settings in the clinic desk and ask to renew. ClinicTurn will email you when it is accepted.</p>";
+  const rupees = (value: number) => `₹${value.toLocaleString("en-IN")}`;
+  const payLine = input.payUrl && input.yearly
+    ? `<p><a href="${escapeHtml(input.yearly.payUrl)}">Renew for a year (${rupees(input.yearly.annualPrice)})</a> or <a href="${escapeHtml(input.payUrl)}">for a month (${rupees(input.yearly.monthlyPrice)})</a>. The new period starts when the current one ends, so paying early loses nothing.</p>`
+    : input.payUrl
+      ? `<p><a href="${escapeHtml(input.payUrl)}">Renew online for one month</a>. Your clinic stays open as soon as the payment goes through.</p>`
+      : "<p>Open Settings in the clinic desk and ask to renew. ClinicTurn will email you when it is accepted.</p>";
   return dispatchMail({
     clinicId: null,
     to: input.to,
     subject: `Your ClinicTurn ${singleLine(input.planLabel)} plan ${when}`,
     template: "plan_reminder",
     html: `<p>Hello ${escapeHtml(input.name)},</p><p>The ${escapeHtml(input.planLabel)} plan for <strong>${escapeHtml(input.clinicName)}</strong> ${when} (${escapeHtml(input.endsOn)}).</p>${payLine}`,
-    text: `Hello ${input.name}, the ${input.planLabel} plan for ${input.clinicName} ${when} (${input.endsOn}). ${input.payUrl ? `Renew online: ${input.payUrl}` : "Ask to renew from Settings."}`,
+    text: `Hello ${input.name}, the ${input.planLabel} plan for ${input.clinicName} ${when} (${input.endsOn}). ${input.payUrl && input.yearly ? `Renew for a year: ${input.yearly.payUrl} or a month: ${input.payUrl}` : input.payUrl ? `Renew online: ${input.payUrl}` : "Ask to renew from Settings."}`,
     // The stored copy would keep a working payment link.
     storeHtml: false,
   });
@@ -1078,5 +1082,46 @@ export async function sendCreditAlertEmail(input: {
     html,
     text,
     storeHtml: true,
+  });
+}
+
+/**
+ * A dental lab's note to a clinic (a case moved, an invoice is ready) or a clinic's note to its lab
+ * (a new order, a payment). Sent when the lab has no live WhatsApp number of its own.
+ */
+export async function sendDentalLabEmail(input: {
+  to: string;
+  /** The lab or clinic the mail is about, for the outbox log. */
+  clinicId: string | null;
+  subject: string;
+  greeting: string;
+  lines: string[];
+  link?: { label: string; url: string } | null;
+  signOff: string;
+  attachment?: { filename: string; content: Buffer } | null;
+}): Promise<boolean> {
+  const subject = singleLine(input.subject).slice(0, 160);
+  const lines = input.lines.map((line) => singleLine(line)).filter(Boolean);
+  const button = input.link
+    ? `<p><a href="${escapeHtml(input.link.url)}" style="display:inline-block;background:#0f766e;color:#ffffff;text-decoration:none;padding:12px 18px;border-radius:8px;font-weight:600;">${escapeHtml(input.link.label)}</a></p>`
+    : "";
+  const html = `
+<!DOCTYPE html>
+<html lang="en"><body style="font-family: sans-serif; color: #0f172a;">
+  <p>${escapeHtml(singleLine(input.greeting))}</p>
+  ${lines.map((line) => `<p>${escapeHtml(line)}</p>`).join("\n  ")}
+  ${button}
+  <p style="color:#64748b;font-size:13px;">${escapeHtml(singleLine(input.signOff))}</p>
+</body></html>`.trim();
+  const text = [singleLine(input.greeting), ...lines, input.link ? `${input.link.label}: ${input.link.url}` : "", singleLine(input.signOff)].filter(Boolean).join("\n");
+  return dispatchMail({
+    clinicId: input.clinicId,
+    to: input.to,
+    subject,
+    template: "general",
+    html,
+    text,
+    storeHtml: false,
+    ...(input.attachment ? { attachments: [{ filename: input.attachment.filename, content: input.attachment.content.toString("base64") }] } : {}),
   });
 }

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { effectiveAutomation, isDeskModeAllowed, PLAN_LIMITS, type PaymentMode, type StaffRecord, canRunDesk, planLimitsFor } from "../../domain.ts";
+import { effectiveAutomation, isDeskModeAllowed, type PaymentMode, type StaffRecord, canRunDesk, planLimitsFor } from "../../domain.ts";
 import { listClinicStaff } from "../../repositories/staff.repository.ts";
 import { clinicOf } from "../../lib/access.ts";
 import { formatClinicDate, getClinicToday, isValidIsoDate } from "../../lib/dates.ts";

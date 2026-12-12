@@ -1,4 +1,4 @@
-import { PLAN_LIMITS, type ClinicPlan, planLimitsFor } from "../domain.ts";
+import { type ClinicPlan, planLimitsFor } from "../domain.ts";
 import { findClinicById, updateClinic } from "../repositories/clinic.repository.ts";
 import {
   clearDoctorWhatsappPhones,

@@ -9,7 +9,7 @@ import { listPatientVisits, visitSummaryFor } from "../../../repositories/appoin
 import { writeAudit } from "../../../repositories/audit.repository.ts";
 import { findClinicById } from "../../../repositories/clinic.repository.ts";
 import { findPatient, findLikelyPatientOnPhone, insertPatientOrFindExisting, findPatientByPhoneAndName, findPatientsByPhone, searchPatients, setPatientRecall, softDeletePatient, updatePatientDetails, pagePatients, type PatientGenderFilter, type PatientSort } from "../../../repositories/patient.repository.ts";
-import { assertClinicStaff, assertDesk, doctorForStaff, type QueueContext } from "./shared.ts";
+import { assertClinicStaff, assertDesk, type QueueContext } from "./shared.ts";
 
 /** The patient list and records: search, lookup by phone, details, create, reveal, remove and recall. */
 export function createPatientOps(ctx: QueueContext) {

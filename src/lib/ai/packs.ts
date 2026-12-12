@@ -8,7 +8,6 @@ export const AI_PACKS = [
   { id: "ai_2200", credits: 2200, priceInr: 499, label: "Clinic", bonus: "10% extra" },
   { id: "ai_4800", credits: 4800, priceInr: 999, label: "Busy clinic", bonus: "20% extra" },
 ] as const;
-export type AiPackId = (typeof AI_PACKS)[number]["id"];
 export const AI_PACK_VALID_DAYS = 365;
 
 /** Below this many credits the owner is told once (about ₹25 of use left). */

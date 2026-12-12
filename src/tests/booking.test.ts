@@ -2,18 +2,7 @@ import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { collection, closeDatabase, openDatabase, seedIfEmpty } from "../db/database.ts";
 import { addDays, kolkataToday, weekdayOf } from "../lib/dates.ts";
-import {
-  autoClosePastAppointments,
-  countActive,
-  findAppointment,
-  listDayAppointments,
-  nextToken,
-  savePrescription,
-  updateHold,
-  updatePayment,
-  updatePriority,
-  updateVitals,
-} from "../repositories/appointment.repository.ts";
+import { autoClosePastAppointments, countActive, findAppointment, listDayAppointments, nextToken, savePrescription, updateHold, updatePayment, updateVitals } from "../repositories/appointment.repository.ts";
 import { findClinicBySlug, updateClinic } from "../repositories/clinic.repository.ts";
 import { deleteLeave, insertLeave, listDoctors, listSchedules, replaceSchedules } from "../repositories/doctor.repository.ts";
 import { countTemplates, enqueueOutbound, findOutbound } from "../repositories/message.repository.ts";

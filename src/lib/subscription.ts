@@ -90,6 +90,11 @@ export function getEffectiveSubscriptionStatus(clinic: ClinicRecord): ClinicSubs
 }
 
 export function planAccessBlockedMessage(clinic: ClinicRecord): string {
+  if (clinic.kind === "dental_lab") {
+    return clinic.subscriptionStatus === "trialing"
+      ? "Your 10-day Dental Lab trial has ended. Pay ₹15,000 for a year or ₹1,500 for a month to open the lab desk again."
+      : "Your Dental Lab plan has ended. Pay ₹15,000 for a year or ₹1,500 for a month to open the lab desk again.";
+  }
   if (clinic.subscriptionStatus === "trialing" || (clinic.plan === "pro" && clinic.trialEndsAt && !clinic.planExpiresAt)) {
     return "Your 2-month Pro trial has ended. Contact ClinicTurn admin to approve a paid plan (1 month or 1 year) before signing in.";
   }

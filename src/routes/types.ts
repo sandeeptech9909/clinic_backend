@@ -9,8 +9,6 @@ export type AppInstance = FastifyInstance<
   ZodTypeProvider
 >;
 
-export const dateFieldPattern = /^\d{4}-\d{2}-\d{2}$/;
-
 declare module "fastify" {
   interface FastifyRequest {
     /** Unparsed JSON body, kept so webhook signatures can be verified. */

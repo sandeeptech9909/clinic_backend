@@ -20,19 +20,19 @@
     "bullmq": "^6.3.16",
     "fastify": "^5.12.7",
     "ioredis": "^6.0.0",
-    "mongodb": "^7.7.0",
-    "mongodb-memory-server": "^11.3.0",
+    "mongodb": "^7.10.0",
     "pdfkit": "^0.20.2",
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@types/node": "^26.6.5",
+    "@types/node": "^24.19.5",
     "@types/pdfkit": "^0.17.7",
+    "mongodb-memory-server": "11.3.0",
     "nodemon": "^3.1.14",
-    "redis-memory-server": "^0.17.1",
+    "redis-memory-server": "^0.18.1",
     "typescript": "^7.0.2"
   },
-  "overrides": {
-    "minimatch@^10.0.0": "11.0.1"
+  "engines": {
+    "node": ">=24 <25"
   }
 }

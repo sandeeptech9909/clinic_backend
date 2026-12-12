@@ -15,7 +15,10 @@ import {
   PLAN_PRICES,
   defaultPlanSeats,
   setSavedPlanSeats,
+  DENTAL_LAB_LIMITS,
+  DENTAL_LAB_PRICES,
   type BillingPeriodMonths,
+  type ClinicKind,
   type ClinicPlan,
   type CreditPackId,
   type ExtraSeatPrices,
@@ -69,7 +72,20 @@ const seatsOf = (row: Partial<PricingRecord["plans"][ClinicPlan]> | undefined) =
   Object.fromEntries(SEAT_KEYS.filter((key) => typeof row?.[key] === "number").map((key) => [key, row![key]]));
 
 /** The plans a clinic or a lab pays for. */
-export function plansFor(pricing: PricingRecord, kind: "clinic" | "lab" | null | undefined): PricingRecord["plans"] {
+export function plansFor(pricing: PricingRecord, kind: ClinicKind | null | undefined): PricingRecord["plans"] {
+  // A dental lab has one plan; every key shows it, so no screen can offer it another price.
+  if (kind === "dental_lab") {
+    const one = {
+      monthly: DENTAL_LAB_PRICES.monthly,
+      annual: DENTAL_LAB_PRICES.annual,
+      messages: DENTAL_LAB_LIMITS.monthlyMessageCredits,
+      doctors: 0,
+      reception: DENTAL_LAB_LIMITS.maxReceptionists,
+      collectors: 0,
+      branches: 1,
+    };
+    return { starter: { ...one }, pro: { ...one }, enterprise: { ...one } } as PricingRecord["plans"];
+  }
   return kind === "lab" && pricing.labPlans ? pricing.labPlans : pricing.plans;
 }
 
@@ -114,20 +130,22 @@ export function clearPricingCache() {
   categories = null;
 }
 
-export async function planPrice(plan: ClinicPlan, months: BillingPeriodMonths, kind: "clinic" | "lab" = "clinic") {
+export async function planPrice(plan: ClinicPlan, months: BillingPeriodMonths, kind: ClinicKind = "clinic") {
+  // A dental lab has one plan, whatever plan key it is stored under.
+  if (kind === "dental_lab") return months === 12 ? DENTAL_LAB_PRICES.annual : DENTAL_LAB_PRICES.monthly;
   const plans = plansFor(await currentPricing(), kind);
   return months === 12 ? plans[plan].annual : plans[plan].monthly;
 }
 
 /** Monthly price of one extra seat of each kind, for a clinic or a lab. */
-export async function extraSeatPrices(kind: "clinic" | "lab" | null | undefined): Promise<ExtraSeatPrices> {
+export async function extraSeatPrices(kind: ClinicKind | null | undefined): Promise<ExtraSeatPrices> {
   return (await currentPricing()).extraSeats![kind === "lab" ? "lab" : "clinic"];
 }
 
 const PRICE_KEY = { doctors: "doctor", reception: "reception", collectors: "collector", branches: "branch" } as const;
 
 /** What these extra seats cost for a period: a month, or a year at 10 months. */
-export async function extraSeatsPrice(kind: "clinic" | "lab" | null | undefined, seats: Partial<SeatCounts> | null | undefined, months: BillingPeriodMonths) {
+export async function extraSeatsPrice(kind: ClinicKind | null | undefined, seats: Partial<SeatCounts> | null | undefined, months: BillingPeriodMonths) {
   const prices = await extraSeatPrices(kind);
   const monthly = (Object.keys(PRICE_KEY) as Array<keyof SeatCounts>).reduce(
     (sum, key) => sum + Math.max(0, seats?.[key] ?? 0) * prices[PRICE_KEY[key]],
@@ -140,17 +158,17 @@ export async function extraSeatsPrice(kind: "clinic" | "lab" | null | undefined,
 export async function planPriceWithSeats(
   plan: ClinicPlan,
   months: BillingPeriodMonths,
-  kind: "clinic" | "lab" | null | undefined,
+  kind: ClinicKind | null | undefined,
   extraSeats: Partial<SeatCounts> | null | undefined,
 ) {
-  return (await planPrice(plan, months, kind === "lab" ? "lab" : "clinic")) + (await extraSeatsPrice(kind, extraSeats, months));
+  return (await planPrice(plan, months, kind ?? "clinic")) + (await extraSeatsPrice(kind, extraSeats, months));
 }
 
 export async function metaAlertLevels() {
   return (await currentPricing()).metaAlerts!;
 }
 
-export async function monthlyMessages(plan: ClinicPlan, kind: "clinic" | "lab" = "clinic") {
+export async function monthlyMessages(plan: ClinicPlan, kind: ClinicKind = "clinic") {
   return plansFor(await currentPricing(), kind)[plan].messages;
 }
 

@@ -1,5 +1,7 @@
 import net from "node:net";
-import { RedisMemoryServer } from "redis-memory-server";
+// redis-memory-server is a devDependency: import it only when the embedded Redis really starts
+// (local dev), so the production image, installed without dev packages, still boots.
+import type { RedisMemoryServer } from "redis-memory-server";
 
 let localRedisServer: RedisMemoryServer | undefined;
 
@@ -23,7 +25,7 @@ export async function ensureLocalRedis(redisUrl: string): Promise<void> {
     if (!isUp && !localRedisServer) {
       console.log("[infra] Local Redis not detected on 127.0.0.1:6379. Starting embedded Redis server...");
       try {
-        localRedisServer = await RedisMemoryServer.create({
+        localRedisServer = await (await import("redis-memory-server")).RedisMemoryServer.create({
           // create() only starts the server when autoStart is true.
           autoStart: true,
           instance: { port: 6379, ip: "127.0.0.1" },

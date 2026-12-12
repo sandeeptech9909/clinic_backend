@@ -1,6 +1,6 @@
 /** ClinicTurn outbound WhatsApp templates. Logical names map to live (current Meta) + next (pro) versions. */
 
-import type { ClinicAutomation } from "../domain.ts";
+import type { ClinicAutomation, ClinicKind } from "../domain.ts";
 
 /** AUTHENTICATION: Meta's one-time-code template (fixed wording, a Copy code button, an expiry). */
 export type TemplateCategory = "UTILITY" | "MARKETING" | "AUTHENTICATION";
@@ -784,6 +784,47 @@ export const TEMPLATE_CATALOG: CatalogTemplate[] = [
     usedIn: "Lab desk - Payment",
   },
   {
+    name: "dental_lab_case_update",
+    category: "UTILITY",
+    body: [
+      "*Lab case update*",
+      "",
+      "Hello {{1}},",
+      "Case {{2}} for {{3}} ({{4}}) is now: *{{5}}*.",
+      "",
+      "{{6}}",
+      "",
+      "Reply here if you have a question about this case.",
+    ].join("\n"),
+    examples: ["City Dental Clinic", "1042", "Asha Patel", "Zirconia crown", "Dispatched", "Riya Dental Art"],
+    outreach: false,
+    mustHave: false,
+    trigger: "A dental lab moves a clinic's case to a new step",
+    group: "visit_ops",
+    usedIn: "Dental lab - Cases",
+  },
+  {
+    name: "dental_lab_invoice",
+    category: "UTILITY",
+    body: [
+      "*Lab invoice*",
+      "",
+      "Hello {{1}},",
+      "{{2}} has sent invoice {{3}} for {{4}}.",
+      "Balance due: {{5}}, by {{6}}.",
+      "",
+      "Open the invoice: {{7}}",
+      "",
+      "The link is private and works for 120 days.",
+    ].join("\n"),
+    examples: ["City Dental Clinic", "Riya Dental Art", "RDL-2026-001", "₹5,600", "₹3,600", "23 Dec 2026", "https://api.clinicturn.com/public/dental-invoice?t=example"],
+    outreach: false,
+    mustHave: false,
+    trigger: "A dental lab sends an invoice to a clinic",
+    group: "after_visit",
+    usedIn: "Dental lab - Invoices",
+  },
+  {
     name: "lab_closed_notice",
     switchKey: "leaveNotice",
     category: "UTILITY",
@@ -1355,16 +1396,21 @@ export const LAB_TEMPLATE_TWINS: Record<string, { name: string; params?: (params
 const TWIN_OF: Record<string, string> = Object.fromEntries(Object.entries(LAB_TEMPLATE_TWINS).map(([clinic, twin]) => [twin.name, clinic]));
 
 /** Who a template is for: a clinic, a lab, or both (the one-time code, and messages they share). */
-export function templateAudience(name: string): "clinic" | "lab" | "both" {
+export function templateAudience(name: string): "clinic" | "lab" | "dental_lab" | "both" {
+  if (name.startsWith("dental_lab_")) return "dental_lab";
   if (name.startsWith("lab_")) return "lab";
   if (CLINIC_ONLY_TEMPLATES.has(name)) return "clinic";
   return "both";
 }
 
 /** The templates a clinic or a lab uses: a lab gets its own lab_* set, a clinic never sees them. */
-export function templatesForKind(kind: "clinic" | "lab" | null | undefined, scope: "shared" | "clinic" = "shared") {
+export function templatesForKind(kind: ClinicKind | null | undefined, scope: "shared" | "clinic" = "shared") {
   // A clinic's own account never sends the ClinicTurn-only templates (the booking code).
   const rows = scope === "clinic" ? TEMPLATE_CATALOG.filter((row) => !row.platformOnly) : TEMPLATE_CATALOG;
   if (!kind) return rows;
-  return rows.filter((row) => (kind === "lab" ? !CLINIC_ONLY_TEMPLATES.has(row.name) : !row.name.startsWith("lab_")));
+  // A dental lab sends only its own dental_lab_* messages (case steps, invoices) to clinics.
+  if (kind === "dental_lab") return rows.filter((row) => row.name.startsWith("dental_lab_"));
+  return rows.filter((row) =>
+    row.name.startsWith("dental_lab_") ? false : kind === "lab" ? !CLINIC_ONLY_TEMPLATES.has(row.name) : !row.name.startsWith("lab_"),
+  );
 }

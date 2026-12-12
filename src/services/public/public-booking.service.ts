@@ -1,5 +1,5 @@
 import { AppError } from "../../lib/errors.ts";
-import { PLAN_LIMITS, planLimitsFor } from "../../domain.ts";
+import { planLimitsFor } from "../../domain.ts";
 import { clinicBookingLink, clinicBookingPageUrl } from "../../lib/booking-link.ts";
 import { isTrialExpired } from "../../lib/subscription.ts";
 import { findClinicBySlug, type ClinicRecord } from "../../repositories/clinic.repository.ts";

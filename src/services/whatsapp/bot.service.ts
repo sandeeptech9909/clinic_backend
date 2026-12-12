@@ -1,4 +1,4 @@
-import { PLAN_LIMITS, planLimitsFor } from "../../domain.ts";
+import { planLimitsFor } from "../../domain.ts";
 import { recordFeedback, setFeedbackComment } from "../../repositories/feedback.repository.ts";
 type Messages = ReturnType<typeof botText>;
 import { recordConsent } from "../clinic/patient-privacy.service.ts";
@@ -1572,10 +1572,6 @@ async function freshConversation(clinicId: string, phone: string) {
   const ageMs = Date.now() - new Date(conversation.updatedAt).getTime();
   if (ageMs > 30 * 60 * 1000) return undefined;
   return conversation;
-}
-
-export function loadBookedAppointment(clinicId: string, appointmentId: string) {
-  return findAppointment(clinicId, appointmentId);
 }
 
 async function addressReply(clinic: ClinicRecord) {

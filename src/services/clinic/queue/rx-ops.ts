@@ -14,7 +14,7 @@ import { MIN_REFILL_COURSE_DAYS, REFILL_LEAD_DAYS, doctorForStaff, type QueueCon
 
 /** Prescriptions: saving the doctor's Rx (with refill and follow-up reminders) and the patient's PDF. */
 export function createRxOps(ctx: QueueContext) {
-  const { notifications, options } = ctx;
+  const { notifications } = ctx;
   return {
     async savePrescription(
       staff: StaffRecord,

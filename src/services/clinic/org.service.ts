@@ -1,6 +1,6 @@
 import { setClinicSeats } from "../../repositories/clinic.repository.ts";
 import { randomUUID } from "node:crypto";
-import { PLAN_LIMITS, type StaffRecord, planLimitsFor } from "../../domain.ts";
+import { type StaffRecord, planLimitsFor } from "../../domain.ts";
 import { clinicOf } from "../../lib/access.ts";
 import { AppError } from "../../lib/errors.ts";
 import { assertActiveSubscription } from "../../lib/subscription.ts";
@@ -17,7 +17,7 @@ import {
 import { softDeleteClinic } from "../../repositories/clinic-lifecycle.repository.ts";
 import { setStaffClinicId } from "../../repositories/staff.repository.ts";
 import { uniqueSlug } from "./auth.service.ts";
-import { syncOrgPlanFromPrimary, enforceOrgBranchCap } from "../../lib/org-branches.ts";
+import { enforceOrgBranchCap } from "../../lib/org-branches.ts";
 import { writeAudit } from "../../repositories/audit.repository.ts";
 
 function requireOwner(staff: StaffRecord) {

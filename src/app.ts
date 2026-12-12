@@ -125,6 +125,7 @@ export async function buildApp(env: Env) {
       return reply.status(error.statusCode).send({
         error: error.message,
         ...(error.code ? { code: error.code } : {}),
+        ...(error.details ? { details: error.details } : {}),
       });
     }
     // A unique index rejected a concurrent duplicate (for example two bookings for the same slot).
@@ -218,7 +219,7 @@ export async function buildApp(env: Env) {
   const bot = createBotService(booking, notifications);
   const storage = createStorageService(env);
 
-  const cron = createCronService(notifications, { redisUrl: env.REDIS_URL });
+  const cron = createCronService(notifications, { redisUrl: env.REDIS_URL, sessionSecret: env.SESSION_SECRET, apiPublicUrl: env.API_PUBLIC_URL });
   // Reminders only go out if something runs them. Repeat runs are safe: a reminder that is already
   // in the message log is not queued again, so several API instances or an external caller can overlap.
   if (env.NODE_ENV !== "test" && env.CRON_INTERVAL_MINUTES > 0) {

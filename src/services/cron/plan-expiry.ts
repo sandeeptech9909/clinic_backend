@@ -1,10 +1,10 @@
-import { PLAN_LIMITS } from "../../domain.ts";
+import { DENTAL_LAB_PRICES, planLimitsFor } from "../../domain.ts";
 import { daysUntilPlanEnd, daysUntilTrialEnd } from "../../lib/subscription.ts";
 import { formatClinicDate, getClinicToday } from "../../lib/dates.ts";
 import { listClinics, updateClinic, type ClinicRecord } from "../../repositories/clinic.repository.ts";
 import { listDirectory } from "../../repositories/staff.repository.ts";
 import { createPaymentLink, onlinePaymentAvailable } from "../clinic/payment.service.ts";
-import { sendPlanEndingEmail, sendTrialEndingEmail } from "../email/mail.service.ts";
+import { sendDentalLabEmail, sendPlanEndingEmail, sendTrialEndingEmail } from "../email/mail.service.ts";
 
 import { opsEmail } from "../../lib/ops-email.ts";
 
@@ -54,7 +54,30 @@ async function sendNotices(
       }),
     ),
   );
-  if (owner?.email) {
+  if (owner?.email && clinic.kind === "dental_lab") {
+    // A dental lab pays online when its 10-day trial ends: both periods, ready to pay.
+    const links = onlinePaymentAvailable(clinic)
+      ? await Promise.all([
+          createPaymentLink(clinic, clinic.plan, 1, { name: owner.name, email: owner.email }).catch(() => null),
+          createPaymentLink(clinic, clinic.plan, 12, { name: owner.name, email: owner.email }).catch(() => null),
+        ])
+      : [null, null];
+    await sendDentalLabEmail({
+      to: owner.email,
+      clinicId: clinic.id,
+      subject: `Your ClinicTurn Dental Lab trial ends ${days === 1 ? "tomorrow" : "in 2 days"}`,
+      greeting: `Hello ${owner.name},`,
+      lines: [
+        `The free trial for ${clinic.name} ends ${days === 1 ? "tomorrow" : "in 2 days"} (${endsOn}).`,
+        `Keep the lab desk open: ₹${DENTAL_LAB_PRICES.annual.toLocaleString("en-IN")} for a year, or ₹${DENTAL_LAB_PRICES.monthly.toLocaleString("en-IN")} a month.`,
+        ...(links[1] ? [`Pay for a year: ${links[1]}`] : []),
+        ...(links[0] ? [`Pay for a month: ${links[0]}`] : []),
+        ...(!links[0] && !links[1] ? ["Reply to this email and ClinicTurn will renew it for you."] : []),
+      ],
+      link: links[1] ? { label: `Pay ₹${DENTAL_LAB_PRICES.annual.toLocaleString("en-IN")} for a year`, url: links[1] } : null,
+      signOff: "ClinicTurn",
+    }).catch(() => false);
+  } else if (owner?.email) {
     await sendTrialEndingEmail({
       to: owner.email,
       audience: "owner",
@@ -98,18 +121,24 @@ async function sendPaidPeriodNotices(clinics: ClinicRecord[], now: Date) {
     if (days === null || !periodEnd || !owner?.email) continue;
     try {
       let payUrl: string | null = null;
+      let yearly: { payUrl: string; monthlyPrice: number; annualPrice: number } | null = null;
       if (onlinePaymentAvailable(clinic)) {
         // A failed link must not cost the owner the reminder itself.
         payUrl = await createPaymentLink(clinic, clinic.plan, 1, { name: owner.name, email: owner.email }).catch(() => null);
+        if (clinic.kind === "dental_lab") {
+          const yearUrl = await createPaymentLink(clinic, clinic.plan, 12, { name: owner.name, email: owner.email }).catch(() => null);
+          if (yearUrl) yearly = { payUrl: yearUrl, monthlyPrice: DENTAL_LAB_PRICES.monthly, annualPrice: DENTAL_LAB_PRICES.annual };
+        }
       }
       await sendPlanEndingEmail({
         to: owner.email,
         name: owner.name,
         clinicName: clinic.name,
-        planLabel: PLAN_LIMITS[clinic.plan].label,
+        planLabel: planLimitsFor(clinic).label,
         days,
         endsOn: formatClinicDate(getClinicToday(clinic.timezone, new Date(periodEnd)), clinic.dateFormat, { monthStyle: "short" }),
         payUrl,
+        yearly,
       });
       const sent = clinic.planExpiryMail?.periodEnd === periodEnd ? clinic.planExpiryMail.sentDays : [];
       await updateClinic(clinic.id, { planExpiryMail: { periodEnd, sentDays: [...sent, days] } });

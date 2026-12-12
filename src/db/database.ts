@@ -1,9 +1,8 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { mkdirSync } from "node:fs";
-import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { MongoClient, type ClientSession, type Db, type Document } from "mongodb";
-import { MongoMemoryReplSet } from "mongodb-memory-server";
+import type { MongoMemoryReplSet } from "mongodb-memory-server";
 import { hashPassword } from "../lib/password.ts";
 import { kolkataToday } from "../lib/dates.ts";
 
@@ -12,6 +11,12 @@ const sessionStore = new AsyncLocalStorage<ClientSession>();
 let client: MongoClient | undefined;
 let database: Db | undefined;
 let localServer: MongoMemoryReplSet | undefined;
+
+// The embedded MongoDB is a dev/test tool (a devDependency). Load it only when it is really
+// started, so a production install without dev packages never needs it.
+async function memoryReplSet() {
+  return (await import("mongodb-memory-server")).MongoMemoryReplSet;
+}
 
 export function mongoOptions(): { session?: ClientSession } {
   const session = sessionStore.getStore();
@@ -64,7 +69,7 @@ export async function openDatabase(options: { uri?: string; ephemeral?: boolean 
   }
 
   if (options.ephemeral) {
-    localServer = await MongoMemoryReplSet.create({
+    localServer = await (await memoryReplSet()).create({
       replSet: { name: "testset", count: 1, dbName: "clinic_queue", storageEngine: "wiredTiger" },
     });
     client = new MongoClient(localServer.getUri("clinic_queue"));
@@ -140,7 +145,7 @@ async function connectEmbedded(port: number) {
   const folder = port === 27017 ? "../../data/mongo" : `../../data/mongo-${port}`;
   const dbPath = fileURLToPath(new URL(folder, import.meta.url));
   mkdirSync(dbPath, { recursive: true });
-  localServer = await MongoMemoryReplSet.create({
+  localServer = await (await memoryReplSet()).create({
     replSet: { name: "testset", count: 1, dbName: "clinic_queue", storageEngine: "wiredTiger" },
     instanceOpts: [{ port, dbPath, storageEngine: "wiredTiger" }],
   });
@@ -196,6 +201,9 @@ async function ensureIndexes() {
   await collection<Document & { _id: string }>("pharmacy_items").createIndex({ clinicId: 1, nameKey: 1 });
   await collection<Document & { _id: string }>("pharmacy_moves").createIndex({ clinicId: 1, at: -1 });
   await collection<Document & { _id: string }>("attendance").createIndex({ clinicId: 1, date: 1 });
+  // Dental labs: their clinics, price list, cases, case files and invoices. New collections only.
+  const { ensureDentalLabIndexes } = await import("../repositories/dental-lab.repository.ts");
+  await ensureDentalLabIndexes();
   await collection<Document & { _id: string }>("consent_log").createIndex({ clinicId: 1, patientId: 1, createdAt: 1 });
   await collection<Document & { _id: string }>("consent_log").createIndex({ clinicId: 1, phoneLast4: 1 });
   await collection<Document & { _id: string }>("audits").createIndex({ clinicId: 1, entity: 1, entityId: 1, createdAt: -1 });
@@ -459,6 +467,3 @@ async function ensurePlatformAdmin(demo: boolean, admin?: { email: string; passw
   );
 }
 
-export function mongoDataPath() {
-  return dirname(fileURLToPath(new URL("../../data/mongo/.keep", import.meta.url)));
-}

@@ -112,6 +112,8 @@ export type StaffRecord = {
    * Set when the login is read; never stored.
    */
   soloDesk?: boolean;
+  /** What the login's account is (clinic, lab, dental lab). Set when the login is read; never stored. */
+  accountKind?: ClinicKind;
   /** Pages the owner gave this reception or doctor login (lib/permissions.ts). Null: the role's defaults. */
   permissions?: string[] | null;
   /** The clinic's own defaults per role (Settings → Roles & access), read with the login. */
@@ -124,6 +126,11 @@ export function canRunDesk(staff: Pick<StaffRecord, "role" | "soloDesk">): boole
 }
 
 export type ClinicStatus = "active" | "inactive" | "suspended";
+/**
+ * A clinic with doctors, a diagnostic lab with collection counters, or a dental lab (dental art)
+ * that makes crowns, bridges and dentures for clinics. A dental lab is created only by ClinicTurn admin.
+ */
+export type ClinicKind = "clinic" | "lab" | "dental_lab";
 export type ClinicPlan = "starter" | "pro" | "enterprise";
 export type ClinicSubscriptionStatus = "trialing" | "active" | "past_due" | "cancelled";
 
@@ -184,6 +191,13 @@ export const LAB_PLAN_ANNUAL_PRICES: Record<ClinicPlan, { INR: number }> = {
   pro: { INR: 29990 },
   enterprise: { INR: 59990 },
 };
+
+/**
+ * A dental lab has one plan: a year at ₹15,000 or a month at ₹1,500, after a 10-day free trial.
+ * It is stored as plan "pro" (so the trial and own-WhatsApp rules apply) with kind "dental_lab".
+ */
+export const DENTAL_LAB_PRICES = { monthly: 1500, annual: 15000 } as const;
+export const DENTAL_LAB_TRIAL_DAYS = 10;
 
 /** One seat more than the plan includes, per month (a year costs 10 months). Admin → Pricing can change them. */
 export type ExtraSeatPrices = { doctor: number; reception: number; collector: number; branch: number };
@@ -285,6 +299,21 @@ export const LAB_PLAN_LIMITS: Record<ClinicPlan, PlanLimits> = {
   enterprise: { ...PLAN_LIMITS.enterprise, maxReceptionists: 5, maxCollectors: 8, maxBranches: 3 },
 };
 
+/** A dental lab's limits: its own WhatsApp number, lab staff logins, no doctors or collectors. */
+export const DENTAL_LAB_LIMITS: PlanLimits = {
+  ...PLAN_LIMITS.pro,
+  label: "Dental Lab",
+  maxDoctors: 0,
+  monthlyMessageCredits: 2000,
+  allowTvDisplay: false,
+  allowGoogleReview: false,
+  allowDigitalRx: false,
+  allowHomeCollection: false,
+  maxReceptionists: 5,
+  maxCollectors: 0,
+  maxBranches: 1,
+};
+
 /** The seats a plan includes. Admin → Pricing can change them for clinics and labs on their own. */
 export type PlanSeats = { doctors: number; reception: number; collectors: number; branches: number };
 
@@ -315,7 +344,7 @@ export function planLimitsFor(
   clinic:
     | {
         plan?: ClinicPlan | null;
-        kind?: "clinic" | "lab" | null;
+        kind?: ClinicKind | null;
         seatOverrides?: ClinicSeatOverrides | null;
         extraSeats?: Partial<SeatCounts> | null;
         bonusSeats?: Partial<SeatCounts> | null;
@@ -324,6 +353,14 @@ export function planLimitsFor(
     | undefined,
 ): PlanLimits {
   const plan = clinic?.plan || "starter";
+  if (clinic?.kind === "dental_lab") {
+    const seats = definedOnly(clinic.seatOverrides);
+    const more = (key: keyof SeatCounts) => Math.max(0, clinic.extraSeats?.[key] ?? 0) + Math.max(0, clinic.bonusSeats?.[key] ?? 0);
+    return {
+      ...DENTAL_LAB_LIMITS,
+      maxReceptionists: (seats.reception ?? DENTAL_LAB_LIMITS.maxReceptionists) + more("reception"),
+    };
+  }
   const kind = clinic?.kind === "lab" ? "lab" : "clinic";
   const base = kind === "lab" ? LAB_PLAN_LIMITS[plan] : PLAN_LIMITS[plan];
   // This clinic's own deal first, then the plan's seats from Admin → Pricing, then the code's.
@@ -340,7 +377,7 @@ export function planLimitsFor(
 }
 
 /** The plan's own seats for this clinic, before any extra or free seats. */
-export function planSeatsOnly(clinic: { plan?: ClinicPlan | null; kind?: "clinic" | "lab" | null; seatOverrides?: ClinicSeatOverrides | null } | null | undefined): SeatCounts {
+export function planSeatsOnly(clinic: { plan?: ClinicPlan | null; kind?: ClinicKind | null; seatOverrides?: ClinicSeatOverrides | null } | null | undefined): SeatCounts {
   const limits = planLimitsFor({ plan: clinic?.plan, kind: clinic?.kind, seatOverrides: clinic?.seatOverrides });
   return { doctors: limits.maxDoctors, reception: limits.maxReceptionists, collectors: limits.maxCollectors, branches: limits.maxBranches };
 }
@@ -461,10 +498,6 @@ export type CreditPackId = (typeof CREDIT_PACKS)[number]["id"];
 
 /** Default credits for one message Meta bills as Marketing (about ₹1.02 with GST, vs ₹0.136 for Utility). */
 export const MARKETING_CREDIT_COST = 7;
-
-export function monthlyPlanPrice(plan: ClinicPlan, currency: ClinicCurrency = "INR"): number {
-  return PLAN_PRICES[plan][currency];
-}
 
 export function allowedDeskModes(plan: ClinicPlan, _country: ClinicCountry = "IN"): PaymentMode[] {
   const limits = PLAN_LIMITS[plan];

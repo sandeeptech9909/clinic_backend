@@ -30,7 +30,8 @@ export async function createPaymentLink(
   const primary = (await orgPrimaryOf(clinic.id)) ?? clinic;
   const seats = await extrasForPlan(primary, plan);
   const amountPaise = (await planPriceWithSeats(plan, months, clinic.kind, seats)) * 100;
-  const label = plan.charAt(0).toUpperCase() + plan.slice(1);
+  const label = clinic.kind === "dental_lab" ? "Dental Lab" : plan.charAt(0).toUpperCase() + plan.slice(1);
+  if (clinic.kind === "dental_lab" && plan !== "pro") throw new AppError(400, "A dental lab has one plan.");
   const extra = seatsLabel(seats);
   return openRazorpayLink(clinic, customer, {
     amountPaise,

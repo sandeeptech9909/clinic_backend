@@ -9,10 +9,6 @@ import { listMessageTemplates } from "./meta-templates.ts";
 const CHECK_MS = 10 * 60 * 1000;
 let known: { names: Set<string>; at: number } | null = null;
 
-export function resetTemplateLiveForTests() {
-  known = null;
-}
-
 export async function templateLiveOnMeta(metaName: string, now = Date.now()): Promise<boolean> {
   const env = loadEnv();
   const token = env.WHATSAPP_TOKEN?.trim();

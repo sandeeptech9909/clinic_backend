@@ -8,7 +8,7 @@ import {
   type TemplateActiveVersion,
 } from "../../repositories/whatsapp-template-active.repository.ts";
 import { clearPricingCache } from "../pricing/pricing.service.ts";
-import type { StaffRecord } from "../../domain.ts";
+import type { ClinicKind, StaffRecord } from "../../domain.ts";
 import { AppError } from "../../lib/errors.ts";
 import { findClinicById, updateClinic } from "../../repositories/clinic.repository.ts";
 import { requireSuperadmin } from "../admin/admin-clinic.service.ts";
@@ -49,7 +49,7 @@ export type TemplateStatusRow = {
   category: string;
   mustHave: boolean;
   /** Clinic, lab, or both: the admin submits each set on its own. */
-  audience: "clinic" | "lab" | "both";
+  audience: "clinic" | "lab" | "dental_lab" | "both";
   outreach: boolean;
   trigger: string;
   group: TemplateGroup;
@@ -212,7 +212,7 @@ async function resolveTarget(env: Env, scope: TemplateScope, clinicId?: string |
       wabaId,
       clinicId: null as string | null,
       clinicName: null as string | null,
-      kind: null as "clinic" | "lab" | null,
+      kind: null as ClinicKind | null,
       error: wabaId ? null : "Set WHATSAPP_BUSINESS_ACCOUNT_ID on the API for the shared ClinicTurn account.",
     };
   }
@@ -227,7 +227,7 @@ async function resolveTarget(env: Env, scope: TemplateScope, clinicId?: string |
     wabaId,
     clinicId: clinic.id,
     clinicName: clinic.name,
-    kind: clinic.kind as "clinic" | "lab" | null,
+    kind: clinic.kind as ClinicKind | null,
     error: wabaId ? null : "This clinic has no WhatsApp Business Account ID. Save it on the clinic first.",
   };
 }
@@ -340,7 +340,7 @@ async function listMerged(
   scope: TemplateScope,
   clinicId?: string | null,
   /** Shared line seen by one clinic: show only what that clinic or lab sends. */
-  viewerKind?: "clinic" | "lab",
+  viewerKind?: ClinicKind,
 ): Promise<TemplatesListResult> {
   const target = await resolveTarget(env, scope, clinicId);
   const catalog = templatesForKind(target.kind ?? viewerKind, scope);

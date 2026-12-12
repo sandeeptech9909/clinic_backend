@@ -8,7 +8,7 @@ const branchSchema = z.object({
   id: z.string(),
   name: z.string(),
   slug: z.string(),
-  kind: z.enum(["clinic", "lab"]),
+  kind: z.enum(["clinic", "lab", "dental_lab"]),
   orgPrimary: z.boolean(),
   orgFrozen: z.boolean(),
   isActive: z.boolean(),

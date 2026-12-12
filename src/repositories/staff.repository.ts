@@ -185,16 +185,6 @@ export async function listDirectory(options?: { includeArchived?: boolean }) {
   }));
 }
 
-export async function listOwners() {
-  const rows = await collection<StaffDoc>("staff").find({ role: "owner" }, mongoOptions()).toArray();
-  return rows.map((row) => ({
-    clinicId: row.clinicId,
-    name: row.name,
-    email: row.email,
-  }));
-}
-
-
 /** The owner's edit of a reception login: name, sign-in email and details. Signs them in again on an email change. */
 export async function updateStaffDetails(staffId: string, input: { name: string; email: string; profile: StaffProfile }) {
   forgetCachedLogins(staffId);

@@ -12,7 +12,7 @@ import type {
   RoleAccess,
   ClinicAi,
 } from "../domain.ts";
-import { effectiveAutomation, type ClinicSeatOverrides, type SeatCounts } from "../domain.ts";
+import { effectiveAutomation, type ClinicKind, type ClinicSeatOverrides, type SeatCounts } from "../domain.ts";
 
 export type { ClinicPlan, ClinicStatus, ClinicCountry, ClinicCurrency, ClinicDateFormat, ClinicSubscriptionStatus };
 export type WhatsAppChannelType = "shared" | "dedicated";
@@ -37,7 +37,7 @@ export type PlanExpiryMail = {
 
 export type ClinicRecord = {
   /** A clinic with doctors, or a diagnostic lab with collection counters. */
-  kind: "clinic" | "lab";
+  kind: ClinicKind;
   /** Seats and messages agreed with this customer instead of the plan's (Admin). Null: the plan's. */
   seatOverrides: ClinicSeatOverrides | null;
   /** Seats bought on top of the plan; charged with the plan every period. Kept on the main clinic, copied to branches. */
@@ -164,7 +164,7 @@ export type ClinicRecord = {
 };
 
 type ClinicDoc = {
-  kind?: "clinic" | "lab";
+  kind?: ClinicKind;
   seatOverrides?: ClinicSeatOverrides | null;
   extraSeats?: Partial<SeatCounts> | null;
   bonusSeats?: Partial<SeatCounts> | null;
@@ -277,7 +277,7 @@ function mapClinic(row: ClinicDoc): ClinicRecord {
     orgPrimary: typeof row.orgPrimary === "boolean" ? row.orgPrimary : !row.orgId || row.orgId === row._id,
     orgFrozen: row.orgFrozen === true,
     slug: row.slug,
-    kind: row.kind === "lab" ? "lab" : "clinic",
+    kind: row.kind === "lab" || row.kind === "dental_lab" ? row.kind : "clinic",
     name: row.name,
     address: row.address,
     addressLine: row.addressLine ?? null,
@@ -504,7 +504,7 @@ export async function listClinics(): Promise<ClinicRecord[]> {
 }
 
 export async function insertClinic(input: {
-  kind?: "clinic" | "lab";
+  kind?: ClinicKind;
   id: string;
   /** Defaults to clinic id (single-location org). */
   orgId?: string;
@@ -578,7 +578,7 @@ export async function insertClinic(input: {
       orgPrimary: input.orgPrimary ?? true,
       orgFrozen: input.orgFrozen === true,
       slug: input.slug,
-      kind: input.kind === "lab" ? "lab" : "clinic",
+      kind: input.kind === "lab" || input.kind === "dental_lab" ? input.kind : "clinic",
       name: input.name,
       address: input.address,
       addressLine: input.addressLine ?? null,

@@ -19,6 +19,7 @@ export const PERMISSIONS = [
   "feedback",
   "referrals",
   "attendance",
+  /** Orders to the clinic's dental lab, and the lab's bills. */
 ] as const;
 
 export type Permission = (typeof PERMISSIONS)[number];
@@ -95,6 +96,16 @@ const ROUTE_PERMISSIONS: Array<[RegExp, Permission[]]> = [
   [/^\/referrals/, ["referrals"]],
   [/^\/attendance/, ["attendance"]],
 ];
+
+/**
+ * The only routes a dental lab's logins reach: sign-in, its settings and plan, its team, support,
+ * the inbox and its lab desk. Every clinic route (queue, patients, prescriptions…) is closed to it.
+ */
+const DENTAL_LAB_ROUTES = /^\/(auth|settings|billing|clinic\/credits|clinic\/whatsapp|staff|support|inbox|upload|sync|client-errors|dental-lab|public|whatsapp|health|cron|pincode)(\/|$)/;
+
+export function dentalLabMayOpen(routeUrl: string | undefined) {
+  return Boolean(routeUrl && DENTAL_LAB_ROUTES.test(routeUrl));
+}
 
 /** The permissions that open a route (any one is enough), or null when the route is not gated. */
 export function permissionsForRoute(routeUrl: string | undefined): Permission[] | null {

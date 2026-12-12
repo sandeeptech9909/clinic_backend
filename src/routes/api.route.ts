@@ -1,6 +1,6 @@
 import { recordedWrite } from "../lib/activity.ts";
 import { writeAudit } from "../repositories/audit.repository.ts";
-import { hasPermission, permissionsForRoute } from "../lib/permissions.ts";
+import { dentalLabMayOpen, hasPermission, permissionsForRoute } from "../lib/permissions.ts";
 import { AppError } from "../lib/errors.ts";
 import { registerFeedbackRoutes } from "./clinic/feedback.route.ts";
 import { createFeedbackService } from "../services/clinic/feedback.service.ts";
@@ -90,6 +90,10 @@ import { createVisitChangeService } from "../services/public/visit-change.servic
 import { createPublicBookingService } from "../services/public/public-booking.service.ts";
 import { createLabService } from "../services/lab/lab.service.ts";
 import { registerLabRoutes } from "./clinic/lab.route.ts";
+import { registerDentalLabRoutes } from "./dental-lab/dental-lab.route.ts";
+import { registerAdminDentalLabRoutes } from "./admin/admin-dental-lab.route.ts";
+import { createAdminDentalLabService } from "../services/admin/admin-dental-lab.service.ts";
+import { createDentalLabService } from "../services/dental-lab/dental-lab.service.ts";
 import { registerReferralRoutes } from "./clinic/referral.route.ts";
 import { createReferralService } from "../services/clinic/referral.service.ts";
 import { registerWhatsAppRoutes } from "./whatsapp/whatsapp.route.ts";
@@ -147,16 +151,23 @@ export function registerApiRoutes(app: AppInstance, services: Services) {
   // Pages the owner switched off for a reception or doctor login are closed here, before any route
   // runs, not only hidden in the menu. The login check is cached, so this costs no extra lookups.
   app.addHook("preHandler", async (request) => {
-    const needed = permissionsForRoute(request.routeOptions.url);
-    if (!needed) return;
+    const url = request.routeOptions.url;
+    const needed = permissionsForRoute(url);
     const header = request.headers.authorization ?? (typeof request.headers.cookie === "string" ? request.headers.cookie : undefined);
     if (!header) return; // The route's own sign-in check answers 401.
+    // Only routes that may be closed to someone need the login read here.
+    if (!needed && dentalLabMayOpen(url) && !url?.startsWith("/dental-lab")) return;
     let staff;
     try {
       staff = await services.auth.requireStaff(header);
     } catch {
       return; // Same: let the route answer for a bad or expired login.
     }
+    // A dental lab's logins open only the lab desk and their account pages, never a clinic's desk.
+    if (staff.accountKind === "dental_lab" && !dentalLabMayOpen(url)) {
+      throw new AppError(403, "This page is for clinics. A dental lab works from its lab desk.");
+    }
+    if (!needed) return;
     if (staff.role !== "receptionist" && staff.role !== "doctor") return;
     if (!needed.some((permission) => hasPermission(staff, permission))) {
       throw new AppError(403, "The clinic owner has not given you access to this.");
@@ -275,6 +286,10 @@ export function registerApiRoutes(app: AppInstance, services: Services) {
 
   registerVisitChangeRoutes(app, createVisitChangeService(services.booking, services.notifications));
   registerLabRoutes(app, labService, anyActor);
+  registerAdminDentalLabRoutes(app, createAdminDentalLabService(), actor);
+  const dentalLab = createDentalLabService(services.notifications, services.env.SESSION_SECRET, services.env.API_PUBLIC_URL);
+  // The dental lab's own desk: a product of its own, nothing shared with a clinic.
+  registerDentalLabRoutes(app, dentalLab, actor);
   registerPublicPricingRoutes(app, publicPricingCtrl);
 
   // WhatsApp

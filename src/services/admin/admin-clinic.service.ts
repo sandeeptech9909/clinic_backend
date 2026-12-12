@@ -2,14 +2,8 @@ import { assertOwnWhatsAppLine } from "../../lib/whatsapp-line.ts";
 import { needsCall, signupStage } from "../../lib/signup-stage.ts";
 import { assertSeatFree } from "../../lib/seat-use.ts";
 import { randomUUID } from "node:crypto";
-import {
-  PLAN_LIMITS,
-  isBillingPeriodMonths,
-  planExpiresAtFromMonths,
-  type BillingPeriodMonths,
-  type ClinicPlan,
-  type ClinicStatus,
-  type StaffRecord, planLimitsFor } from "../../domain.ts";
+import { isValidUpiVpa } from "../../lib/upi-pay.ts";
+import { DENTAL_LAB_TRIAL_DAYS, isBillingPeriodMonths, planExpiresAtFromMonths, type BillingPeriodMonths, type ClinicPlan, type ClinicStatus, type StaffRecord, planLimitsFor } from "../../domain.ts";
 import { isDuplicateKey, transaction } from "../../db/database.ts";
 import { AppError } from "../../lib/errors.ts";
 import { applyPlanCompliance } from "../../lib/plan-compliance.ts";
@@ -30,21 +24,7 @@ import {
   listClinics,
   updateClinic,
 } from "../../repositories/clinic.repository.ts";
-import {
-  deleteLeave,
-  findDoctor,
-  insertDoctor,
-  insertDoctorForStaff,
-  insertLeave,
-  findLeave,
-  listAllDoctors,
-  listDoctors,
-  listLeaves,
-  listSchedules,
-  replaceSchedules,
-  updateDoctor,
-  schedulesAndLeavesFor,
-} from "../../repositories/doctor.repository.ts";
+import { deleteLeave, findDoctor, insertDoctor, insertDoctorForStaff, insertLeave, findLeave, listAllDoctors, listDoctors, replaceSchedules, updateDoctor, schedulesAndLeavesFor } from "../../repositories/doctor.repository.ts";
 import {
   findDeletedStaffByEmail,
   findStaffByEmail,
@@ -71,6 +51,17 @@ import {
 } from "../../repositories/clinic-lifecycle.repository.ts";
 
 const slugPattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
+/** The same day of the month, this many months on (the last day when that month is shorter). */
+export function addMonthsIso(from: Date, months: number) {
+  const end = new Date(from.getTime());
+  const day = end.getUTCDate();
+  end.setUTCDate(1);
+  end.setUTCMonth(end.getUTCMonth() + months);
+  const lastDay = new Date(Date.UTC(end.getUTCFullYear(), end.getUTCMonth() + 1, 0)).getUTCDate();
+  end.setUTCDate(Math.min(day, lastDay));
+  return end.toISOString();
+}
 
 export function requireSuperadmin(staff: StaffRecord) {
   if (staff.role !== "superadmin") throw new AppError(403, "Only a superadmin can do that");
@@ -782,6 +773,13 @@ export function createAdminClinicService(doctors?: ReturnType<typeof createDocto
         /** Required for Starter/Enterprise (and paid Pro). Omit only to start a Pro trial. */
         billingMonths?: BillingPeriodMonths;
         startProTrial?: boolean;
+        /** A dental lab: plan "pro" under the hood, ₹1,500/month or ₹15,000/year. */
+        kind?: "clinic" | "dental_lab";
+        /** For a dental lab: a 10-day trial, free months given by ClinicTurn, or a paid period. */
+        labAccess?: "trial" | "free" | "paid";
+        freeMonths?: number;
+        gstin?: string | null;
+        upiId?: string | null;
         ownerName: string;
         ownerEmail: string;
         googleMapsUrl?: string | null;
@@ -824,11 +822,25 @@ export function createAdminClinicService(doctors?: ReturnType<typeof createDocto
           displayPhone: input.whatsappDisplayPhone?.trim() ? toE164(input.whatsappDisplayPhone, input.country || "IN") : null,
         });
       }
-      const plan: ClinicPlan = input.plan || "starter";
-      const startProTrial = plan === "pro" && (input.startProTrial !== false) && !input.billingMonths;
-      if (!startProTrial && (input.billingMonths === undefined || !isBillingPeriodMonths(input.billingMonths))) {
+      const dentalLab = input.kind === "dental_lab";
+      const labAccess = dentalLab ? (input.labAccess ?? "trial") : null;
+      const plan: ClinicPlan = dentalLab ? "pro" : input.plan || "starter";
+      const startProTrial = dentalLab ? labAccess === "trial" : plan === "pro" && (input.startProTrial !== false) && !input.billingMonths;
+      const freeMonths = labAccess === "free" ? input.freeMonths : undefined;
+      if (labAccess === "free" && (!freeMonths || freeMonths < 1 || freeMonths > 36)) throw new AppError(400, "Give 1 to 36 free months.");
+      if (!startProTrial && !freeMonths && (input.billingMonths === undefined || !isBillingPeriodMonths(input.billingMonths))) {
         throw new AppError(400, "Pick 1 month or 1 year for Starter, Enterprise, or paid Pro. Only Pro can start a free 2-month trial.");
       }
+      const gstin = input.gstin?.trim().toUpperCase() || null;
+      if (gstin && !/^[0-9]{2}[A-Z0-9]{13}$/.test(gstin)) throw new AppError(400, "GSTIN is 15 letters and numbers, like 24ABCDE1234F1Z5.");
+      const upiId = input.upiId?.trim() || null;
+      if (upiId && !isValidUpiVpa(upiId)) throw new AppError(400, "Enter a UPI ID like riyadental@okicici.");
+      const trialDays = dentalLab ? DENTAL_LAB_TRIAL_DAYS : 60;
+      const periodEnd = freeMonths
+        ? addMonthsIso(new Date(), freeMonths)
+        : input.billingMonths
+          ? planExpiresAtFromMonths(input.billingMonths as BillingPeriodMonths)
+          : null;
       const clinicId = randomUUID();
       const ownerId = randomUUID();
       const targetCountry = input.country || "IN";
@@ -853,14 +865,15 @@ export function createAdminClinicService(doctors?: ReturnType<typeof createDocto
               : {}),
             phone,
             plan,
+            ...(dentalLab ? { kind: "dental_lab" as const, specialty: "Dental lab" } : {}),
             ...(startProTrial
-              ? { subscriptionStatus: "trialing" as const, trialDays: 60, planExpiresAt: null, billingPeriodMonths: null }
+              ? { subscriptionStatus: "trialing" as const, trialDays, planExpiresAt: null, billingPeriodMonths: null }
               : {
                   subscriptionStatus: "active" as const,
                   trialDays: 0,
                   trialEndsAt: null,
-                  billingPeriodMonths: input.billingMonths as BillingPeriodMonths,
-                  planExpiresAt: planExpiresAtFromMonths(input.billingMonths as BillingPeriodMonths),
+                  billingPeriodMonths: freeMonths ? null : (input.billingMonths as BillingPeriodMonths),
+                  planExpiresAt: periodEnd,
                 }),
             googleMapsUrl: input.googleMapsUrl?.trim() || null,
             googleReviewUrl: input.googleReviewUrl?.trim() || null,
@@ -880,6 +893,7 @@ export function createAdminClinicService(doctors?: ReturnType<typeof createDocto
             timezone: input.timezone,
             phoneCountryCode: input.phoneCountryCode,
           });
+          if (dentalLab && (gstin || upiId)) await updateClinic(clinicId, { gstin, deskUpiVpa: upiId });
           // The owner picks their own password from the invite. Nobody else ever knows it.
           // Doctors are added by the owner from the desk, the same as a self-serve signup.
           await insertStaff({
@@ -902,7 +916,15 @@ export function createAdminClinicService(doctors?: ReturnType<typeof createDocto
         to: email,
         clinicName: input.clinicName.trim(),
         ownerName: input.ownerName.trim(),
-        planLabel: startProTrial ? "a 2-month Pro trial" : `${plan[0]!.toUpperCase()}${plan.slice(1)} (${input.billingMonths === 12 ? "1 year" : "1 month"})`,
+        planLabel: dentalLab
+          ? startProTrial
+            ? `the Dental Lab plan (${DENTAL_LAB_TRIAL_DAYS}-day free trial)`
+            : freeMonths
+              ? `the Dental Lab plan (${freeMonths} month${freeMonths > 1 ? "s" : ""} free from ClinicTurn)`
+              : `the Dental Lab plan (${input.billingMonths === 12 ? "1 year" : "1 month"})`
+          : startProTrial
+            ? "a 2-month Pro trial"
+            : `${plan[0]!.toUpperCase()}${plan.slice(1)} (${input.billingMonths === 12 ? "1 year" : "1 month"})`,
       });
       if (!delivery.sent) {
         await hardDeleteClinic(clinicId);

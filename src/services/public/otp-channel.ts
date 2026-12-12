@@ -16,10 +16,6 @@ export function setOtpTemplateApproved(approved: boolean, now = Date.now()) {
   known = { approved, at: now };
 }
 
-export function resetOtpChannelForTests() {
-  known = null;
-}
-
 export async function bookingCodeChannel(now = Date.now()): Promise<CodeChannel> {
   if (known && now - known.at < CHECK_MS) return known.approved ? "whatsapp" : "email";
   const env = loadEnv();

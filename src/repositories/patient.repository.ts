@@ -366,11 +366,6 @@ export async function purgeOrphanPatients(clinicId: string, keepPatientIds: stri
   return result.modifiedCount;
 }
 
-export async function listPatientsByPhone(phone: string) {
-  const rows = await collection<PatientDoc>("patients").find({ phoneE164: phone, deletedAt: null }, mongoOptions()).toArray();
-  return rows.map(mapPatient);
-}
-
 function escapeRegex(value: string) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }

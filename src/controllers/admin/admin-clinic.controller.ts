@@ -24,6 +24,11 @@ export function createAdminClinicController(adminClinic: AdminClinicService, act
         plan?: "starter" | "pro" | "enterprise";
         billingMonths?: 1 | 12;
         startProTrial?: boolean;
+        kind?: "clinic" | "dental_lab";
+        labAccess?: "trial" | "free" | "paid";
+        freeMonths?: number;
+        gstin?: string | null;
+        upiId?: string | null;
         status?: "active" | "inactive" | "suspended";
         statusReason?: string | null;
         ownerName: string;

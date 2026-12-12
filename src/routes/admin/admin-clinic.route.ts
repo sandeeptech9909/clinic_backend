@@ -47,6 +47,12 @@ export function registerAdminClinicRoutes(app: AppInstance, controller: AdminCli
           plan: z.enum(["starter", "pro", "enterprise"]).optional(),
           billingMonths: z.union([z.literal(1), z.literal(12)]).optional(),
           startProTrial: z.boolean().optional(),
+          /** A dental lab (dental art): one plan, a 10-day trial, free months, or a paid period. */
+          kind: z.enum(["clinic", "dental_lab"]).optional(),
+          labAccess: z.enum(["trial", "free", "paid"]).optional(),
+          freeMonths: z.number().int().min(1).max(36).optional(),
+          gstin: z.string().max(15).nullable().optional(),
+          upiId: z.string().max(120).nullable().optional(),
           status: z.enum(["active", "inactive", "suspended"]).optional(),
           statusReason: z.string().max(300).nullable().optional(),
           ownerName: z.string().trim().min(2).max(120),

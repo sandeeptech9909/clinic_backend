@@ -1,4 +1,4 @@
-import { planLimitsFor, planSeatsOnly, type BillingPeriodMonths, type ClinicPlan, type SeatCounts, type StaffRecord } from "../../domain.ts";
+import { planLimitsFor, planSeatsOnly, type BillingPeriodMonths, type ClinicKind, type ClinicPlan, type SeatCounts, type StaffRecord } from "../../domain.ts";
 import { clinicOf } from "../../lib/access.ts";
 import { AppError } from "../../lib/errors.ts";
 import { orgPrimaryOf, syncOrgPlanFromPrimary, enforceOrgBranchCap } from "../../lib/org-branches.ts";
@@ -10,7 +10,7 @@ const KEYS = ["doctors", "reception", "collectors", "branches"] as const;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** The seat kinds a clinic or a lab can buy: a lab has no doctors, a clinic no collectors. */
-export function seatKindsFor(kind: "clinic" | "lab" | null | undefined): Array<keyof SeatCounts> {
+export function seatKindsFor(kind: ClinicKind | null | undefined): Array<keyof SeatCounts> {
   return kind === "lab" ? ["reception", "collectors", "branches"] : ["doctors", "reception", "branches"];
 }
 

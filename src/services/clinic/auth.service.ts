@@ -8,13 +8,8 @@ import { orgSeatUse } from "../../lib/seat-use.ts";
 import { createHmac, randomUUID } from "node:crypto";
 import { safeEqual } from "../../lib/crypto.ts";
 import { currentPricing, plansFor } from "../pricing/pricing.service.ts";
-import {
-  PLAN_LIMITS,
-  TRIAL_DAYS,
-  type ClinicAutomation,
-  type ClinicPlan,
-  type StaffRecord, planLimitsFor } from "../../domain.ts";
-import { onlinePaymentAvailable } from "./payment.service.ts";
+import { TRIAL_DAYS, type ClinicAutomation, type ClinicPlan, type StaffRecord, type ClinicKind, DENTAL_LAB_PRICES, planLimitsFor } from "../../domain.ts";
+import { createPaymentLink, onlinePaymentAvailable } from "./payment.service.ts";
 import { clinicHasRazorpay, clinicRazorpayWebhookUrl } from "./clinic-razorpay.service.ts";
 import { isDuplicateKey, transaction } from "../../db/database.ts";
 import { clinicOf } from "../../lib/access.ts";
@@ -158,6 +153,8 @@ export function createAuthService(secret: string) {
           throw new AppError(403, "Collector logins are for labs with home collection.");
         }
         if (staff.role === "collector" && clinic) await assertCollectorSeat(clinic);
+        if (staff.role === "doctor" && clinic.kind === "dental_lab") throw new AppError(403, "A dental lab has no doctor logins.");
+        staff = { ...staff, accountKind: clinic.kind };
         // The clinic's own role defaults travel with the login, so every check uses them.
         if (staff.role === "doctor") return { ...staff, roleAccess: clinic.roleAccess, soloDesk: await runsDeskAlone(clinic.id) };
         if (staff.role === "receptionist") return { ...staff, roleAccess: clinic.roleAccess };
@@ -218,6 +215,20 @@ export function createAuthService(secret: string) {
           );
         }
         if (clinic && isTrialExpired(clinic)) {
+          // A dental lab's owner, with the right password, gets the payment links to open the lab again.
+          if (clinic.kind === "dental_lab" && staff.role === "owner" && onlinePaymentAvailable(clinic)) {
+            const customer = { name: staff.name, email: staff.email };
+            const [payMonthlyUrl, payYearlyUrl] = await Promise.all([
+              createPaymentLink(clinic, clinic.plan, 1, customer).catch(() => null),
+              createPaymentLink(clinic, clinic.plan, 12, customer).catch(() => null),
+            ]);
+            throw new AppError(403, planAccessBlockedMessage(clinic), "plan_payment_required", {
+              payMonthlyUrl,
+              payYearlyUrl,
+              monthly: DENTAL_LAB_PRICES.monthly,
+              annual: DENTAL_LAB_PRICES.annual,
+            });
+          }
           throw new AppError(403, planAccessBlockedMessage(clinic));
         }
         if (staff.deletedAt) {
@@ -800,8 +811,8 @@ export function createAuthService(secret: string) {
       const locationDone = Boolean(clinic.addressLine && clinic.city && clinic.state && clinic.pincode);
       const hoursDone = clinic.clinicHoursConfigured || (clinic.clinicWeeklyHours ?? []).length > 0;
       const setupStep: "clinic" | "doctor" | null =
-        // Any doctor, even one switched off, means the clinic is past first-run setup.
-        rawDoctors.length > 0 ? null : !locationDone || !hoursDone ? "clinic" : "doctor";
+        // Any doctor, even one switched off, means the clinic is past first-run setup. A dental lab has no doctors or hours to set.
+        clinic.kind === "dental_lab" || rawDoctors.length > 0 ? null : !locationDone || !hoursDone ? "clinic" : "doctor";
 
       const effectiveSubscriptionStatus = getEffectiveSubscriptionStatus(clinic);
       const trialExpired = isTrialExpired(clinic);
@@ -935,11 +946,12 @@ export function createAuthService(secret: string) {
           planRequest: clinic.planRequest,
           automation: clinic.automation,
           onlinePaymentAvailable: onlinePaymentAvailable(clinic),
+          // Shows Lab orders in a clinic's menu once ClinicTurn links it to a dental lab.
         },
       };
     },
     async registerClinic(input: {
-      kind?: "clinic" | "lab";
+      kind?: ClinicKind;
       clinicName: string;
       /** A preferred booking code. Optional: it is made from the clinic name and kept unique. */
       slug?: string;
@@ -1318,7 +1330,7 @@ export function publicStaff(staff: StaffRecord) {
 }
 
 /** Reception logins over the plan's seats (after a downgrade) stop working until the owner removes extras in Team. */
-async function assertReceptionSeat(clinic: { id: string; orgId?: string | null; plan?: ClinicPlan | null; kind?: "clinic" | "lab" | null }) {
+async function assertReceptionSeat(clinic: { id: string; orgId?: string | null; plan?: ClinicPlan | null; kind?: ClinicKind | null }) {
   // Seats count across all branches, and include extra and free seats (read from the stored clinic).
   const stored = (await findClinicById(clinic.id)) ?? clinic;
   const limits = planLimitsFor(stored);
@@ -1332,7 +1344,7 @@ async function assertReceptionSeat(clinic: { id: string; orgId?: string | null; 
 }
 
 /** Collector logins over the lab's seats (after a downgrade) stop working until the owner adds a seat or removes one. */
-async function assertCollectorSeat(clinic: { id: string; orgId?: string | null; plan?: ClinicPlan | null; kind?: "clinic" | "lab" | null }) {
+async function assertCollectorSeat(clinic: { id: string; orgId?: string | null; plan?: ClinicPlan | null; kind?: ClinicKind | null }) {
   const stored = (await findClinicById(clinic.id)) ?? clinic;
   const limits = planLimitsFor(stored);
   const seats = (await orgSeatUse({ id: clinic.id, orgId: stored.orgId ?? clinic.orgId ?? null })).collectors;

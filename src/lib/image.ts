@@ -4,16 +4,6 @@ export type AllowedImageType = "image/jpeg" | "image/png" | "image/webp" | "imag
 
 export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 
-const extensionByType: Record<AllowedImageType, string> = {
-  "image/jpeg": "jpg",
-  "image/png": "png",
-  "image/webp": "webp",
-  "image/gif": "gif",
-};
-
-export function imageExtension(type: AllowedImageType): string {
-  return extensionByType[type];
-}
 
 export function contentTypeForExtension(extension: string): AllowedImageType | undefined {
   switch (extension.toLowerCase()) {

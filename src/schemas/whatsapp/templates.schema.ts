@@ -5,7 +5,7 @@ export const templateStatusRowSchema = z.object({
   language: z.string(),
   category: z.string(),
   mustHave: z.boolean(),
-  audience: z.enum(["clinic", "lab", "both"]),
+  audience: z.enum(["clinic", "lab", "dental_lab", "both"]),
   outreach: z.boolean(),
   trigger: z.string(),
   group: z.string(),

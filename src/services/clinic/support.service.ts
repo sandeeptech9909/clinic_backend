@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { PLAN_LIMITS, type StaffRecord, canRunDesk, planLimitsFor } from "../../domain.ts";
+import { type StaffRecord, canRunDesk, planLimitsFor } from "../../domain.ts";
 import { clinicOf } from "../../lib/access.ts";
 import { AppError } from "../../lib/errors.ts";
 import { assertRateLimit } from "../../lib/rate-limit.ts";

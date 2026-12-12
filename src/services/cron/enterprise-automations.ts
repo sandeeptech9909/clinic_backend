@@ -1,4 +1,4 @@
-import { PLAN_LIMITS, planLimitsFor } from "../../domain.ts";
+import { planLimitsFor } from "../../domain.ts";
 import { addDays, formatClinicDate, timeToMinutes, weekdayOf } from "../../lib/dates.ts";
 import type { ClinicRecord } from "../../repositories/clinic.repository.ts";
 import { findLeave, listDoctors, listSchedules } from "../../repositories/doctor.repository.ts";

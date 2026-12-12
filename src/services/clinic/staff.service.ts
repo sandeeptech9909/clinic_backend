@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { assertSeatFree } from "../../lib/seat-use.ts";
-import { PLAN_LIMITS, type RoleAccess, type StaffRecord, planLimitsFor } from "../../domain.ts";
+import { type RoleAccess, type StaffRecord, planLimitsFor } from "../../domain.ts";
 import { clinicOf } from "../../lib/access.ts";
 import { AppError } from "../../lib/errors.ts";
 import { hashPassword, temporaryPassword } from "../../lib/password.ts";
@@ -238,10 +238,4 @@ export function createStaffService() {
       return { ok: true as const };
     },
   };
-}
-
-function clinicPlanUpgradeHint(plan: string) {
-  if (plan === "starter") return "Move to Pro for up to 5.";
-  if (plan === "pro") return "Move to Enterprise for up to 20.";
-  return "Remove one in Team to add another.";
 }

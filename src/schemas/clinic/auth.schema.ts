@@ -138,7 +138,7 @@ export const settingsResponseSchema = staffSchema.extend({
       needsPlanChoice: z.boolean().default(false),
       /** First-run setup still open: "clinic" (address and hours), then "doctor" (the first doctor). */
       setupStep: z.enum(["clinic", "doctor"]).nullable().default(null),
-      kind: z.enum(["clinic", "lab"]).default("clinic"),
+      kind: z.enum(["clinic", "lab", "dental_lab"]).default("clinic"),
       allowDedicatedWhatsApp: z.boolean().default(false),
       allowTvDisplay: z.boolean().default(false),
       allowGoogleReview: z.boolean().default(false),

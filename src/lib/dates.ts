@@ -95,10 +95,6 @@ export function getClinicTimeParts(timeZone = "Asia/Kolkata", now = new Date()):
   }
 }
 
-export function kolkataParts(now = new Date()): ClinicTimeParts {
-  return getClinicTimeParts("Asia/Kolkata", now);
-}
-
 export function timeToMinutes(value: string): number {
   const [hour, minute] = value.split(":").map(Number);
   return (hour ?? 0) * 60 + (minute ?? 0);
@@ -112,7 +108,6 @@ export function formatClinicDate(
   if (!isoDate) return "";
   const [year, month, day] = isoDate.split("-");
   if (!year || !month || !day) return isoDate;
-
 
   if (options?.monthStyle === "short") {
     const monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
