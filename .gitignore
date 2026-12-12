@@ -5,9 +5,10 @@ coverage/
 .DS_Store
 *.pem
 
+# Never commit env files (including .env.example / .env.production).
 .env
 .env.*
-!.env.example
+*.env
 
 *.tsbuildinfo
 
