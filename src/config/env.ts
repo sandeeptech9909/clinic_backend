@@ -24,6 +24,16 @@ const envSchema = z.object({
   PUBLIC_QUEUE_EXPOSE_NAMES: z.boolean(),
   BOOTSTRAP_ADMIN_EMAIL: z.email().optional(),
   BOOTSTRAP_ADMIN_PASSWORD: z.string().min(12).optional(),
+  /**
+   * One-shot: on API boot, set this as the password for BOOTSTRAP_ADMIN_EMAIL (or the first
+   * superadmin). Remove it from .env after the next successful restart.
+   */
+  ADMIN_SET_PASSWORD: z.string().min(12).optional(),
+  /**
+   * One-shot: mark existing unpaid trial clinics / labs / dental labs as needing ClinicTurn admin
+   * approval (same as new registration). Remove after a successful restart.
+   */
+  BACKFILL_REQUIRES_ADMIN_APPROVAL: z.boolean().default(false),
   WHATSAPP_TOKEN: z.string().min(1).optional(),
   WHATSAPP_PHONE_NUMBER_ID: z.string().min(1).optional(),
   WHATSAPP_VERIFY_TOKEN: z.string().min(1).optional(),
@@ -167,6 +177,8 @@ export function loadEnv(): Env {
     PUBLIC_QUEUE_EXPOSE_NAMES: flag(process.env.PUBLIC_QUEUE_EXPOSE_NAMES),
     BOOTSTRAP_ADMIN_EMAIL: blankToUndefined(process.env.BOOTSTRAP_ADMIN_EMAIL),
     BOOTSTRAP_ADMIN_PASSWORD: blankToUndefined(process.env.BOOTSTRAP_ADMIN_PASSWORD),
+    ADMIN_SET_PASSWORD: blankToUndefined(process.env.ADMIN_SET_PASSWORD),
+    BACKFILL_REQUIRES_ADMIN_APPROVAL: flag(process.env.BACKFILL_REQUIRES_ADMIN_APPROVAL),
     WHATSAPP_TOKEN: blankToUndefined(process.env.WHATSAPP_TOKEN),
     WHATSAPP_PHONE_NUMBER_ID: blankToUndefined(process.env.WHATSAPP_PHONE_NUMBER_ID),
     WHATSAPP_VERIFY_TOKEN: blankToUndefined(process.env.WHATSAPP_VERIFY_TOKEN),

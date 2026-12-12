@@ -79,6 +79,8 @@ type MessageDoc = {
   triage?: { category: string; urgent: boolean; summary: string | null; by: "ai" | "bot" } | null;
   /** "desk" when a person at the clinic typed it; otherwise the bot or an automatic template. */
   author?: "desk" | null;
+  /** Set while one sender owns a queued message (see claimOutboundSend). */
+  sendClaimedAt?: string | null;
   createdAt: string;
 };
 
@@ -95,6 +97,7 @@ async function requeueFailed(
         status: "queued",
         error: null,
         attempts: 0,
+        sendClaimedAt: null,
         to: input.to ?? row.to ?? null,
         template,
         templateParams: input.templateParams ?? row.templateParams ?? null,
@@ -241,6 +244,26 @@ export async function findOutbound(id: string) {
   };
 }
 
+/** A claim older than this belongs to a sender that crashed mid-way; another may take over. */
+const SEND_CLAIM_STALE_MS = 5 * 60_000;
+
+/**
+ * Takes the right to send a queued outbound message, in one atomic write. The desk's "send now"
+ * and the background worker can reach the same message at the same moment; only the one that
+ * gets the claim sends, so the patient never receives it twice (and no second credit is taken).
+ * Returns the message, or undefined when it is not queued or another sender holds it.
+ */
+export async function claimOutboundSend(id: string, now = new Date()) {
+  const stale = new Date(now.getTime() - SEND_CLAIM_STALE_MS).toISOString();
+  const row = await collection<MessageDoc>("messages").findOneAndUpdate(
+    { _id: id, direction: "out", status: "queued", $or: [{ sendClaimedAt: null }, { sendClaimedAt: { $lt: stale } }] },
+    { $set: { sendClaimedAt: now.toISOString() } },
+    { ...mongoOptions(), returnDocument: "after" },
+  );
+  if (!row) return undefined;
+  return findOutbound(row._id);
+}
+
 export async function markMessageSent(id: string, waMessageId: string, how?: { sentAs?: "chat"; sentTemplate?: string }) {
   await collection<MessageDoc>("messages").updateOne(
     { _id: id },
@@ -262,7 +285,7 @@ export async function markMessageSent(id: string, waMessageId: string, how?: { s
 export async function markMessageBlocked(id: string, errorText: string) {
   await collection<MessageDoc>("messages").updateOne(
     { _id: id, status: "queued" },
-    { $set: { status: "failed", error: errorText, attempts: 3 } },
+    { $set: { status: "failed", error: errorText, attempts: 3, sendClaimedAt: null } },
     mongoOptions(),
   );
 }
@@ -273,7 +296,8 @@ export async function markMessageFailed(id: string, errorText: string) {
   await collection<MessageDoc>("messages").updateOne(
     { _id: id },
     [
-      { $set: { attempts: { $add: ["$attempts", 1] }, error: errorText } },
+      // The claim is released, so the worker's next attempt can take the message again at once.
+      { $set: { attempts: { $add: ["$attempts", 1] }, error: errorText, sendClaimedAt: null } },
       { $set: { status: { $cond: [{ $gte: ["$attempts", 3] }, "failed", "queued"] } } },
     ],
     mongoOptions(),
@@ -288,7 +312,7 @@ export async function markMessageFailed(id: string, errorText: string) {
 export async function requeueFailedMessages(clinicId: string, since: string, id?: string) {
   const result = await collection<MessageDoc>("messages").updateMany(
     { clinicId, direction: "out", status: "failed", createdAt: { $gte: since }, ...(id ? { _id: id } : {}) },
-    { $set: { status: "queued", attempts: 0, error: null } },
+    { $set: { status: "queued", attempts: 0, error: null, sendClaimedAt: null } },
     mongoOptions(),
   );
   return result.modifiedCount;

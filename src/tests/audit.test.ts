@@ -130,6 +130,7 @@ describe("pure helpers", () => {
       REDIS_URL: "redis://x",
       TRUST_PROXY: true,
       PUBLIC_QUEUE_EXPOSE_NAMES: false,
+      BACKFILL_REQUIRES_ADMIN_APPROVAL: false,
     };
     assert.ok(productionProblems(base).length >= 2);
     assert.deepEqual(productionProblems({ ...base, NODE_ENV: "development" }), []);

@@ -201,6 +201,15 @@ async function ensureIndexes() {
   await collection<Document & { _id: string }>("pharmacy_items").createIndex({ clinicId: 1, nameKey: 1 });
   await collection<Document & { _id: string }>("pharmacy_moves").createIndex({ clinicId: 1, at: -1 });
   await collection<Document & { _id: string }>("attendance").createIndex({ clinicId: 1, date: 1 });
+  // Recall and dose-reminder logs are read per clinic by date range; day close per clinic and day.
+  await collection<Document & { _id: string }>("recall_log").createIndex({ clinicId: 1, sentAt: -1 });
+  await collection<Document & { _id: string }>("dose_answers").createIndex({ clinicId: 1, at: -1 });
+  await collection<Document & { _id: string }>("day_closes").createIndex({ clinicId: 1, date: 1 });
+  // Failed mails waiting for a retry (cron). Partial: only the few retryable ones are indexed.
+  await collection<Document & { _id: string }>("mail_outbox").createIndex(
+    { status: 1, nextRetryAt: 1 },
+    { name: "mail_retry_due", partialFilterExpression: { retryable: true } },
+  );
   // Dental labs: their clinics, price list, cases, case files and invoices. New collections only.
   const { ensureDentalLabIndexes } = await import("../repositories/dental-lab.repository.ts");
   await ensureDentalLabIndexes();
@@ -512,5 +521,77 @@ async function ensurePlatformAdmin(demo: boolean, admin?: { email: string; passw
     },
     mongoOptions(),
   );
+}
+
+/**
+ * One-shot from env (`ADMIN_SET_PASSWORD`): set the first / matching superadmin's password, and
+ * move their login email to BOOTSTRAP_ADMIN_EMAIL when that is set. Bootstrap alone never updates
+ * an existing admin — that is why env login often fails until this runs once. Remove
+ * ADMIN_SET_PASSWORD from .env after a successful restart.
+ */
+export async function applyAdminSetPassword(input: { email?: string; password: string }) {
+  const password = input.password.trim();
+  if (password.length < 12) {
+    console.warn("[database] ADMIN_SET_PASSWORD ignored — use at least 12 characters.");
+    return;
+  }
+  const staff = collection<Document & { _id: string; email?: string; emailKey?: string; role?: string }>("staff");
+  const email = input.email?.trim().toLowerCase();
+  const target =
+    (email
+      ? await staff.findOne({ role: "superadmin", $or: [{ email }, { emailKey: email }] }, mongoOptions())
+      : null) ?? (await staff.findOne({ role: "superadmin" }, mongoOptions()));
+  if (!target) {
+    console.warn("[database] ADMIN_SET_PASSWORD set, but no superadmin exists yet.");
+    return;
+  }
+  if (email && email !== (target.email ?? target.emailKey)) {
+    const clash = await staff.findOne(
+      { _id: { $ne: target._id }, $or: [{ email }, { emailKey: email }] },
+      mongoOptions(),
+    );
+    if (clash) {
+      console.warn(`[database] ADMIN_SET_PASSWORD ignored — ${email} is already used by another login.`);
+      return;
+    }
+  }
+  await staff.updateOne(
+    { _id: target._id },
+    {
+      $set: {
+        passwordHash: hashPassword(password),
+        passwordSet: true,
+        ...(email ? { email, emailKey: email } : {}),
+      },
+      $inc: { tokenVersion: 1 },
+    },
+    mongoOptions(),
+  );
+  console.warn(
+    `[database] Admin login updated to ${email ?? target.email ?? target.emailKey ?? target._id}. Remove ADMIN_SET_PASSWORD from .env now.`,
+  );
+}
+
+/**
+ * One-shot for production / existing DBs: every unpaid trial account must wait for ClinicTurn
+ * admin Approve (same as new registration). Paid accounts are left alone. Remove
+ * BACKFILL_REQUIRES_ADMIN_APPROVAL from .env after boot.
+ */
+export async function backfillRequiresAdminApproval() {
+  const clinics = collection<Document & { _id: string }>("clinics");
+  // Only accounts that never had the field — do not re-lock ones you already Approved (false).
+  const result = await clinics.updateMany(
+    {
+      deletedAt: null,
+      subscriptionStatus: "trialing",
+      $or: [{ requiresAdminApproval: { $exists: false } }, { requiresAdminApproval: null }],
+    },
+    { $set: { requiresAdminApproval: true } },
+    mongoOptions(),
+  );
+  console.warn(
+    `[database] Marked ${result.modifiedCount} existing trial account(s) as awaiting admin approval. Remove BACKFILL_REQUIRES_ADMIN_APPROVAL from .env now.`,
+  );
+  return result.modifiedCount;
 }
 

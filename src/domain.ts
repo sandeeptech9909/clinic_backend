@@ -199,6 +199,13 @@ export const LAB_PLAN_ANNUAL_PRICES: Record<ClinicPlan, { INR: number }> = {
 export const DENTAL_LAB_PRICES = { monthly: 1500, annual: 15000 } as const;
 export const DENTAL_LAB_TRIAL_DAYS = 10;
 
+/** Who free / trial dental labs must call until ClinicTurn admin opens the desk. */
+export const PLATFORM_APPROVAL_CONTACT = {
+  name: "Sandeep Prajapati",
+  phone: "9909228051",
+  phoneDisplay: "+91 99092 28051",
+} as const;
+
 /** One seat more than the plan includes, per month (a year costs 10 months). Admin → Pricing can change them. */
 export type ExtraSeatPrices = { doctor: number; reception: number; collector: number; branch: number };
 

@@ -14,6 +14,10 @@ import { sendPlanDecisionEmail } from "../email/mail.service.ts";
 import { pushClinicInbox } from "../inbox.notify.ts";
 import { addMonthsIso, requireSuperadmin } from "./admin-clinic.service.ts";
 
+async function ownerOf(labId: string) {
+  return (await listDirectory({ includeArchived: true })).find((row) => row.clinicId === labId && row.role === "owner");
+}
+
 /** ClinicTurn admin's view of dental labs: their plan, their work, and free months. A product apart from clinics. */
 export function createAdminDentalLabService() {
   async function labOrThrow(labId: string) {
@@ -44,6 +48,7 @@ export function createAdminDentalLabService() {
           ownerPasswordSet: owner ? owner.passwordSet : false,
           subscriptionStatus: status,
           planBlocked: isTrialExpired(lab),
+          requiresAdminApproval: lab.requiresAdminApproval === true,
           trialDaysLeft: status === "trialing" ? getTrialDaysRemaining(lab) : null,
           planExpiresAt: lab.planExpiresAt,
           planDaysLeft: daysUntilPlanEnd(lab),
@@ -83,6 +88,8 @@ export function createAdminDentalLabService() {
         billingPeriodMonths: null,
         planExpiresAt,
         planRequest: null,
+        // Admin is granting access themselves — open the desk.
+        requiresAdminApproval: false,
         status: "active",
         statusReason: null,
         lastPaymentAt: new Date().toISOString(),
@@ -92,12 +99,40 @@ export function createAdminDentalLabService() {
         lastPaymentRef: `free:${months}m${note ? `:${note.slice(0, 40)}` : ""}`,
       });
       await writeAudit({ clinicId: lab.id, actor: staff.id, action: "plan.free_months", entity: "clinic", entityId: lab.id, detail: `${months} free month${months > 1 ? "s" : ""}${note ? ` · ${note}` : ""}` });
-      const owner = (await listDirectory()).find((row) => row.clinicId === lab.id && row.role === "owner");
+      const owner = await ownerOf(lab.id);
       const until = new Date(planExpiresAt).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Kolkata" });
       if (owner?.email) {
         await sendPlanDecisionEmail({ to: owner.email, name: owner.name, clinicName: lab.name, plan: `the Dental Lab plan (${months} month${months > 1 ? "s" : ""} free, until ${until})`, accepted: true }).catch(() => false);
       }
       await pushClinicInbox({ clinicId: lab.id, type: "plan", title: "Free months added", body: `ClinicTurn added ${months} free month${months > 1 ? "s" : ""}. Your plan runs until ${until}.`, href: "/dental-lab/settings" });
+      return this.labs(staff);
+    },
+
+    /** Opens a free / trial dental lab desk that was waiting for ClinicTurn admin. */
+    async approveAccess(staff: StaffRecord, labId: string) {
+      requireSuperadmin(staff);
+      const lab = await labOrThrow(labId);
+      if (lab.deletedAt) throw new AppError(409, "Restore this lab first.");
+      if (!lab.requiresAdminApproval) return this.labs(staff);
+      await updateClinic(lab.id, { requiresAdminApproval: false, status: "active", statusReason: null });
+      await writeAudit({ clinicId: lab.id, actor: staff.id, action: "plan.admin_approved", entity: "clinic", entityId: lab.id, detail: "Desk opened by ClinicTurn admin" });
+      const owner = await ownerOf(lab.id);
+      if (owner?.email) {
+        await sendPlanDecisionEmail({
+          to: owner.email,
+          name: owner.name,
+          clinicName: lab.name,
+          plan: "the Dental Lab desk (ClinicTurn admin approved access)",
+          accepted: true,
+        }).catch(() => false);
+      }
+      await pushClinicInbox({
+        clinicId: lab.id,
+        type: "plan",
+        title: "Access approved",
+        body: "ClinicTurn admin approved your lab. You can open the desk and start work.",
+        href: "/dental-lab/dashboard",
+      });
       return this.labs(staff);
     },
   };

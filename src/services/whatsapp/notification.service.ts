@@ -9,6 +9,7 @@ import { isTrialExpired } from "../../lib/subscription.ts";
 import type { ClinicRecord } from "../../repositories/clinic.repository.ts";
 import {
   enqueueOutbound,
+  claimOutboundSend,
   findOutbound,
   hasRecentInbound,
   listRetryable,
@@ -150,8 +151,9 @@ export function createNotificationService(
       }
     },
     async sendOne(messageId: string) {
-      const message = await findOutbound(messageId);
-      if (!message || message.direction !== "out" || message.status !== "queued") return;
+      // Claim it first: the desk's "send now" and the worker may both reach this message.
+      const message = await claimOutboundSend(messageId);
+      if (!message) return;
       const appointment = message.appointmentId ? await findAppointment(message.clinicId, message.appointmentId) : undefined;
       const clinic = await findClinicById(message.clinicId);
       // Queued before the clinic was suspended, archived or lapsed (or retried after): it stays
@@ -178,23 +180,31 @@ export function createNotificationService(
       const fullParams =
         message.templateFullParams ?? (template && template === next?.metaName ? (message.templateParams ?? []) : null);
       const pro = next && fullParams ? { metaName: next.metaName, params: fullParams, buttons: next.buttons ?? [] } : null;
+      // Meta's id once the patient has the message: from then on nothing may send it again.
+      let delivered: string | null = null;
       try {
         // Inside the 24-hour window any message is allowed, so the patient gets the professional card
         // with buttons at once, whatever Meta's review says, and it costs no credit.
         if (pro && (await hasRecentInbound(message.clinicId, to, new Date(Date.now() - CHAT_WINDOW_MS).toISOString()))) {
           const card = renderTemplate(pro.metaName, pro.params);
           const buttons = chatButtons(pro.buttons);
+          let chat: { id: string } | null = null;
           try {
-            const sent = await provider.send({
+            chat = await provider.send({
               to,
               text: card,
               ...(buttons.length > 0 ? { interactive: { prompt: card, options: buttons } } : {}),
               ...from,
             });
-            await markMessageSent(message.id, sent.id, { sentAs: "chat" });
-            return;
           } catch {
             // The window may have just closed; the template below still reaches the patient.
+          }
+          // Only a failed send falls through to the template; once the card went out, a problem
+          // saving that fact must not send the patient a second message.
+          if (chat) {
+            delivered = chat.id;
+            await markMessageSent(message.id, chat.id, { sentAs: "chat" });
+            return;
           }
         }
         const outbound = {
@@ -212,6 +222,7 @@ export function createNotificationService(
         };
         // A live own number never falls back to the ClinicTurn number; a failure shows in Messages.
         const sent = await provider.send({ ...outbound, ...from });
+        delivered = sent.id;
         // Sent from the clinic's own number: Meta bills the clinic, so no ClinicTurn credit.
         const viaOwnNumber = Boolean(from.fromPhoneNumberId);
         await markMessageSent(message.id, sent.id, sent.templateUsed ? { sentTemplate: sent.templateUsed } : undefined);
@@ -231,6 +242,12 @@ export function createNotificationService(
           }
         }
       } catch (error) {
+        if (delivered) {
+          // The patient already has it; only saving that (or the credit) failed. Never retry.
+          await markMessageSent(message.id, delivered).catch(() => undefined);
+          console.error(`whatsapp sent but not recorded ${message.id}`);
+          throw new UnrecoverableError("Sent, but the status could not be saved");
+        }
         const reason = error instanceof Error ? error.message.slice(0, 180) : "Send failed";
         // Meta stopped the clinic's own number for a payment problem: tell the owner at once.
         if (clinic && from.fromPhoneNumberId && (error as { metaCode?: string }).metaCode === "131042") {

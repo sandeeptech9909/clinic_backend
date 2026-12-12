@@ -87,6 +87,8 @@ export function createAdminClinicController(adminClinic: AdminClinicService, act
       clinicId: string,
       body: { plan: "starter" | "pro" | "enterprise"; billingMonths: 1 | 12 },
     ) => adminClinic.approvePlan(await actor(header), clinicId, body),
+    approveAccess: async (header: string | undefined, clinicId: string) =>
+      adminClinic.approveAccess(await actor(header), clinicId),
     declinePlanRequest: async (header: string | undefined, clinicId: string) =>
       adminClinic.declinePlanRequest(await actor(header), clinicId),
     adminCreateStaff: async (

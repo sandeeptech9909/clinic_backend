@@ -200,6 +200,17 @@ export function registerAdminClinicRoutes(app: AppInstance, controller: AdminCli
   );
 
   app.post(
+    "/admin/clinics/:clinicId/approve",
+    {
+      schema: {
+        params: z.object({ clinicId: z.string().uuid() }),
+        response: { 200: adminClinicResponseSchema },
+      },
+    },
+    async (request) => controller.approveAccess(header(request.headers.authorization), request.params.clinicId),
+  );
+
+  app.post(
     "/admin/clinics/:clinicId/plan-request/decline",
     {
       schema: {

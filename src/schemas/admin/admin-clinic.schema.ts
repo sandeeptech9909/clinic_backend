@@ -65,6 +65,8 @@ export const adminClinicSchema = z.object({
     })
     .nullable()
     .optional(),
+  /** Self-serve register: desk locked until ClinicTurn admin Approves. */
+  requiresAdminApproval: z.boolean().default(false),
   deletedAt: z.string().nullable().default(null),
 });
 

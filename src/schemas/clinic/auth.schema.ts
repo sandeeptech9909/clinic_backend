@@ -135,6 +135,15 @@ export const settingsResponseSchema = staffSchema.extend({
       isTrialExpired: z.boolean().default(false),
       trialDaysRemaining: z.number().default(0),
       planDaysRemaining: z.number().nullable().optional(),
+      requiresAdminApproval: z.boolean().default(false),
+      approvalContact: z
+        .object({
+          name: z.string(),
+          phone: z.string(),
+          phoneDisplay: z.string(),
+        })
+        .nullable()
+        .optional(),
       needsPlanChoice: z.boolean().default(false),
       /** First-run setup still open: "clinic" (address and hours), then "doctor" (the first doctor). */
       setupStep: z.enum(["clinic", "doctor"]).nullable().default(null),

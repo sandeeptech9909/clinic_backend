@@ -23,7 +23,8 @@ import { clinicBookingLink, clinicBookingPageUrl, clinicBookingWhatsAppDigits } 
 import { clinicLocation, type ClinicLocationInput } from "../../lib/location.ts";
 import { deliverVerification } from "./verification-mail.ts";
 import { hardDeleteClinic } from "../../repositories/clinic-lifecycle.repository.ts";
-import { opsEmail } from "../../lib/ops-email.ts";
+import { opsRecipients } from "../../lib/ops-email.ts";
+import { pushAdminInbox } from "./inbox-notify.service.ts";
 import {
   claimPlanChoice,
   findClinicById,
@@ -54,11 +55,13 @@ import {
   sendPasswordResetEmail,
   sendPlanRequestEmail,
 } from "../email/mail.service.ts";
+import { PLATFORM_APPROVAL_CONTACT } from "../../domain.ts";
 import {
   daysUntilPlanEnd,
   getEffectiveSubscriptionStatus,
   getTrialDaysRemaining,
   isTrialExpired,
+  requiresAdminApproval as clinicNeedsAdminApproval,
   planAccessBlockedMessage,
 } from "../../lib/subscription.ts";
 
@@ -352,14 +355,9 @@ export function createAuthService(secret: string) {
       if (options?.fromSignup) {
         return this.settings(staff);
       }
-      const directory = await listDirectory();
       const adminUrl = (process.env.ADMIN_APP_URL || "http://localhost:3003").replace(/\/$/, "");
-      const recipients = new Set<string>([opsEmail()]);
-      for (const admin of directory) {
-        if (admin.role === "superadmin" && admin.email) recipients.add(admin.email.trim().toLowerCase());
-      }
       await Promise.all(
-        [...recipients].map((to) =>
+        (await opsRecipients()).map((to) =>
           sendPlanRequestEmail({
             to,
             clinicName: clinic.name,
@@ -891,6 +889,10 @@ export function createAuthService(secret: string) {
           isTrialExpired: trialExpired,
           trialDaysRemaining,
           planDaysRemaining: planDaysRemaining === null ? null : Math.max(0, planDaysRemaining),
+          requiresAdminApproval: clinicNeedsAdminApproval(clinic),
+          approvalContact: clinicNeedsAdminApproval(clinic)
+            ? { name: PLATFORM_APPROVAL_CONTACT.name, phone: PLATFORM_APPROVAL_CONTACT.phone, phoneDisplay: PLATFORM_APPROVAL_CONTACT.phoneDisplay }
+            : null,
           needsPlanChoice: clinic.needsPlanChoice,
           setupStep,
           allowDedicatedWhatsApp: limits.allowDedicatedWhatsApp,
@@ -1045,6 +1047,9 @@ export function createAuthService(secret: string) {
           trialDays,
           planExpiresAt: null,
           billingPeriodMonths: null,
+          // Self-serve register: they can verify email and sign in, but the desk stays locked
+          // until ClinicTurn admin Approves on Clinics / Labs.
+          requiresAdminApproval: true,
           // The plan is the owner's last signup step, after the password: the desk asks for it
           // then. Until they choose, the clinic runs on the Pro trial.
           planChosenAt: null,
@@ -1087,6 +1092,16 @@ export function createAuthService(secret: string) {
           "email_failed",
         );
       }
+
+      // Tell ClinicTurn admin right away, in the admin console inbox: the clinic shows under
+      // Clinics → Awaiting approval from this moment.
+      await pushAdminInbox({
+        clinicId,
+        type: "plan",
+        title: `New registration: ${clinic.name}`,
+        body: `${input.ownerName.trim()} · ${email} · ${normalizedPhone}. Email not verified yet; Approve unlocks once they verify.`,
+        href: `/clinics/${clinicId}`,
+      });
 
       return {
         verificationRequired: true as const,
@@ -1279,20 +1294,37 @@ export function createAuthService(secret: string) {
       if (!claimed) return this.settings(staff);
       const adminUrl = `${(process.env.ADMIN_APP_URL || "http://localhost:3003").replace(/\/$/, "")}/clinics/${clinic.id}`;
       const opsStatus = plan === "pro" ? ("pro_trial_started" as const) : ("plan_requested" as const);
-      // Ops only (info@…): never tell the owner this mail was sent.
+      const needsApproval = clinic.requiresAdminApproval === true;
+      const planLabel = plan === "enterprise" ? "Enterprise" : plan === "starter" ? "Starter" : "Pro";
+      // The admin console inbox too, so a signup is seen even if the mail is lost.
+      await pushAdminInbox({
+        clinicId: clinic.id,
+        type: "plan",
+        title: needsApproval ? `New signup to approve: ${clinic.name}` : `New signup: ${clinic.name}`,
+        body: needsApproval
+          ? `${staff.name} chose ${planLabel}. The desk stays locked until you press Approve.`
+          : `${staff.name} chose ${planLabel}.`,
+        href: `/clinics/${clinic.id}`,
+      });
+      // Ops team and superadmins only: never tell the owner this mail was sent.
       try {
-        await sendNewClinicSignupOpsEmail({
-          to: opsEmail(),
-          clinicName: clinic.name,
-          clinicSlug: clinic.slug,
-          clinicId: clinic.id,
-          ownerName: staff.name,
-          ownerEmail: staff.email,
-          phone: clinic.phone || "",
-          plan: plan === "enterprise" ? "enterprise" : plan === "starter" ? "starter" : "pro",
-          status: opsStatus,
-          adminUrl,
-        });
+        await Promise.all(
+          (await opsRecipients()).map((to) =>
+            sendNewClinicSignupOpsEmail({
+              to,
+              clinicName: clinic.name,
+              clinicSlug: clinic.slug,
+              clinicId: clinic.id,
+              ownerName: staff.name,
+              ownerEmail: staff.email,
+              phone: clinic.phone || "",
+              plan: plan === "enterprise" ? "enterprise" : plan === "starter" ? "starter" : "pro",
+              status: opsStatus,
+              needsApproval,
+              adminUrl,
+            }),
+          ),
+        );
       } catch (err) {
         console.error("[AUTH SERVICE] Could not dispatch ops new-clinic email:", err);
       }

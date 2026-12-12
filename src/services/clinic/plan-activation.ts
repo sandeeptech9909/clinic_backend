@@ -81,6 +81,8 @@ export async function activatePaidPlan(
     billingPeriodMonths: billingMonths,
     planExpiresAt,
     planRequest: null,
+    // Paying (or admin marking paid) opens the desk — no separate approval step.
+    requiresAdminApproval: false,
     status: clinic.status === "suspended" && payment ? clinic.status : "active",
     statusReason: clinic.status === "suspended" && payment ? clinic.statusReason : null,
     ...(payment

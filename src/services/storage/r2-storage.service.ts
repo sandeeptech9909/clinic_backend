@@ -1,6 +1,6 @@
-import { S3Client, PutObjectCommand, DeleteObjectCommand } from "@aws-sdk/client-s3";
+import { S3Client, PutObjectCommand, DeleteObjectCommand, DeleteObjectsCommand, ListObjectsV2Command } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
-import { mkdirSync, writeFileSync, unlinkSync, existsSync } from "node:fs";
+import { mkdirSync, writeFileSync, unlinkSync, existsSync, rmSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Env } from "../../config/env.ts";
@@ -30,6 +30,8 @@ export interface StorageService {
     extension?: string,
   ): Promise<{ uploadUrl: string; publicUrl: string; key: string }>;
   deleteFile(keyOrUrl: string): Promise<void>;
+  /** Every file stored for one clinic (logo, banner, doctor and staff photos): for a permanent delete. */
+  deleteClinicFiles(clinicId: string): Promise<void>;
 }
 
 export function createStorageService(env: Env): StorageService {
@@ -188,6 +190,25 @@ export function createStorageService(env: Env): StorageService {
       } catch (err) {
         // Silently tolerate if file already gone
         console.warn("Storage delete error:", err);
+      }
+    },
+
+    async deleteClinicFiles(clinicId: string) {
+      // Ids are UUIDs; anything else must never widen the prefix to other clinics' files.
+      if (!/^[A-Za-z0-9-]{8,64}$/.test(clinicId)) throw new Error("Refusing to delete files for an unexpected clinic id");
+      const prefix = `clinics/${clinicId}/`;
+      if (isR2 && s3) {
+        let token: string | undefined;
+        do {
+          const page = await s3.send(new ListObjectsV2Command({ Bucket: env.R2_BUCKET_NAME!, Prefix: prefix, ContinuationToken: token }));
+          const keys = (page.Contents ?? []).map((item) => item.Key).filter((key): key is string => Boolean(key));
+          if (keys.length > 0) {
+            await s3.send(new DeleteObjectsCommand({ Bucket: env.R2_BUCKET_NAME!, Delete: { Objects: keys.map((Key) => ({ Key })), Quiet: true } }));
+          }
+          token = page.IsTruncated ? page.NextContinuationToken : undefined;
+        } while (token);
+      } else {
+        rmSync(join(localUploadsDir, "clinics", clinicId), { recursive: true, force: true });
       }
     },
   };

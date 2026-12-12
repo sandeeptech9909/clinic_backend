@@ -33,7 +33,7 @@ import {
   purgeOrphanPatients,
 } from "../../repositories/patient.repository.ts";
 import { listClinicStaff } from "../../repositories/staff.repository.ts";
-import { sendDailySummaryEmail } from "../email/mail.service.ts";
+import { retryFailedEmails, sendDailySummaryEmail } from "../email/mail.service.ts";
 import { checkSystemHealth, recordCronHeartbeat } from "./system-alerts.ts";
 import type { NotificationService } from "../whatsapp/notification.service.ts";
 import { outreachFlagOn } from "../../whatsapp/template-catalog.ts";
@@ -400,6 +400,13 @@ export function createCronService(
       } catch {
         failures++;
         console.error("cron purge unverified signups failed");
+      }
+      try {
+        // A Resend hiccup must not lose a signup alert or a reminder: try failed mails again.
+        await retryFailedEmails(now);
+      } catch {
+        failures++;
+        console.error("cron retry failed emails failed");
       }
       try {
         await checkSystemHealth({ redisUrl: options.redisUrl }, now);

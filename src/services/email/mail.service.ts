@@ -2,7 +2,13 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
 import type { ClinicRecord } from "../../repositories/clinic.repository.ts";
-import { insertOutboxEmail, type OutboxEmailDoc } from "../../repositories/mail-outbox.repository.ts";
+import {
+  claimDueFailedEmail,
+  finishEmailRetry,
+  insertOutboxEmail,
+  nextMailRetryAt,
+  type OutboxEmailDoc,
+} from "../../repositories/mail-outbox.repository.ts";
 
 export interface SendClinicWelcomeEmailParams {
   clinic: ClinicRecord;
@@ -380,6 +386,9 @@ async function dispatchMail(input: {
     }, input.liftSuppression === true);
   }
 
+  const failed = !delivered && Boolean(process.env.RESEND_API_KEY);
+  // Only a mail stored in full and without files can be sent again exactly as it was.
+  const retryable = failed && input.storeHtml && !input.attachments?.length;
   try {
     await insertOutboxEmail(
       {
@@ -390,8 +399,11 @@ async function dispatchMail(input: {
         template: input.template,
         contentHtml: input.storeHtml ? input.html : "",
         contentText: input.storeHtml ? input.text : "sent",
-        status: delivered ? "delivered" : process.env.RESEND_API_KEY ? "failed" : "sent",
+        status: delivered ? "delivered" : failed ? "failed" : "sent",
         sentAt: new Date().toISOString(),
+        ...(retryable
+          ? { retryable: true, retryAttempts: 0, nextRetryAt: nextMailRetryAt(0), liftSuppression: input.liftSuppression === true }
+          : {}),
       },
     );
   } catch (err) {
@@ -400,6 +412,27 @@ async function dispatchMail(input: {
 
   console.log(`[EMAIL SERVICE] ${input.template} ${delivered ? "delivered via Resend" : "stored in outbox"}`);
   return delivered;
+}
+
+/**
+ * Sends again the failed mails that are safe to resend (stored in full, no attachment):
+ * up to 3 more tries, 5, 10 and 20 minutes apart. Called by the cron run.
+ */
+export async function retryFailedEmails(now = new Date(), limit = 20) {
+  if (!process.env.RESEND_API_KEY) return { retried: 0, delivered: 0 };
+  let retried = 0;
+  let deliveredCount = 0;
+  for (; retried < limit; retried += 1) {
+    const mail = await claimDueFailedEmail(now);
+    if (!mail) break;
+    const delivered = await postToResend(
+      { from: mailFrom(), to: [mail.to], subject: mail.subject, html: mail.contentHtml, text: mail.contentText },
+      mail.liftSuppression === true,
+    );
+    if (delivered) deliveredCount += 1;
+    await finishEmailRetry(mail._id, delivered, mail.retryAttempts ?? 1, now);
+  }
+  return { retried, delivered: deliveredCount };
 }
 
 export async function sendClinicVerifyEmail(input: {
@@ -622,28 +655,35 @@ export async function sendNewClinicSignupOpsEmail(input: {
   phone: string;
   plan: "starter" | "pro" | "enterprise";
   status: "pro_trial_started" | "plan_requested" | "paid_online";
+  /** The desk is still locked until ClinicTurn admin presses Approve (self-serve signup). */
+  needsApproval?: boolean;
   adminUrl: string;
 }): Promise<boolean> {
   const label = input.plan === "enterprise" ? "Enterprise" : input.plan === "starter" ? "Starter" : "Pro";
+  const needsApproval = input.needsApproval === true && input.status !== "paid_online";
   const statusLine =
     input.status === "pro_trial_started"
-      ? "Pro trial started — desk is open."
+      ? needsApproval
+        ? "Pro trial chosen — the desk is LOCKED until you press Approve access in admin."
+        : "Pro trial started — desk is open."
       : input.status === "paid_online"
         ? `${label} paid online — plan is active.`
-        : `${label} chosen — waiting for your Accept in admin (online pay not used).`;
-  const subject = `New clinic signup: ${singleLine(input.clinicName)} · ${label}`;
+        : needsApproval
+          ? `${label} chosen — the desk is LOCKED until you Accept the plan (or Approve access) in admin. Online pay not used.`
+          : `${label} chosen — waiting for your Accept in admin (online pay not used).`;
+  const subject = `${needsApproval ? "Action needed — approve " : "New clinic signup: "}${singleLine(input.clinicName)} · ${label}`;
   const html = `
 <!DOCTYPE html>
 <html lang="en"><body style="font-family: sans-serif; color: #0f172a;">
   <p><strong>New clinic signup is complete.</strong></p>
-  <p>${escapeHtml(statusLine)}</p>
+  <p>${needsApproval ? `<strong>${escapeHtml(statusLine)}</strong>` : escapeHtml(statusLine)}</p>
   <p>
     Clinic: <strong>${escapeHtml(input.clinicName)}</strong> (<code>${escapeHtml(input.clinicSlug)}</code>)<br/>
     Owner: ${escapeHtml(input.ownerName)} · ${escapeHtml(input.ownerEmail)}<br/>
     Mobile: ${escapeHtml(input.phone || "not set")}<br/>
     Plan: <strong>${escapeHtml(label)}</strong>
   </p>
-  <p><a href="${escapeHtml(input.adminUrl)}">Open in admin</a></p>
+  <p><a href="${escapeHtml(input.adminUrl)}">${needsApproval ? "Open in admin and approve" : "Open in admin"}</a></p>
 </body></html>`.trim();
   const text = `New clinic signup complete. ${statusLine} Clinic: ${input.clinicName} (${input.clinicSlug}). Owner: ${input.ownerName} <${input.ownerEmail}>. Mobile: ${input.phone || "not set"}. Plan: ${label}. Admin: ${input.adminUrl}`;
   return dispatchMail({

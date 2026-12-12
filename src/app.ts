@@ -11,7 +11,7 @@ import { PASSWORD_RULE_MESSAGES } from "./lib/validation.ts";
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "@fastify/type-provider-zod";
 import Fastify from "fastify";
 import type { Env } from "./config/env.ts";
-import { openDatabase, seedIfEmpty } from "./db/database.ts";
+import { applyAdminSetPassword, backfillRequiresAdminApproval, openDatabase, seedIfEmpty } from "./db/database.ts";
 import { AppError } from "./lib/errors.ts";
 import { registerApiRoutes } from "./routes/api.route.ts";
 import { createAuthService } from "./services/auth.service.ts";
@@ -25,6 +25,7 @@ import { createNotificationService } from "./services/notification.service.ts";
 import { createQueueService } from "./services/queue.service.ts";
 import { createWhatsAppProvider } from "./whatsapp/create-provider.ts";
 import { createStorageService } from "./services/storage/r2-storage.service.ts";
+import { setClinicFileRemover } from "./repositories/clinic-lifecycle.repository.ts";
 import { ensureLocalRedis, stopLocalRedis } from "./infra/ensure-infra.ts";
 import { closeRateLimitRedis, configureRateLimitRedis } from "./lib/rate-limit.ts";
 import { promoteSessionCookie } from "./lib/session-cookie.ts";
@@ -71,6 +72,21 @@ export async function buildApp(env: Env) {
         ? { email: env.BOOTSTRAP_ADMIN_EMAIL, password: env.BOOTSTRAP_ADMIN_PASSWORD }
         : undefined,
   });
+
+  // One-shot: set / reset the platform admin password from .env, then remove ADMIN_SET_PASSWORD.
+  if (env.ADMIN_SET_PASSWORD) {
+    await applyAdminSetPassword({
+      email: env.BOOTSTRAP_ADMIN_EMAIL,
+      password: env.ADMIN_SET_PASSWORD,
+    });
+  }
+
+  // One-shot: existing production trial accounts also wait for Approve (then remove the env flag).
+  if (env.BACKFILL_REQUIRES_ADMIN_APPROVAL) {
+    await backfillRequiresAdminApproval().catch((error) =>
+      console.error("[database] approval backfill failed:", error),
+    );
+  }
 
   // Once per clinic: give back free-trial days that an early Pro approval used to cut short.
   await returnLostProTrials().catch((error) => console.error("[PLAN] trial repair failed:", error));
@@ -147,7 +163,12 @@ export async function buildApp(env: Env) {
         : [];
     const validationMessage = firstSafeValidationMessage(issues);
     if (statusCode < 500) return reply.status(statusCode).send({ error: validationMessage ?? "Invalid request" });
-    request.log.error({ statusCode, message: error instanceof Error ? error.message : "request failed" });
+    // Server log only (never sent to the person): the stack says where it broke.
+    request.log.error({
+      statusCode,
+      message: error instanceof Error ? error.message : "request failed",
+      ...(error instanceof Error && error.stack ? { stack: error.stack } : {}),
+    });
     // The person sees a plain sentence; the real reason goes to ClinicTurn's developers.
     void alertDevelopers({
       title: "API error",
@@ -219,6 +240,8 @@ export async function buildApp(env: Env) {
   });
   const bot = createBotService(booking, notifications);
   const storage = createStorageService(env);
+  // A permanent clinic delete also removes its stored files (logo, banner, photos).
+  setClinicFileRemover((clinicId) => storage.deleteClinicFiles(clinicId));
 
   const cron = createCronService(notifications, { redisUrl: env.REDIS_URL, sessionSecret: env.SESSION_SECRET, apiPublicUrl: env.API_PUBLIC_URL });
   // Reminders only go out if something runs them. Repeat runs are safe: a reminder that is already

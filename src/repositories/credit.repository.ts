@@ -1,4 +1,4 @@
-import { collection, mongoOptions } from "../db/database.ts";
+import { collection, mongoOptions, transaction } from "../db/database.ts";
 
 /**
  * WhatsApp credits live on the clinic document so a charge is one atomic update.
@@ -112,7 +112,14 @@ export async function addCredits(input: {
   amountInr?: number | null;
   note?: string | null;
   by: string;
-}) {
+}): Promise<boolean> {
+  // Balance and ledger line together: a failed ledger write must not leave credits with no record.
+  // Already inside a transaction (a caller's)? Join it instead of starting a second one.
+  const work = () => addCreditsNow(input);
+  return mongoOptions().session ? work() : transaction(work);
+}
+
+async function addCreditsNow(input: Parameters<typeof addCredits>[0]) {
   const clinics = collection<ClinicCreditsDoc>("clinics");
   // A negative correction may not take the balance below zero.
   const filter = input.credits < 0 ? { _id: input.clinicId, "credits.extra": { $gte: -input.credits } } : { _id: input.clinicId };

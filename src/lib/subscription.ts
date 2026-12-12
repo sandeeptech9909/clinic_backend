@@ -1,5 +1,5 @@
 import type { ClinicRecord } from "../repositories/clinic.repository.ts";
-import type { ClinicSubscriptionStatus } from "../domain.ts";
+import { PLATFORM_APPROVAL_CONTACT, type ClinicSubscriptionStatus } from "../domain.ts";
 import { getClinicToday } from "./dates.ts";
 import { AppError } from "./errors.ts";
 
@@ -101,13 +101,25 @@ export function planAccessBlockedMessage(clinic: ClinicRecord): string {
   return "This clinic’s plan period has ended. Contact ClinicTurn admin to renew (1 month or 1 year) before signing in.";
 }
 
-/** Blocks queue / booking when trial or paid period has lapsed. */
+/** Free / trial hold until ClinicTurn admin opens the desk. Login still works. */
+export function requiresAdminApproval(clinic: ClinicRecord): boolean {
+  return clinic.requiresAdminApproval === true;
+}
+
+export function adminApprovalBlockedMessage(): string {
+  return `ClinicTurn admin approval is required before you can use this account. Call ${PLATFORM_APPROVAL_CONTACT.name} on ${PLATFORM_APPROVAL_CONTACT.phoneDisplay}.`;
+}
+
+/** Blocks queue / booking when trial or paid period has lapsed, or admin approval is still pending. */
 export function assertActiveSubscription(clinic: ClinicRecord): void {
   if (clinic.orgFrozen) {
     throw new AppError(
       403,
       "This branch is frozen on the current plan. Switch to another branch or upgrade to Pro / Enterprise.",
     );
+  }
+  if (requiresAdminApproval(clinic)) {
+    throw new AppError(403, adminApprovalBlockedMessage(), "admin_approval_required");
   }
   if (clinic.subscriptionStatus === "trialing" && !isProPlan(clinic)) {
     throw new AppError(403, "A free trial is only available on the Pro plan. Contact ClinicTurn admin for Starter or Enterprise.");

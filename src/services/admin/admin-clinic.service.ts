@@ -6,6 +6,7 @@ import { isValidUpiVpa } from "../../lib/upi-pay.ts";
 import { DENTAL_LAB_TRIAL_DAYS, isBillingPeriodMonths, planExpiresAtFromMonths, type BillingPeriodMonths, type ClinicPlan, type ClinicStatus, type StaffRecord, planLimitsFor } from "../../domain.ts";
 import { isDuplicateKey, transaction } from "../../db/database.ts";
 import { AppError } from "../../lib/errors.ts";
+import { AWAITING_EMAIL_REASON } from "../clinic/auth.service.ts";
 import { applyPlanCompliance } from "../../lib/plan-compliance.ts";
 import { daysUntilPlanEnd, getEffectiveSubscriptionStatus, getTrialDaysRemaining, isTrialExpired } from "../../lib/subscription.ts";
 import { hashPassword, temporaryPassword } from "../../lib/password.ts";
@@ -36,6 +37,8 @@ import {
   rotatePassword,
 } from "../../repositories/staff.repository.ts";
 import { deliverVerification } from "../clinic/verification-mail.ts";
+import { pushClinicInbox } from "../inbox.notify.ts";
+import { writeAudit } from "../../repositories/audit.repository.ts";
 import { clinicLocation, type ClinicLocationInput } from "../../lib/location.ts";
 import {
   applyClinicAccessHold,
@@ -599,6 +602,55 @@ export function createAdminClinicService(doctors?: ReturnType<typeof createDocto
       const askedBy = clinic.planRequest?.requestedByName || "ClinicTurn admin";
       return this.activatePaidPlan(staff, clinicId, input.plan, input.billingMonths, askedBy);
     },
+    /**
+     * Opens a self-serve register (or other) clinic / diagnostic lab that was waiting for
+     * ClinicTurn admin. Does not change the trial / paid plan — only unlocks the desk.
+     */
+    async approveAccess(staff: StaffRecord, clinicId: string) {
+      requireSuperadmin(staff);
+      const clinic = await findClinicById(clinicId);
+      if (!clinic) throw new AppError(404, "Clinic not found");
+      if (clinic.kind === "dental_lab") throw new AppError(400, "Approve dental labs from Dental labs.");
+      if (clinic.deletedAt) throw new AppError(409, "Restore this clinic before approving access.");
+      if (!clinic.requiresAdminApproval) return this.clinic(staff, clinicId);
+      // Approving would make an unproven signup live (booking page, messages). Wait for the email.
+      if (clinic.status === "inactive" && clinic.statusReason === AWAITING_EMAIL_REASON) {
+        throw new AppError(
+          409,
+          "This signup has not verified its email yet. Approve it after the owner enters the email code.",
+          "email_not_verified",
+        );
+      }
+      await updateClinic(clinic.id, { requiresAdminApproval: false, status: "active", statusReason: null });
+      await writeAudit({
+        clinicId: clinic.id,
+        actor: staff.id,
+        action: "plan.admin_approved",
+        entity: "clinic",
+        entityId: clinic.id,
+        detail: "Desk opened by ClinicTurn admin (registration approval)",
+      });
+      const owner = (await listDirectory({ includeArchived: true })).find(
+        (row) => row.clinicId === clinic.id && row.role === "owner",
+      );
+      if (owner?.email) {
+        await sendPlanDecisionEmail({
+          to: owner.email,
+          name: owner.name,
+          clinicName: clinic.name,
+          plan: clinic.kind === "lab" ? "the lab desk (ClinicTurn admin approved access)" : "the clinic desk (ClinicTurn admin approved access)",
+          accepted: true,
+        }).catch(() => false);
+      }
+      await pushClinicInbox({
+        clinicId: clinic.id,
+        type: "plan",
+        title: "Access approved",
+        body: "ClinicTurn admin approved your account. You can open the desk and finish setup.",
+        href: clinic.kind === "lab" ? "/app" : "/app",
+      });
+      return this.clinic(staff, clinicId);
+    },
     async activatePaidPlan(
       staff: StaffRecord,
       clinicId: string,
@@ -875,6 +927,8 @@ export function createAdminClinicService(doctors?: ReturnType<typeof createDocto
                   billingPeriodMonths: freeMonths ? null : (input.billingMonths as BillingPeriodMonths),
                   planExpiresAt: periodEnd,
                 }),
+            // ClinicTurn admin made this account itself, so it is already approved: the desk opens at once.
+            requiresAdminApproval: false,
             googleMapsUrl: input.googleMapsUrl?.trim() || null,
             googleReviewUrl: input.googleReviewUrl?.trim() || null,
             operatingHours: input.operatingHours?.trim() || null,
@@ -1052,6 +1106,7 @@ export async function clinicRows(onlyClinicId?: string) {
           return days === null ? null : Math.max(0, days);
         })(),
         planRequest: clinic.planRequest ?? null,
+        requiresAdminApproval: clinic.requiresAdminApproval === true,
         deletedAt: clinic.deletedAt,
       };
     }),

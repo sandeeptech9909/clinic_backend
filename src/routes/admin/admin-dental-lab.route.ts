@@ -14,4 +14,10 @@ export function registerAdminDentalLabRoutes(app: AppInstance, service: AdminDen
     { schema: { params: labParams, body: z.object({ months: z.number().int().min(1).max(36), note: z.string().max(120).nullable().optional() }) } },
     async (request) => service.grantFreeMonths(await actor(request.headers.authorization), request.params.labId, request.body.months, request.body.note?.trim() || null),
   );
+
+  app.post(
+    "/admin/dental-labs/:labId/approve",
+    { schema: { params: labParams } },
+    async (request) => service.approveAccess(await actor(request.headers.authorization), request.params.labId),
+  );
 }

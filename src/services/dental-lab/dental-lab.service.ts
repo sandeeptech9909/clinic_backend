@@ -236,6 +236,8 @@ export function createDentalLabService(notifications: NotificationService, secre
     if (!lab || lab.kind !== "dental_lab") throw new AppError(403, "This is for dental lab accounts.");
     if (staff.role !== "owner" && staff.role !== "receptionist") throw new AppError(403, "This login cannot open the lab desk.");
     if (ownerOnly && staff.role !== "owner") throw new AppError(403, "Only the lab owner can do this.");
+    // Free / trial labs may sign in, but every desk API stays locked until ClinicTurn admin approves.
+    assertActiveSubscription(lab);
     return lab;
   }
 

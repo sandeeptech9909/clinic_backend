@@ -76,6 +76,9 @@ describe("dental lab", () => {
     await auth.verifyEmail(token, "Lab@2026pass");
     labOwner = await signIn("riya@dentalart.test", "Lab@2026pass");
     assert.equal(labOwner.accountKind, "dental_lab");
+    // ClinicTurn admin made it, so it needs no approval: the desk opens at once.
+    assert.equal(lab.requiresAdminApproval, false);
+    await service.labOverview(labOwner);
   });
 
   test("one plan: ₹1,500 a month or ₹15,000 a year", async () => {

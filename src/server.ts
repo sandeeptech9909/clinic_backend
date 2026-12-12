@@ -30,14 +30,30 @@ try {
   process.stdout.write(`ClinicTurn API listening on ${env.PORT}\n`);
 
   // Let in-flight requests and the WhatsApp worker finish before the process exits.
-  for (const signal of ["SIGINT", "SIGTERM"] as const) {
-    process.once(signal, () => {
-      app
-        .close()
-        .catch(() => undefined)
-        .finally(() => process.exit(0));
-    });
+  let closing = false;
+  function shutdown(code: number) {
+    if (closing) return;
+    closing = true;
+    // Never hang: if closing takes too long, exit anyway so the platform restarts the API.
+    setTimeout(() => process.exit(code), 10_000).unref();
+    app
+      .close()
+      .catch(() => undefined)
+      .finally(() => process.exit(code));
   }
+  for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => shutdown(0));
+
+  // From here on a stray error is a runtime crash, not a startup failure: log it with its stack,
+  // then close cleanly (the platform restarts the API) instead of cutting requests mid-way.
+  process.off("unhandledRejection", reportStartupFailure);
+  process.off("uncaughtException", reportStartupFailure);
+  const reportRuntimeCrash = (kind: string) => (error: unknown) => {
+    const message = error instanceof Error ? (error.stack ?? error.message) : String(error);
+    process.stderr.write(`ClinicTurn API crashed (${kind})\n${message}\n`);
+    shutdown(1);
+  };
+  process.on("unhandledRejection", reportRuntimeCrash("unhandled rejection"));
+  process.on("uncaughtException", reportRuntimeCrash("uncaught exception"));
 } catch (error) {
   reportStartupFailure(error);
 }

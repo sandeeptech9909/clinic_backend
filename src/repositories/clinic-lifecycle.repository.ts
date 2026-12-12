@@ -1,4 +1,4 @@
-import { collection, mongoOptions, transaction } from "../db/database.ts";
+import { collection, getDatabase, mongoOptions, transaction } from "../db/database.ts";
 import { forgetCachedLogins } from "../lib/login-cache.ts";
 import { AppError } from "../lib/errors.ts";
 import type { ClinicStatus } from "../domain.ts";
@@ -135,30 +135,79 @@ export async function restoreClinic(clinicId: string) {
   });
 }
 
+/**
+ * Kept when a clinic is deleted for good:
+ * - payments: ClinicTurn's own sales records (plan, credits, seats). No patient name or phone.
+ * - tax_documents: the clinic's GST invoices and receipts, which tax law asks to keep. The
+ *   patient's name is removed from them below.
+ * Dental-lab collections are handled on their own (see below).
+ */
+const KEPT_ON_CLINIC_DELETE = new Set(["payments", "tax_documents"]);
+
+/** Removes a clinic's stored files (logo, banner, photos). Set once at startup by the app. */
+let removeClinicFiles: ((clinicId: string) => Promise<void>) | null = null;
+export function setClinicFileRemover(remove: (clinicId: string) => Promise<void>) {
+  removeClinicFiles = remove;
+}
+
+function escapeRegex(text: string) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * Deletes a clinic and everything it owns: patients, visits, messages, lab reports, care records,
+ * consent log, files, and every other collection that carries its clinicId. The collections are
+ * listed from the database at run time, so a collection added later is never left behind.
+ * The clinic row goes last: if anything fails part-way, the clinic is still there and the
+ * delete can simply be run again.
+ */
 export async function hardDeleteClinic(clinicId: string) {
-  await transaction(async () => {
-    const clinic = await db("clinics").findOne({ _id: clinicId }, mongoOptions());
-    if (!clinic) throw new AppError(404, "Clinic not found");
-    const doctors = await db("doctors").find({ clinicId }, mongoOptions()).toArray();
-    const staff = await db("staff").find({ clinicId }, mongoOptions()).toArray();
-    await removeDoctorGraph(doctors.map((row: { _id: string }) => row._id));
-    const staffIds = staff.map((row: { _id: string }) => row._id);
-    if (staffIds.length > 0) {
-      await db("password_resets").deleteMany({ staffId: { $in: staffIds } }, mongoOptions());
-      await db("email_verifications").deleteMany({ staffId: { $in: staffIds } }, mongoOptions());
-    }
-    await db("staff").deleteMany({ clinicId }, mongoOptions());
-    await db("patients").deleteMany({ clinicId }, mongoOptions());
-    await db("appointments").deleteMany({ clinicId }, mongoOptions());
-    await db("conversations").deleteMany({ clinicId }, mongoOptions());
-    await db("messages").deleteMany({ clinicId }, mongoOptions());
-    await db("support_tickets").deleteMany({ clinicId }, mongoOptions());
-    await db("inbox_items").deleteMany({ clinicId }, mongoOptions());
-    await db("mail_outbox").deleteMany({ clinicId }, mongoOptions());
-    await db("audits").deleteMany({ clinicId }, mongoOptions());
-    await db("doctors").deleteMany({ clinicId }, mongoOptions());
-    await db("clinics").deleteOne({ _id: clinicId }, mongoOptions());
-  });
+  const clinic = await db("clinics").findOne({ _id: clinicId }, mongoOptions());
+  if (!clinic) throw new AppError(404, "Clinic not found");
+
+  // Rows keyed by doctor or login rather than by clinic.
+  const doctors = await db("doctors").find({ clinicId }, mongoOptions()).toArray();
+  const staff = await db("staff").find({ clinicId }, mongoOptions()).toArray();
+  await removeDoctorGraph(doctors.map((row: { _id: string }) => row._id));
+  const staffIds = staff.map((row: { _id: string }) => row._id);
+  if (staffIds.length > 0) {
+    await db("password_resets").deleteMany({ staffId: { $in: staffIds } }, mongoOptions());
+    await db("email_verifications").deleteMany({ staffId: { $in: staffIds } }, mongoOptions());
+  }
+
+  const names = (await getDatabase().listCollections({}, { nameOnly: true }).toArray())
+    .map((row) => row.name)
+    .filter((name) => !name.startsWith("system."));
+  for (const name of names) {
+    if (name === "clinics" || KEPT_ON_CLINIC_DELETE.has(name) || name.startsWith("dental_lab_")) continue;
+    await db(name).deleteMany({ clinicId }, mongoOptions());
+  }
+
+  // Rows that carry the clinic only in their id or inside another field.
+  const ownPrefix = { $regex: `^${escapeRegex(clinicId)}:` };
+  await db("booking_otps").deleteMany({ _id: ownPrefix }, mongoOptions());
+  await db("payment_intents").deleteMany({ "order.clinicId": clinicId }, mongoOptions());
+
+  // A dental lab's own work: cases, case files, invoices, rates, its clients list, profile and
+  // number counters. Another lab's records about this clinic as its customer stay with that lab.
+  for (const name of names.filter((row) => row.startsWith("dental_lab_"))) {
+    await db(name).deleteMany({ labId: clinicId }, mongoOptions());
+  }
+  await db("dental_lab_profiles").deleteMany({ _id: clinicId }, mongoOptions());
+  await db("dental_lab_counters").deleteMany({ _id: ownPrefix }, mongoOptions());
+
+  // Tax records stay for the law, but no longer name the patient.
+  await db("tax_documents").updateMany({ clinicId }, { $set: { patientName: "Deleted patient" } }, mongoOptions());
+
+  await db("clinics").deleteOne({ _id: clinicId }, mongoOptions());
+  forgetCachedLogins();
+
+  // Files last: the data is already gone, so a storage hiccup is logged, not shown as a failed delete.
+  if (removeClinicFiles) {
+    await removeClinicFiles(clinicId).catch((error) => {
+      console.error(`clinic files not removed ${clinicId}: ${error instanceof Error ? error.message : "unknown"}`);
+    });
+  }
 }
 
 export async function softDeleteDoctor(clinicId: string, doctorId: string) {
