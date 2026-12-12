@@ -1379,11 +1379,16 @@ export function createDentalLabService(notifications: NotificationService, secre
         on?: "entered" | "delivered";
         warranty?: "active" | "ended";
         claims?: boolean;
+        /** The Orders tabs: to accept, on the bench, due or late, delivered, or everything. */
+        view?: "new" | "open" | "late" | "delivered" | "all";
         page?: number;
         pageSize?: number;
       },
     ) {
       const lab = await labFor(staff);
+      const bench: DentalCaseStatus[] = ["placed", "received", "in_progress", "trial", "dispatched", "rework"];
+      const statuses: DentalCaseStatus[] | undefined =
+        filter.view === "new" ? ["placed"] : filter.view === "open" || filter.view === "late" ? bench : filter.view === "delivered" ? ["delivered"] : undefined;
       const timezone = lab.timezone || "Asia/Kolkata";
       const today = getClinicToday(timezone);
       const pageSize = Math.min(50, Math.max(10, filter.pageSize ?? 20));
@@ -1413,6 +1418,7 @@ export function createDentalLabService(notifications: NotificationService, secre
           tooth: filter.tooth,
           material,
           claims: filter.claims,
+          statuses,
           orderNo: orderCaseNo,
           itemNo: orderItemNo,
           textWords,
@@ -1431,6 +1437,7 @@ export function createDentalLabService(notifications: NotificationService, secre
         if ((filter.from || filter.to) && !date) continue;
         if (filter.from && date! < filter.from) continue;
         if (filter.to && date! > filter.to) continue;
+        if (filter.view === "late" && !(row.dueDate && row.dueDate <= today)) continue;
         const warranty = warrantyOf(row, today);
         if (filter.warranty === "active" && !warranty.active) continue;
         if (filter.warranty === "ended" && (warranty.active || !warranty.until)) continue;

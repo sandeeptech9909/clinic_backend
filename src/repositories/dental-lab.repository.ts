@@ -438,6 +438,8 @@ export async function queryDentalCasesForSearch(
     tooth?: number;
     material?: string;
     claims?: boolean;
+    /** Only these statuses (the Orders tabs: to accept, on the bench, delivered). */
+    statuses?: DentalCaseStatus[];
     /** "CDL-0042": the whole order (all its items). With itemNo: "CDL-0042-2", that one item. */
     orderNo?: number;
     itemNo?: number;
@@ -452,6 +454,7 @@ export async function queryDentalCasesForSearch(
   if (filter.clientId) and.push({ clientId: filter.clientId });
   if (filter.tooth) and.push({ teeth: filter.tooth });
   if (filter.claims) and.push({ remakeOf: { $ne: null } });
+  if (filter.statuses?.length) and.push({ status: { $in: filter.statuses } });
   if (filter.orderNo != null) {
     if (filter.itemNo != null) and.push({ orderNo: filter.orderNo, itemNo: filter.itemNo });
     else and.push({ $or: [{ orderNo: filter.orderNo }, { caseNo: filter.orderNo, orderNo: null }] });

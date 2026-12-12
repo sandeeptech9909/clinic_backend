@@ -1,5 +1,5 @@
 import PDFDocument from "pdfkit";
-import { BOLD, FONTS, scriptRuns } from "../clinic/rx-pdf.service.ts";
+import { BOLD, FONTS, scriptRuns } from "./pdf-fonts.ts";
 
 /**
  * One house style for every document a ClinicTurn account hands out (the prescription's look):
@@ -53,7 +53,7 @@ export function letterheadDocument(input: {
   accent?: string | null;
   head: Letterhead;
   /** Right of the letterhead: the document's big id and lines under it (doctor, status…). */
-  right?: { title: string; titleColor?: "accent" | "ink"; lines?: string[] } | null;
+  right?: { title: string; titleColor?: "accent" | "ink"; titleSize?: number; lines?: string[] } | null;
   /** The band under the letterhead: "TEST ORDER" on the left, "No. … · date" on the right. */
   band: { label: string; meta?: string | null };
   footer: { note?: string | null; line: string };
@@ -150,7 +150,7 @@ export function letterheadDocument(input: {
   let ry = y;
   if (input.right) {
     const rx = W - M - rightW;
-    text(input.right.title, rx, y - 2, { size: input.right.title.length > 14 ? 15 : 18, bold: true, color: input.right.titleColor === "ink" ? INK : accent, width: rightW, align: "right" });
+    text(input.right.title, rx, y - 2, { size: input.right.titleSize ?? (input.right.title.length > 14 ? 15 : 18), bold: true, color: input.right.titleColor === "ink" ? INK : accent, width: rightW, align: "right" });
     ry = doc.y + 1;
     for (const line of input.right.lines ?? []) {
       text(line, rx, ry, { size: 8.5, color: MUTED, width: rightW, align: "right" });

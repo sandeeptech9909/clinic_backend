@@ -96,6 +96,7 @@ export function registerDentalLabRoutes(app: AppInstance, service: DentalLabServ
           on: z.enum(["entered", "delivered"]).optional(),
           warranty: z.enum(["active", "ended"]).optional(),
           claims: z.enum(["1", "0"]).optional(),
+          view: z.enum(["new", "open", "late", "delivered", "all"]).optional(),
           page: z.coerce.number().int().min(1).optional(),
           pageSize: z.coerce.number().int().min(10).max(50).optional(),
         }),
