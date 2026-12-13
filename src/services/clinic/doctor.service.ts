@@ -3,6 +3,7 @@ import { assertSeatFree, orgSeatUse } from "../../lib/seat-use.ts";
 import { transaction } from "../../db/database.ts";
 import { type StaffRecord, planLimitsFor } from "../../domain.ts";
 import { clinicOf } from "../../lib/access.ts";
+import { forgetCachedLogins } from "../../lib/login-cache.ts";
 import { AppError } from "../../lib/errors.ts";
 import { hashPassword, temporaryPassword } from "../../lib/password.ts";
 import { formatClinicDate, getClinicToday, isValidIsoDate, overlappingShiftDay, timeToMinutes, weekdayOf } from "../../lib/dates.ts";
@@ -29,6 +30,7 @@ import { writeAudit } from "../../repositories/audit.repository.ts";
 import {
   findDeletedStaffByEmail,
   findStaffByEmail,
+  findStaffById,
   insertStaff,
   restoreStaffLogin,
   softDeleteStaff,
@@ -60,7 +62,13 @@ export function createDoctorService(notifications: NotificationService) {
       staff: StaffRecord,
       input: {
         name: string;
-        email: string;
+        /** The doctor's own login email. Not used when `self` is set. */
+        email?: string | null;
+        /**
+         * The owner is this doctor: the doctor row is linked to the owner's own login, so one
+         * person runs the doctor screen, the desk and the owner pages without a second email.
+         */
+        self?: boolean;
         specialty: string | null;
         avgConsultMinutes: number;
         whatsappPhone?: string | null;
@@ -90,11 +98,41 @@ export function createDoctorService(notifications: NotificationService) {
         throw new AppError(400, `Dedicated doctor WhatsApp lines require Pro or Enterprise. Your ${limits.label} plan uses the shared reception line.`);
       }
       const phone = input.whatsappPhone?.trim() ? toE164(input.whatsappPhone, clinic?.country || "IN") : null;
-      const email = input.email.trim().toLowerCase();
       const registrationNumber = input.registrationNumber?.trim() || null;
       if (registrationNumber && (await findDoctorByRegistration(clinicId, registrationNumber))) {
         throw new AppError(409, "A doctor with this registration number is already on the roster.");
       }
+      const profile = {
+        name: input.name.trim(),
+        specialty: input.specialty,
+        avgConsultMinutes: input.avgConsultMinutes,
+        whatsappPhone: phone,
+        qualification: input.qualification?.trim() || null,
+        experienceYears: input.experienceYears ?? null,
+        registrationNumber,
+        consultationFee: input.consultationFee ?? null,
+        followUpFee: input.followUpFee ?? null,
+        roomNumber: input.roomNumber?.trim() || null,
+        bio: input.bio?.trim() || null,
+        photoUrl: input.photoUrl?.trim() || null,
+      };
+
+      if (input.self) {
+        // One person, one login: the owner's own login is this doctor's login. Only one per owner,
+        // because a login opens exactly one doctor's queue.
+        if ((await listDoctors(clinicId)).some((doctor) => doctor.staffId === staff.id)) {
+          throw new AppError(409, "You are already on the roster as a doctor.");
+        }
+        const id = crypto.randomUUID();
+        await insertDoctorForStaff({ id, clinicId, staffId: staff.id, ...profile });
+        // The owner's next request must already carry this doctor.
+        forgetCachedLogins(staff.id);
+        await writeAudit({ clinicId, actor: staff.id, action: "add_self_doctor", entity: "doctor", entityId: id });
+        return { id, loginEmail: staff.email, passwordSent: false, temporaryPassword: null };
+      }
+
+      const email = input.email?.trim().toLowerCase();
+      if (!email) throw new AppError(400, "Enter the doctor's email for their login.");
       if (await findStaffByEmail(email)) {
         throw new AppError(409, "This email already has a ClinicTurn login. Use the doctor's own email.");
       }
@@ -122,23 +160,7 @@ export function createDoctorService(notifications: NotificationService) {
             passwordSet: true,
           });
         }
-        await insertDoctorForStaff({
-          id,
-          clinicId,
-          staffId,
-          name: input.name.trim(),
-          specialty: input.specialty,
-          avgConsultMinutes: input.avgConsultMinutes,
-          whatsappPhone: phone,
-          qualification: input.qualification?.trim() || null,
-          experienceYears: input.experienceYears ?? null,
-          registrationNumber,
-          consultationFee: input.consultationFee ?? null,
-          followUpFee: input.followUpFee ?? null,
-          roomNumber: input.roomNumber?.trim() || null,
-          bio: input.bio?.trim() || null,
-          photoUrl: input.photoUrl?.trim() || null,
-        });
+        await insertDoctorForStaff({ id, clinicId, staffId, ...profile });
       });
       const loginUrl = `${(process.env.CLINIC_APP_URL || "http://localhost:3002").replace(/\/$/, "")}/login`;
       const passwordSent = await sendDoctorLoginEmail({
@@ -563,11 +585,15 @@ export function createDoctorService(notifications: NotificationService) {
       }
 
       const now = new Date().toISOString();
+      // The owner's own doctor row shares the owner's login: removing the doctor keeps the owner.
+      const linked = doctor.staffId ? await findStaffById(doctor.staffId) : undefined;
+      const removeLogin = Boolean(doctor.staffId) && linked?.role !== "owner";
       await transaction(async () => {
         const removed = await softDeleteDoctor(clinicId, doctor.id, now);
         if (!removed) throw new AppError(404, "Doctor not found");
-        if (doctor.staffId) await softDeleteStaff(doctor.staffId, now);
+        if (removeLogin && doctor.staffId) await softDeleteStaff(doctor.staffId, now);
       });
+      if (!removeLogin && doctor.staffId) forgetCachedLogins(doctor.staffId);
       await writeAudit({
         clinicId,
         actor: staff.id,

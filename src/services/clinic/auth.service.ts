@@ -8,8 +8,10 @@ import { orgSeatUse } from "../../lib/seat-use.ts";
 import { createHmac, randomUUID } from "node:crypto";
 import { safeEqual } from "../../lib/crypto.ts";
 import { currentPricing, plansFor } from "../pricing/pricing.service.ts";
-import { TRIAL_DAYS, type ClinicAutomation, type ClinicPlan, type StaffRecord, type ClinicKind, DENTAL_LAB_PRICES, planLimitsFor } from "../../domain.ts";
+import { TRIAL_DAYS, type ClinicAutomation, type ClinicPlan, type StaffRecord, type ClinicKind, DENTAL_LAB_PRICES, PLAN_LIMITS, planLimitsFor } from "../../domain.ts";
 import { createPaymentLink, onlinePaymentAvailable } from "./payment.service.ts";
+import { assertPlanFitsClinic } from "./plan-fit.ts";
+export { assertPlanFitsClinic };
 import { clinicHasRazorpay, clinicRazorpayWebhookUrl } from "./clinic-razorpay.service.ts";
 import { isDuplicateKey, transaction } from "../../db/database.ts";
 import { clinicOf } from "../../lib/access.ts";
@@ -19,7 +21,7 @@ import { readToken, signSetupToken, signToken } from "../../lib/token.ts";
 import { detectCountryFromPhone, getCountryDefaults, toE164 } from "../../lib/phone.ts";
 import { isValidTimeZone } from "../../lib/dates.ts";
 import { clinicPasswordError } from "../../lib/validation.ts";
-import { clinicBookingLink, clinicBookingPageUrl, clinicBookingWhatsAppDigits } from "../../lib/booking-link.ts";
+import { clinicBookingLink, clinicCheckInLink, clinicBookingPageUrl, clinicBookingWhatsAppDigits } from "../../lib/booking-link.ts";
 import { clinicLocation, type ClinicLocationInput } from "../../lib/location.ts";
 import { deliverVerification } from "./verification-mail.ts";
 import { hardDeleteClinic } from "../../repositories/clinic-lifecycle.repository.ts";
@@ -338,6 +340,7 @@ export function createAuthService(secret: string) {
       if (staff.role !== "owner") throw new AppError(403, "Only the owner can request a plan change");
       const clinic = await findClinicById(clinicOf(staff));
       if (!clinic) throw new AppError(404, "Clinic not found");
+      await assertPlanFitsClinic(clinic, plan);
       const alreadyPaid = clinic.plan === plan && clinic.subscriptionStatus === "active" && !isTrialExpired(clinic);
       if (alreadyPaid) throw new AppError(400, "The clinic is already on that plan");
       if (clinic.planRequest?.plan === plan) {
@@ -840,6 +843,8 @@ export function createAuthService(secret: string) {
           logoUrl: clinic.logoUrl ?? null,
           bannerUrl: clinic.bannerUrl ?? null,
           bookingLink: clinicBookingLink(clinic),
+          // The waiting-room QR: patients check themselves in ("HERE clinic-code").
+          checkInLink: clinicCheckInLink(clinic),
           bookingPageUrl: clinicBookingPageUrl(clinic),
           bookingWhatsAppPhone: clinicBookingWhatsAppDigits(clinic) || null,
           whatsappChannelType: clinic.whatsappChannelType ?? "shared",
@@ -920,23 +925,26 @@ export function createAuthService(secret: string) {
           customSeats: Boolean(clinic.seatOverrides),
           monthlyPrice: plansFor(pricing, clinic.kind)[clinic.plan || "starter"].monthly,
           planPrices: {
+            solo: plansFor(pricing, clinic.kind).solo.monthly,
             starter: plansFor(pricing, clinic.kind).starter.monthly,
             pro: plansFor(pricing, clinic.kind).pro.monthly,
             enterprise: plansFor(pricing, clinic.kind).enterprise.monthly,
           },
           planAnnualPrices: {
+            solo: plansFor(pricing, clinic.kind).solo.annual,
             starter: plansFor(pricing, clinic.kind).starter.annual,
             pro: plansFor(pricing, clinic.kind).pro.annual,
             enterprise: plansFor(pricing, clinic.kind).enterprise.annual,
           },
           // Seats on every plan for this clinic or lab (Admin → Pricing), for the plan cards.
           planSeats: Object.fromEntries(
-            (["starter", "pro", "enterprise"] as const).map((plan) => {
+            (["solo", "starter", "pro", "enterprise"] as const).map((plan) => {
               const seats = planLimitsFor({ plan, kind: clinic.kind });
               return [plan, { doctors: seats.maxDoctors, reception: seats.maxReceptionists, collectors: seats.maxCollectors, branches: seats.maxBranches }];
             }),
           ) as Record<ClinicPlan, { doctors: number; reception: number; collectors: number; branches: number }>,
           planMessages: {
+            solo: plansFor(pricing, clinic.kind).solo.messages,
             starter: plansFor(pricing, clinic.kind).starter.messages,
             pro: plansFor(pricing, clinic.kind).pro.messages,
             enterprise: plansFor(pricing, clinic.kind).enterprise.messages,
@@ -1285,6 +1293,7 @@ export function createAuthService(secret: string) {
       const clinic = await findClinicById(clinicOf(staff));
       if (!clinic) throw new AppError(404, "Clinic not found");
       if (!clinic.needsPlanChoice) return this.settings(staff);
+      await assertPlanFitsClinic(clinic, plan);
       // Password is already set before this step — only then do we treat signup as submitted.
       if (!staff.passwordSet) {
         throw new AppError(400, "Choose a password before picking a plan.");
@@ -1295,7 +1304,7 @@ export function createAuthService(secret: string) {
       const adminUrl = `${(process.env.ADMIN_APP_URL || "http://localhost:3003").replace(/\/$/, "")}/clinics/${clinic.id}`;
       const opsStatus = plan === "pro" ? ("pro_trial_started" as const) : ("plan_requested" as const);
       const needsApproval = clinic.requiresAdminApproval === true;
-      const planLabel = plan === "enterprise" ? "Enterprise" : plan === "starter" ? "Starter" : "Pro";
+      const planLabel = PLAN_LIMITS[plan].label;
       // The admin console inbox too, so a signup is seen even if the mail is lost.
       await pushAdminInbox({
         clinicId: clinic.id,
@@ -1318,7 +1327,7 @@ export function createAuthService(secret: string) {
               ownerName: staff.name,
               ownerEmail: staff.email,
               phone: clinic.phone || "",
-              plan: plan === "enterprise" ? "enterprise" : plan === "starter" ? "starter" : "pro",
+              plan,
               status: opsStatus,
               needsApproval,
               adminUrl,

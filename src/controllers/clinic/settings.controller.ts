@@ -97,9 +97,9 @@ export function createSettingsController(auth: AuthService, actor: ActorFn, onHo
       body: { keyId: string; keySecret?: string | null; webhookSecret?: string | null },
     ) => connectClinicRazorpay(await actor(header), body),
     disconnectRazorpay: async (header: string | undefined) => disconnectClinicRazorpay(await actor(header)),
-    requestPlanChange: async (header: string | undefined, plan: "starter" | "pro" | "enterprise") =>
+    requestPlanChange: async (header: string | undefined, plan: "solo" | "starter" | "pro" | "enterprise") =>
       auth.requestPlanChange(await actor(header), plan),
-    choosePlan: async (header: string | undefined, plan: "starter" | "pro" | "enterprise") =>
+    choosePlan: async (header: string | undefined, plan: "solo" | "starter" | "pro" | "enterprise") =>
       auth.choosePlan(await actor(header), plan),
   };
 }

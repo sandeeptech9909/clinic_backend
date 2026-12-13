@@ -31,6 +31,7 @@ describe("clinic and lab plans", () => {
     assert.deepEqual([before.plans.starter.monthly, before.plans.pro.monthly, before.plans.enterprise.monthly], [1999, 4499, 9999]);
     const admin = await auth.requireStaff(`Bearer ${(await auth.login("admin@clinicqueue.test", "admin12345")).token}`);
     const rows = (list: typeof before.plans) => ({
+      solo: { monthly: list.solo.monthly, annual: list.solo.annual, messages: list.solo.messages },
       starter: { monthly: list.starter.monthly, annual: list.starter.annual, messages: list.starter.messages },
       pro: { monthly: list.pro.monthly, annual: list.pro.annual, messages: list.pro.messages },
       enterprise: { monthly: list.enterprise.monthly, annual: list.enterprise.annual, messages: list.enterprise.messages },

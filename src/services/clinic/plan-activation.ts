@@ -1,4 +1,4 @@
-import { planExpiresAtFromMonths, TRIAL_DAYS, type BillingPeriodMonths, type ClinicPlan, type SeatCounts } from "../../domain.ts";
+import { PLAN_LIMITS, planExpiresAtFromMonths, TRIAL_DAYS, type BillingPeriodMonths, type ClinicPlan, type SeatCounts } from "../../domain.ts";
 import { collection } from "../../db/database.ts";
 import { AppError } from "../../lib/errors.ts";
 import { applyPlanCompliance } from "../../lib/plan-compliance.ts";
@@ -98,7 +98,7 @@ export async function activatePaidPlan(
   await applyExtraSeats(primary.id, nextSeats);
   await applyPlanCompliance(clinicId);
   return async () => {
-    const label = clinic.kind === "dental_lab" ? "the Dental Lab plan" : plan === "enterprise" ? "Enterprise" : plan === "pro" ? "Pro" : "Starter";
+    const label = clinic.kind === "dental_lab" ? "the Dental Lab plan" : PLAN_LIMITS[plan].label;
     // Said plainly, so nobody reads "1 month" as the free trial being cut short.
     const periodLabel =
       (billingMonths === 12 ? "1 year" : "1 month") +
@@ -126,7 +126,7 @@ export async function activatePaidPlan(
           ownerName: owner.name,
           ownerEmail: owner.email,
           phone: clinic.phone || "",
-          plan: plan === "enterprise" ? "enterprise" : plan === "starter" ? "starter" : "pro",
+          plan,
           status: "paid_online",
           adminUrl,
         });

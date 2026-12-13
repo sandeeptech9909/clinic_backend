@@ -96,6 +96,8 @@ export function registerRxTemplateRoutes(app: AppInstance, service: RxTemplateSe
             usualFollowUpDays: z.number().nullable(),
             /** Medicines from earlier visits still running on this visit's day. */
             running: z.array(z.object({ item, since: z.string(), until: z.string(), doctorName: z.string().nullable() })),
+            /** The AI assistant is on: the editor offers "Speak the prescription". */
+            voiceRx: z.boolean(),
           }),
         },
       },

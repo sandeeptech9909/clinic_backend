@@ -113,6 +113,7 @@ export function registerQueueRoutes(app: AppInstance, controller: QueueControlle
           paymentStatus: z.enum(["paid", "pending", "free"]).optional(),
           paymentMode: z.enum(["cash", "upi", "card", "other"]).nullable().optional(),
           vitals: vitalsSchema.nullable().optional(),
+          seeNow: z.boolean().optional(),
         }),
         response: { 200: walkInResponseSchema },
       },

@@ -186,7 +186,8 @@ async function resolveClinic(
     if (byDisplay) return byDisplay;
   }
   // "Book again" and "Book a visit" are button labels, not "BOOK clinic-code".
-  const match = botKeyword(text) ? null : text.match(/^BOOK\s+([a-z0-9-]+)/i);
+  // "HERE clinic-code" is the waiting-room QR: the patient checks in at that clinic.
+  const match = botKeyword(text) ? null : text.match(/^(?:BOOK|HERE)\s+([a-z0-9-]+)/i);
   if (match?.[1]) {
     const bySlug = await findClinicBySlug(match[1].toLowerCase());
     return bySlug ?? { unknownCode: match[1] };
@@ -277,6 +278,9 @@ async function replyFor(booking: BookingService, clinic: ClinicRecord, phone: st
   }
   // A tap on a list row that names its visit works whenever it arrives, even from an old message.
   if (text.startsWith("do:")) return doAction(booking, clinic, phone, text, lang);
+  // The waiting-room QR ("HERE clinic-code"): today's visit is marked arrived; someone with no
+  // visit today books one, and that visit counts as arrived, because they are already here.
+  if (isDoorCheckIn(text)) return atClinicReply(clinic, phone, lang, { atDoor: true, booking });
   // "BP 130/85", "sugar 140": a home reading joins the patient's chart (diabetes and BP care).
   const reading = await recordWhatsAppReading(clinic.id, phone, text);
   if (reading) {
@@ -674,7 +678,7 @@ function languageChoice(lang: BotLanguage): BotReply {
   };
 }
 
-async function bookingStart(clinic: ClinicRecord, phone: string, booking: BookingService, lang: BotLanguage): Promise<BotReply> {
+async function bookingStart(clinic: ClinicRecord, phone: string, booking: BookingService, lang: BotLanguage, extra: Context = {}): Promise<BotReply> {
   const t = botText(lang);
   // A lab's patients choose tests, home or lab collection and a time, which fits the booking page.
   if (clinic.kind === "lab") {
@@ -688,9 +692,9 @@ async function bookingStart(clinic: ClinicRecord, phone: string, booking: Bookin
   const page = bookingPage(clinic, phone);
   if (doctors.length === 1 && doctor) {
     const link = bookingPage(clinic, phone, { doctor: doctor.id });
-    return askForDay(booking, clinic, phone, { doctorId: doctor.id }, doctor.name, lang, `${t.dayPrompt(doctor.name)}\n\n${t.pickTimeOnline(link)}`);
+    return askForDay(booking, clinic, phone, { ...extra, doctorId: doctor.id }, doctor.name, lang, `${t.dayPrompt(doctor.name)}\n\n${t.pickTimeOnline(link)}`);
   }
-  await saveConversation({ clinicId: clinic.id, phoneE164: phone, state: "CHOOSE_DOCTOR", context: {} });
+  await saveConversation({ clinicId: clinic.id, phoneE164: phone, state: "CHOOSE_DOCTOR", context: { ...extra } });
   return {
     prompt: `${t.chooseDoctor}\n\n${t.pickTimeOnline(page)}`,
     options: [...numbered(doctors.map((row) => row.name)).slice(0, 9), { id: "do:stop", title: t.stopBooking }],
@@ -948,6 +952,11 @@ async function confirmConsent(booking: BookingService, clinic: ClinicRecord, pho
       confirmInChat: true,
     });
     await saveConversation({ clinicId: clinic.id, phoneE164: phone, state: "START", context: {} });
+    // Booked from the waiting-room QR for today: the patient is already here.
+    if (context.atDoor && visitDate === getClinicToday(clinic.timezone)) {
+      await updateStatus(id, "arrived", { arrivedAt: new Date().toISOString() }, "booked");
+      await bumpClinic(clinic.id, ["queue"]);
+    }
     // The whole visit in this one reply: no separate confirmation template, which would only repeat it.
     const visit = await findAppointment(clinic.id, id);
     if (!visit) return withActions(lang, t.confirmed, ["status", "change", "cancel"]);
@@ -1544,11 +1553,25 @@ async function followUpReply(booking: BookingService, clinic: ClinicRecord, phon
  * so no more queue messages go to them. The next message is the prescription or bill after the visit.
  * A family that came together is checked in together.
  */
-async function atClinicReply(clinic: ClinicRecord, phone: string, lang: BotLanguage): Promise<BotReply> {
+/** "HERE clinic-code", the text the waiting-room QR fills in. */
+export function isDoorCheckIn(text: string) {
+  return /^HERE\s+[a-z0-9-]+$/i.test(text.trim());
+}
+
+async function atClinicReply(
+  clinic: ClinicRecord,
+  phone: string,
+  lang: BotLanguage,
+  door?: { atDoor: true; booking: BookingService },
+): Promise<BotReply> {
   const t = botText(lang);
   const today = getClinicToday(clinic.timezone);
   const visits = (await activeForClinic(clinic.id, phone)).filter((visit) => visit.visitDate === today && visit.status !== "in_consultation");
-  if (visits.length === 0) return withActions(lang, t.notToday, ["status", "book"]);
+  if (visits.length === 0) {
+    // At the door with no visit today: book now; the booking is marked arrived when it is for today.
+    if (door && clinic.kind !== "lab") return bookingStart(clinic, phone, door.booking, lang, { atDoor: "1" });
+    return withActions(lang, t.notToday, ["status", "book"]);
+  }
   const now = new Date().toISOString();
   for (const visit of visits) {
     if (visit.status === "booked") await updateStatus(visit.id, "arrived", { arrivedAt: now }, "booked");

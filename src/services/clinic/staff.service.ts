@@ -186,6 +186,8 @@ export function createStaffService() {
       if (role === "collector" && !limits.allowHomeCollection) throw new AppError(400, "Collector logins come with home collection on Pro.");
       // Seats are shared by all of the owner's branches, with any extra or free seats.
       if (role === "collector") await assertSeatFree(clinicId, "collectors");
+      // Solo is one doctor and no reception: growing a team is a plan change, not an extra seat.
+      if (role === "receptionist" && clinic.plan === "solo") throw new AppError(400, "Solo has no reception login. Ask for Starter or Pro in Settings → Plan to add reception.");
       if (role === "receptionist") await assertSeatFree(clinicId, "reception");
       // The same rules as the owner's password: a reception login can see every patient.
       const weak = clinicPasswordError(input.password);

@@ -6,6 +6,8 @@ import { addDays } from "../../lib/dates.ts";
 import { longestCourseDays } from "../../lib/rx-link.ts";
 import { findAppointment } from "../../repositories/appointment.repository.ts";
 import { findDoctor } from "../../repositories/doctor.repository.ts";
+import { findClinicById } from "../../repositories/clinic.repository.ts";
+import { aiStatus } from "../../lib/ai/access.ts";
 import {
   countRxTemplateUse,
   deleteRxTemplate,
@@ -159,7 +161,10 @@ export function createRxTemplateService() {
           if (until >= visit.visitDate) running.push({ item, since: row.visitDate, until, doctorName: row.digitalRx?.doctorName ?? row.doctorName ?? null });
         }
       }
-      return { last, frequent, patterns, usualFollowUpDays: followUpDays, running };
+      // Voice prescription is offered only when the clinic's AI assistant can take it.
+      const clinic = await findClinicById(clinicId);
+      const voiceRx = Boolean(clinic && aiStatus(clinic.ai).ready);
+      return { last, frequent, patterns, usualFollowUpDays: followUpDays, running, voiceRx };
     },
   };
 }

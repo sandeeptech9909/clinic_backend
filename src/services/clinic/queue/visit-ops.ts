@@ -3,7 +3,7 @@ import { type ApptPriority, type PatientVitals, type PaymentMode, type PaymentSt
 import { clinicOf } from "../../../lib/access.ts";
 import { getClinicToday } from "../../../lib/dates.ts";
 import { maskPhone } from "../../../lib/phone.ts";
-import { listClinicAppointments, pageVisitHistory, type VisitHistoryFilter } from "../../../repositories/appointment.repository.ts";
+import { listClinicAppointments, listDayAppointments, pageVisitHistory, type VisitHistoryFilter } from "../../../repositories/appointment.repository.ts";
 import { findClinicById } from "../../../repositories/clinic.repository.ts";
 import { assertClinicStaff, assertDeskPaymentMode, doctorForStaff, type QueueContext } from "./shared.ts";
 
@@ -31,6 +31,11 @@ export function createVisitOps(ctx: QueueContext) {
         paymentStatus?: PaymentStatus;
         paymentMode?: PaymentMode | null;
         vitals?: PatientVitals | null;
+        /**
+         * "See now": the patient walked straight into an empty room. The walk-in is made and the
+         * consultation starts in one step, so a doctor working alone does not queue someone first.
+         */
+        seeNow?: boolean;
       },
     ) {
       // A doctor without reception does this for their own queue; doctorForStaff keeps them to it.
@@ -39,6 +44,12 @@ export function createVisitOps(ctx: QueueContext) {
       const clinic = await findClinicById(clinicId);
       assertDeskPaymentMode(clinic?.plan, clinic?.country, input.paymentStatus, input.paymentMode);
       const today = getClinicToday(clinic?.timezone || "Asia/Kolkata");
+      if (input.seeNow) {
+        // Checked before anything is saved: the room must be free, or the doctor finishes first.
+        const doctorId = await doctorForStaff(staff, input.doctorId);
+        const inRoom = (await listDayAppointments(doctorId, today)).find((row) => row.status === "in_consultation");
+        if (inRoom) throw new AppError(409, `Finish #${inRoom.tokenNo} ${inRoom.patientName} first, or add this patient to the line.`);
+      }
       const computedName =
         input.name?.trim() ||
         `${input.firstName || ""} ${input.lastName || ""}`.trim() ||
@@ -67,6 +78,12 @@ export function createVisitOps(ctx: QueueContext) {
         paymentMode: input.paymentMode,
         vitals: input.vitals,
       });
+      if (input.seeNow) {
+        // The same step the queue uses, so timings, the line and the public page all stay right.
+        const queue = this as unknown as { setStatus(staff: StaffRecord, appointmentId: string, status: "in_consultation"): Promise<unknown> };
+        await queue.setStatus(staff, appointment.id, "in_consultation");
+        return { id: appointment.id, tokenNo: appointment.tokenNo, patientId: appointment.patientId, status: "in_consultation" };
+      }
       return {
         id: appointment.id,
         tokenNo: appointment.tokenNo,

@@ -25,7 +25,7 @@ export function registerOrgRoutes(app: AppInstance, controller: OrgController) {
           200: z.object({
             orgId: z.string(),
             maxBranches: z.number(),
-            plan: z.enum(["starter", "pro", "enterprise"]),
+            plan: z.enum(["solo", "starter", "pro", "enterprise"]),
             activeClinicId: z.string(),
             canAdd: z.boolean(),
             branches: z.array(branchSchema),

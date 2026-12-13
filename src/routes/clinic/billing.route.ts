@@ -19,7 +19,7 @@ export function registerBillingRoutes(app: AppInstance, controller: BillingContr
     "/billing/subscribe",
     {
       schema: {
-        body: z.object({ plan: z.enum(["starter", "pro", "enterprise"]) }),
+        body: z.object({ plan: z.enum(["solo", "starter", "pro", "enterprise"]) }),
         response: { 200: settingsResponseSchema },
       },
     },
@@ -34,7 +34,7 @@ export function registerBillingRoutes(app: AppInstance, controller: BillingContr
     {
       schema: {
         body: z.object({
-          plan: z.enum(["starter", "pro", "enterprise"]),
+          plan: z.enum(["solo", "starter", "pro", "enterprise"]),
           months: z.union([z.literal(1), z.literal(12)]),
           returnTo: z.enum(["onboarding", "login"]).optional(),
         }),
@@ -50,7 +50,7 @@ export function registerBillingRoutes(app: AppInstance, controller: BillingContr
   const seatCounts = z.object({ doctors: z.number(), reception: z.number(), collectors: z.number(), branches: z.number() });
   const seatSummarySchema = z.object({
     kind: z.enum(["clinic", "lab", "dental_lab"]),
-    plan: z.enum(["starter", "pro", "enterprise"]),
+    plan: z.enum(["solo", "starter", "pro", "enterprise"]),
     months: z.union([z.literal(1), z.literal(12)]),
     kinds: z.array(z.enum(["doctors", "reception", "collectors", "branches"])),
     planSeats: seatCounts,

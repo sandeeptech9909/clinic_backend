@@ -1,5 +1,5 @@
 import type { StaffRecord } from "../../domain.ts";
-import type { PricingRecord } from "../../repositories/pricing.repository.ts";
+import type { PlansInput, PricingRecord } from "../../repositories/pricing.repository.ts";
 import type { createPricingService } from "../../services/pricing/pricing.service.ts";
 
 type PricingService = ReturnType<typeof createPricingService>;
@@ -11,8 +11,8 @@ export function createAdminPricingController(pricing: PricingService, actor: Act
     update: async (
       header: string | undefined,
       body: {
-        plans: PricingRecord["plans"];
-        labPlans?: PricingRecord["plans"];
+        plans: PlansInput;
+        labPlans?: PlansInput;
         packs: PricingRecord["packs"];
         marketingCredits: number;
         extraSeats?: PricingRecord["extraSeats"];

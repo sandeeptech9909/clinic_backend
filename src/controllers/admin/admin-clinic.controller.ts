@@ -21,7 +21,7 @@ export function createAdminClinicController(adminClinic: AdminClinicService, act
         address: string | null;
         location?: { addressLine: string; city: string; state: string; pincode: string };
         phone: string | null;
-        plan?: "starter" | "pro" | "enterprise";
+        plan?: "solo" | "starter" | "pro" | "enterprise";
         billingMonths?: 1 | 12;
         startProTrial?: boolean;
         kind?: "clinic" | "dental_lab";
@@ -59,7 +59,7 @@ export function createAdminClinicController(adminClinic: AdminClinicService, act
         location?: { addressLine: string; city: string; state: string; pincode: string };
         phone: string | null;
         turnAlertAhead: number;
-        plan?: "starter" | "pro" | "enterprise";
+        plan?: "solo" | "starter" | "pro" | "enterprise";
         status?: "active" | "inactive" | "suspended";
         statusReason?: string | null;
         billingMonths?: 1 | 12;
@@ -85,7 +85,7 @@ export function createAdminClinicController(adminClinic: AdminClinicService, act
     approvePlan: async (
       header: string | undefined,
       clinicId: string,
-      body: { plan: "starter" | "pro" | "enterprise"; billingMonths: 1 | 12 },
+      body: { plan: "solo" | "starter" | "pro" | "enterprise"; billingMonths: 1 | 12 },
     ) => adminClinic.approvePlan(await actor(header), clinicId, body),
     approveAccess: async (header: string | undefined, clinicId: string) =>
       adminClinic.approveAccess(await actor(header), clinicId),

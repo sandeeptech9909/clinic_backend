@@ -12,6 +12,7 @@ import { findPatient } from "../../repositories/patient.repository.ts";
 import { recordPatientView } from "./patient-privacy.service.ts";
 import { listDoseAnswers } from "../../repositories/recall.repository.ts";
 import { listLabReports } from "../../repositories/lab-report.repository.ts";
+import { LAB_TREND_TESTS, labNumber, labTrendKey, type LabTrendKey } from "../../lib/lab-trends.ts";
 
 type Point = { at: string; value: number; value2: number | null; source: "visit" | "home" };
 type TrendKind = "bp" | "sugar" | "weight" | "pulse";
@@ -129,12 +130,47 @@ export function createPatientBriefService() {
         due.push(`Follow-up was due ${label(addDays(missedFollowUp.visitDate, missedFollowUp.rx!.followUpDays!))}, came late`);
       }
 
+      const labReports = (await listLabReports(clinicId, patient.id)).filter((report) => report.status === "read");
+      // Key lab values across every read report, oldest first: HbA1c, creatinine, lipids, fasting
+      // sugar, TSH, haemoglobin. One value per test per report date; a changed unit starts no line.
+      const labSeries = new Map<LabTrendKey, Array<{ at: string; value: number; raw: string; unit: string | null; flag: string }>>();
+      for (const report of labReports) {
+        const at = report.reportDate ?? report.uploadedAt.slice(0, 10);
+        for (const row of report.results) {
+          const key = labTrendKey(row.test);
+          const value = key ? labNumber(row.value) : null;
+          if (!key || value === null) continue;
+          const list = labSeries.get(key) ?? [];
+          if (list.some((point) => point.at === at)) continue;
+          list.push({ at, value, raw: row.value, unit: row.unit, flag: row.flag });
+          labSeries.set(key, list);
+        }
+      }
+      const labTrends = LAB_TREND_TESTS.flatMap(({ key, label: name }) => {
+        const all = (labSeries.get(key) ?? []).sort((a, b) => a.at.localeCompare(b.at));
+        const latest = all.at(-1);
+        if (!latest) return [];
+        // Points in another unit than the latest (mmol/L against mg/dL) would draw a false line.
+        const points = all.filter((point) => (point.unit ?? "").toLowerCase() === (latest.unit ?? "").toLowerCase()).slice(-TREND_POINTS);
+        return [{
+          key,
+          name,
+          latest: latest.raw,
+          unit: latest.unit,
+          at: latest.at,
+          flag: (latest.flag === "high" || latest.flag === "low" ? latest.flag : "normal") as "high" | "low" | "normal",
+          direction: direction(points.map((point) => ({ at: point.at, value: point.value, value2: null, source: "visit" as const }))),
+          points: points.map(({ at, value }) => ({ at, value })),
+        }];
+      });
+
       // Out-of-range values from lab reports of the last six months, newest first (AI-read: check the file).
-      const labFlags = (await listLabReports(clinicId, patient.id))
-        .filter((report) => report.status === "read" && (report.reportDate ?? report.uploadedAt.slice(0, 10)) >= addDays(today, -180))
+      const labFlags = labReports
+        .filter((report) => (report.reportDate ?? report.uploadedAt.slice(0, 10)) >= addDays(today, -180))
         .flatMap((report) =>
           report.results
-            .filter((row) => row.flag === "high" || row.flag === "low")
+            // Tests that have their own trend line are shown there, not twice.
+            .filter((row) => (row.flag === "high" || row.flag === "low") && !labTrendKey(row.test))
             .map((row) => ({ test: row.test, value: row.value, unit: row.unit, flag: row.flag as "high" | "low", date: report.reportDate ?? report.uploadedAt.slice(0, 10) })),
         )
         .filter((row, index, all) => all.findIndex((other) => other.test.toLowerCase() === row.test.toLowerCase()) === index)
@@ -162,6 +198,7 @@ export function createPatientBriefService() {
         due,
         adherence,
         labFlags,
+        labTrends,
       };
     },
   };

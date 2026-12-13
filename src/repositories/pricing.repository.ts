@@ -12,6 +12,9 @@ export type PlanPrice = {
   branches?: number;
 };
 
+/** Plan prices as an admin sends them: a screen from before Solo may leave Solo out. */
+export type PlansInput = Omit<Record<ClinicPlan, PlanPrice>, "solo"> & { solo?: PlanPrice };
+
 export type PricingRecord = {
   plans: Record<ClinicPlan, PlanPrice>;
   /** A diagnostic lab's own prices for the same three plans. Missing: the clinic prices. */

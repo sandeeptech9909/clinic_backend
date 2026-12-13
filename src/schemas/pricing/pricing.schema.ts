@@ -27,9 +27,9 @@ const extraSeatsSchema = z.object({ clinic: extraSeatRow, lab: extraSeatRow });
 const metaAlertsSchema = z.object({ firstInr: z.number().int().min(0).max(1_00_000), lastInr: z.number().int().min(0).max(1_00_000) });
 
 export const pricingUpdateSchema = z.object({
-  plans: z.object({ starter: planRow, pro: planRow, enterprise: planRow }),
+  plans: z.object({ solo: planRow.optional(), starter: planRow, pro: planRow, enterprise: planRow }),
   /** A diagnostic lab's prices for the same plans. Left out: they stay as they are. */
-  labPlans: z.object({ starter: planRow, pro: planRow, enterprise: planRow }).optional(),
+  labPlans: z.object({ solo: planRow.optional(), starter: planRow, pro: planRow, enterprise: planRow }).optional(),
   packs: z.array(packRow).length(3),
   marketingCredits: z.number().int().min(1).max(50),
   /** Price of one seat more than the plan, per month. Left out: unchanged. */
@@ -41,8 +41,8 @@ export const pricingUpdateSchema = z.object({
 const publicPlan = planRow.extend({ annualMonthly: z.number(), save: z.number() });
 
 export const publicPricingSchema = z.object({
-  plans: z.object({ starter: publicPlan, pro: publicPlan, enterprise: publicPlan }),
-  labPlans: z.object({ starter: publicPlan, pro: publicPlan, enterprise: publicPlan }),
+  plans: z.object({ solo: publicPlan, starter: publicPlan, pro: publicPlan, enterprise: publicPlan }),
+  labPlans: z.object({ solo: publicPlan, starter: publicPlan, pro: publicPlan, enterprise: publicPlan }),
   packs: z.array(packRow),
   marketingCredits: z.number(),
   extraSeats: extraSeatsSchema,

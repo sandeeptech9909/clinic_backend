@@ -2,6 +2,7 @@ import { cachedRead } from "../../../lib/sync-cache.ts";
 import { transaction } from "../../../db/database.ts";
 import { type ApptPriority, type ApptStatus, type PatientVitals, type StaffRecord, doctorNameWithoutTitle } from "../../../domain.ts";
 import { clinicOf } from "../../../lib/access.ts";
+import { runsDeskAlone } from "../auth.service.ts";
 import { AppError } from "../../../lib/errors.ts";
 import { assertActiveSubscription } from "../../../lib/subscription.ts";
 import { addDays, formatClinicDate, getClinicToday, isValidIsoDate, weekdayOf } from "../../../lib/dates.ts";
@@ -517,7 +518,11 @@ export function createQueueOps(ctx: QueueContext) {
       // Next is the first patient who can be seen now: checked in, or due. A timed appointment later
       // in the day is not called early just because the room is free.
       const line = orderedActive(await listDayAppointments(scoped, today), clock);
-      const next = line.find((row) => callableNow(row, clock));
+      const callable = line.filter((row) => callableNow(row, clock));
+      // A doctor working alone has nobody to fetch a patient from outside: someone already in the
+      // waiting room goes first, and a booked patient not here yet keeps their place for later.
+      const solo = clinic ? await runsDeskAlone(clinic.id) : false;
+      const next = (solo ? callable.find((row) => row.status === "arrived") : undefined) ?? callable[0];
       if (!next) {
         // Nobody can be seen now. Say when the next booked patient is due, so the doctor knows why.
         const upcoming = line.find((row) => row.status === "booked" && !row.isHold && slotState(row, clock) === "early");

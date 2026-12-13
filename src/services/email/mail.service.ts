@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
+import { PLAN_LIMITS } from "../../domain.ts";
 import type { ClinicRecord } from "../../repositories/clinic.repository.ts";
 import {
   claimDueFailedEmail,
@@ -622,10 +623,10 @@ export async function sendClinicOpenedEmail(input: {
   to: string;
   clinicName: string;
   slug: string;
-  plan: "starter" | "pro" | "enterprise";
+  plan: "solo" | "starter" | "pro" | "enterprise";
   loginUrl: string;
 }): Promise<boolean> {
-  const label = input.plan === "enterprise" ? "Enterprise" : input.plan === "starter" ? "Starter" : "Pro";
+  const label = PLAN_LIMITS[input.plan].label;
   const subject = `${singleLine(input.clinicName)} is on ${label}`;
   const text = `${input.clinicName} is on the ${label} plan. Booking code: BOOK ${input.slug}. Desk: ${input.loginUrl}`;
   const html = `<p><strong>${escapeHtml(input.clinicName)}</strong> is on the <strong>${label}</strong> plan.</p><p>Booking code: <strong>BOOK ${escapeHtml(input.slug)}</strong></p><p><a href="${escapeHtml(input.loginUrl)}">Open the clinic desk</a></p>`;
@@ -653,13 +654,13 @@ export async function sendNewClinicSignupOpsEmail(input: {
   ownerName: string;
   ownerEmail: string;
   phone: string;
-  plan: "starter" | "pro" | "enterprise";
+  plan: "solo" | "starter" | "pro" | "enterprise";
   status: "pro_trial_started" | "plan_requested" | "paid_online";
   /** The desk is still locked until ClinicTurn admin presses Approve (self-serve signup). */
   needsApproval?: boolean;
   adminUrl: string;
 }): Promise<boolean> {
-  const label = input.plan === "enterprise" ? "Enterprise" : input.plan === "starter" ? "Starter" : "Pro";
+  const label = PLAN_LIMITS[input.plan].label;
   const needsApproval = input.needsApproval === true && input.status !== "paid_online";
   const statusLine =
     input.status === "pro_trial_started"

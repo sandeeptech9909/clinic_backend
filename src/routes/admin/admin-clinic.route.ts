@@ -44,7 +44,7 @@ export function registerAdminClinicRoutes(app: AppInstance, controller: AdminCli
             .object({ addressLine: z.string().max(200), city: z.string().max(80), state: z.string().max(80), pincode: z.string().max(10) })
             .optional(),
           phone: z.string().max(32).nullable(),
-          plan: z.enum(["starter", "pro", "enterprise"]).optional(),
+          plan: z.enum(["solo", "starter", "pro", "enterprise"]).optional(),
           billingMonths: z.union([z.literal(1), z.literal(12)]).optional(),
           startProTrial: z.boolean().optional(),
           /** A dental lab (dental art): one plan, a 10-day trial, free months, or a paid period. */
@@ -142,7 +142,7 @@ export function registerAdminClinicRoutes(app: AppInstance, controller: AdminCli
             .optional(),
           phone: z.string().max(32).nullable(),
           turnAlertAhead: z.number().int().min(1).max(5),
-          plan: z.enum(["starter", "pro", "enterprise"]).optional(),
+          plan: z.enum(["solo", "starter", "pro", "enterprise"]).optional(),
           status: z.enum(["active", "inactive", "suspended"]).optional(),
           statusReason: z.string().max(300).nullable().optional(),
           billingMonths: z.union([z.literal(1), z.literal(12)]).optional(),
@@ -189,7 +189,7 @@ export function registerAdminClinicRoutes(app: AppInstance, controller: AdminCli
       schema: {
         params: z.object({ clinicId: z.string().uuid() }),
         body: z.object({
-          plan: z.enum(["starter", "pro", "enterprise"]),
+          plan: z.enum(["solo", "starter", "pro", "enterprise"]),
           billingMonths: z.union([z.literal(1), z.literal(12)]),
         }),
         response: { 200: adminClinicResponseSchema },

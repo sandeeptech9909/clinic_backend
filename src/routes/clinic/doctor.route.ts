@@ -49,9 +49,12 @@ export function registerDoctorRoutes(app: AppInstance, controller: DoctorControl
     "/doctors",
     {
       schema: {
-        body: z.object({
+        body: z
+          .object({
           name: z.string().trim().min(2).max(120),
-          email: z.string().max(254).pipe(z.email()),
+          // The doctor's own login email; left out when the owner adds themself (`self`).
+          email: z.string().max(254).pipe(z.email()).nullable().optional(),
+          self: z.boolean().optional(),
           specialty: z.string().max(120).nullable(),
           avgConsultMinutes: z.number().int().min(1).max(240),
           whatsappPhone: z.string().max(32).nullable().optional(),
@@ -63,13 +66,15 @@ export function registerDoctorRoutes(app: AppInstance, controller: DoctorControl
           roomNumber: z.string().max(32).nullable().optional(),
           bio: z.string().max(1000).nullable().optional(),
           photoUrl: optionalHttpUrl.nullable().optional(),
-        }),
+          })
+          .refine((body) => body.self === true || Boolean(body.email), { message: "Enter the doctor's email", path: ["email"] }),
         response: {
           200: z.object({
             id: z.string(),
             loginEmail: z.string(),
             passwordSent: z.boolean(),
-            temporaryPassword: z.string().min(1),
+            // Null when the owner added themself: no new login, so no password.
+            temporaryPassword: z.string().min(1).nullable(),
           }),
         },
       },

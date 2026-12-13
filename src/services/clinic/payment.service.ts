@@ -9,6 +9,7 @@ import { findClinicById, type ClinicRecord } from "../../repositories/clinic.rep
 import { claimPaymentPaid, findPayment, createPaymentIntent, bindPaymentIntent, findPaymentIntent, markPaymentMismatch } from "../../repositories/payment.repository.ts";
 import { addCredits } from "../../repositories/credit.repository.ts";
 import { activatePaidPlan } from "./plan-activation.ts";
+import { assertPlanFitsClinic } from "./plan-fit.ts";
 
 const LINK_LIFETIME_SECONDS = 7 * 24 * 60 * 60;
 
@@ -163,6 +164,8 @@ export function createPaymentService() {
       if (staff.role !== "owner") throw new AppError(403, "Only the clinic owner can pay for a plan");
       const clinic = await findClinicById(clinicOf(staff));
       if (!clinic) throw new AppError(404, "Clinic not found");
+      // The same rules as asking for a plan: Solo only for one doctor alone, never for a lab.
+      await assertPlanFitsClinic(clinic, plan);
       return { url: await createPaymentLink(clinic, plan, months, { name: staff.name, email: staff.email }, returnTo) };
     },
 

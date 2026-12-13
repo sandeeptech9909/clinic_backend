@@ -30,12 +30,13 @@ import {
   readPricing,
   readTemplateCategories,
   savePricing,
+  type PlansInput,
   type PricingRecord,
 } from "../../repositories/pricing.repository.ts";
 import { requireSuperadmin } from "../admin/admin-clinic.service.ts";
 import { catalogByName } from "../../whatsapp/template-catalog.ts";
 
-const PLANS: ClinicPlan[] = ["starter", "pro", "enterprise"];
+const PLANS: ClinicPlan[] = ["solo", "starter", "pro", "enterprise"];
 
 /** What Meta charges per delivered message in India, with 18% GST. Used only to show margins. */
 export const META_COST_INR = { utility: 0.136, marketing: 1.02 } as const;
@@ -84,7 +85,7 @@ export function plansFor(pricing: PricingRecord, kind: ClinicKind | null | undef
       collectors: 0,
       branches: 1,
     };
-    return { starter: { ...one }, pro: { ...one }, enterprise: { ...one } } as PricingRecord["plans"];
+    return { solo: { ...one }, starter: { ...one }, pro: { ...one }, enterprise: { ...one } } as PricingRecord["plans"];
   }
   return kind === "lab" && pricing.labPlans ? pricing.labPlans : pricing.plans;
 }
@@ -275,9 +276,9 @@ export function createPricingService() {
 
     async update(
       staff: StaffRecord,
-      input: {
-        plans: PricingRecord["plans"];
-        labPlans?: PricingRecord["plans"];
+      sent: {
+        plans: PlansInput;
+        labPlans?: PlansInput;
         packs: PricingRecord["packs"];
         marketingCredits: number;
         extraSeats?: PricingRecord["extraSeats"];
@@ -286,6 +287,14 @@ export function createPricingService() {
     ) {
       requireSuperadmin(staff);
       const current = await currentPricing();
+      // An admin screen from before Solo sends no Solo row: it keeps the stored one.
+      let input = {
+        ...sent,
+        plans: { ...sent.plans, solo: sent.plans.solo ?? current.plans.solo } as PricingRecord["plans"],
+        labPlans: sent.labPlans
+          ? ({ ...sent.labPlans, solo: sent.labPlans.solo ?? current.labPlans?.solo ?? current.plans.solo } as PricingRecord["plans"])
+          : undefined,
+      };
       for (const [who, prices] of Object.entries(input.extraSeats ?? {})) {
         for (const [seat, price] of Object.entries(prices)) {
           if (!Number.isInteger(price) || price < 0) throw new AppError(400, `Enter a whole rupee price for an extra ${who} ${seat}`);
@@ -306,6 +315,9 @@ export function createPricingService() {
         }
         if (list.starter.monthly > list.pro.monthly || list.pro.monthly > list.enterprise.monthly) {
           throw new AppError(400, `${who === "lab" ? "Lab plans" : "Plans"} must cost more as they grow: Starter ≤ Pro ≤ Enterprise`);
+        }
+        if (who === "clinic" && list.solo && list.solo.monthly > list.starter.monthly) {
+          throw new AppError(400, "Solo must not cost more than Starter");
         }
       }
       if (!input.labPlans) input = { ...input, labPlans: (await currentPricing()).labPlans };

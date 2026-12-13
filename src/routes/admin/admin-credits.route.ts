@@ -36,7 +36,7 @@ export function registerAdminCreditsRoutes(app: AppInstance, controller: AdminCr
   });
   const seatsResponse = z.object({
     kind: z.enum(["clinic", "lab"]),
-    plan: z.enum(["starter", "pro", "enterprise"]),
+    plan: z.enum(["solo", "starter", "pro", "enterprise"]),
     planSeats: seatsShape,
     overrides: z.object({
       doctors: z.number().nullable(),

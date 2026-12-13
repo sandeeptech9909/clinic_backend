@@ -20,7 +20,7 @@ export const adminClinicSchema = z.object({
   pincode: z.string().nullable().optional(),
   phone: z.string().nullable(),
   turnAlertAhead: z.number(),
-  plan: z.enum(["starter", "pro", "enterprise"]).default("starter"),
+  plan: z.enum(["solo", "starter", "pro", "enterprise"]).default("starter"),
   status: z.enum(["active", "inactive", "suspended"]).default("active"),
   statusReason: z.string().nullable().optional(),
   whatsappChannelType: z.enum(["shared", "dedicated"]).default("shared"),
@@ -58,7 +58,7 @@ export const adminClinicSchema = z.object({
   planDaysRemaining: z.number().nullable().optional(),
   planRequest: z
     .object({
-      plan: z.enum(["starter", "pro", "enterprise"]),
+      plan: z.enum(["solo", "starter", "pro", "enterprise"]),
       requestedAt: z.string(),
       requestedByName: z.string(),
       requestedByEmail: z.string().optional(),
@@ -132,7 +132,7 @@ export const adminDoctorListItemSchema = z.object({
   /** When the doctor was added; null for older rows. */
   createdAt: z.string().nullable().default(null),
   clinicSlug: z.string(),
-  clinicPlan: z.enum(["starter", "pro", "enterprise"]).default("starter"),
+  clinicPlan: z.enum(["solo", "starter", "pro", "enterprise"]).default("starter"),
   clinicCountry: z.enum(["IN"]).default("IN"),
   clinicCurrencySymbol: z.string().default("₹"),
   name: z.string(),
@@ -185,7 +185,7 @@ export const adminStaffResponseSchema = z.object({
       clinicName: z.string(),
       clinicSlug: z.string(),
       clinicKind: z.enum(["clinic", "lab", "dental_lab"]),
-      clinicPlan: z.enum(["starter", "pro", "enterprise"]),
+      clinicPlan: z.enum(["solo", "starter", "pro", "enterprise"]),
       passwordSet: z.boolean(),
       deletedAt: z.string().nullable(),
       createdAt: z.string().nullable(),

@@ -102,6 +102,8 @@ export async function quoteSeatChange(primary: ClinicRecord, wanted: Partial<Sea
     if (value === undefined) continue;
     if (!Number.isInteger(value) || value < 0 || value > 500) throw new AppError(400, "Enter a whole number of seats");
     if (!allowed.has(key) && value > 0) throw new AppError(400, kind === "lab" ? "A lab has no doctor seats" : "Collector seats are for labs");
+    // Solo stays one doctor alone: a bigger team is Starter or Pro, through Settings → Plan.
+    if (primary.plan === "solo" && value > 0) throw new AppError(400, "Solo is one doctor working alone. Ask for Starter or Pro in Settings → Plan to grow the team.");
     next[key] = value;
   }
   // Fewer seats only once fewer are in use: nobody is switched off by a seat change.

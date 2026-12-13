@@ -1,0 +1,74 @@
+name: Deploy to AWS
+
+# Runs after CI passes on main: copies the API to the AWS EC2 server and rebuilds only the api service.
+# Needs repo secrets AWS_HOST (the server's Elastic IP) and AWS_SSH_KEY (the server's private key, .pem).
+# Skips quietly until AWS_HOST is set.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-aws
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      HOST: ${{ secrets.AWS_HOST }}
+    steps:
+      - name: Check server is configured
+        id: cfg
+        run: |
+          if [ -z "$HOST" ]; then echo "AWS_HOST not set, skipping deploy"; echo "skip=1" >> "$GITHUB_OUTPUT"; fi
+
+      - uses: actions/checkout@v4
+        if: steps.cfg.outputs.skip != '1'
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+      - name: SSH key
+        if: steps.cfg.outputs.skip != '1'
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "${{ secrets.AWS_SSH_KEY }}" > ~/.ssh/deploy
+          chmod 600 ~/.ssh/deploy
+          ssh-keyscan -H "$HOST" >> ~/.ssh/known_hosts 2>/dev/null
+
+      - name: Copy code
+        if: steps.cfg.outputs.skip != '1'
+        run: |
+          rsync -az --delete -e "ssh -i ~/.ssh/deploy" \
+            --exclude node_modules --exclude .git --exclude /data \
+            --exclude coverage --exclude test-results \
+            --exclude '.env' --exclude '.env.*' --exclude '*.log' \
+            ./ "ubuntu@$HOST:/opt/clinicturn/clinic_backend/"
+
+      - name: Rebuild and restart api
+        if: steps.cfg.outputs.skip != '1'
+        run: |
+          ssh -i ~/.ssh/deploy "ubuntu@$HOST" '
+            set -e
+            cd /opt/clinicturn/deploy/aws
+            docker compose up -d --build api
+            docker image prune -f >/dev/null
+            docker compose ps api'
+
+      - name: Health check
+        if: steps.cfg.outputs.skip != '1'
+        run: |
+          for i in $(seq 1 20); do
+            if ssh -i ~/.ssh/deploy "ubuntu@$HOST" 'docker compose -f /opt/clinicturn/deploy/aws/docker-compose.yml exec -T api node -e "fetch(\"http://localhost:3010/health\").then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"'; then
+              echo "api healthy"; exit 0
+            fi
+            sleep 6
+          done
+          echo "api did not answer /health"; exit 1

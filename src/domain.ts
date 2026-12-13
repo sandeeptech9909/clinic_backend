@@ -131,7 +131,14 @@ export type ClinicStatus = "active" | "inactive" | "suspended";
  * that makes crowns, bridges and dentures for clinics. A dental lab is created only by ClinicTurn admin.
  */
 export type ClinicKind = "clinic" | "lab" | "dental_lab";
-export type ClinicPlan = "starter" | "pro" | "enterprise";
+/**
+ * Every clinic plan, cheapest first. Solo is one doctor who is also the owner, with no reception:
+ * the patients' WhatsApp line runs the queue. Labs and dental labs never use Solo.
+ */
+export const CLINIC_PLANS = ["solo", "starter", "pro", "enterprise"] as const;
+export type ClinicPlan = (typeof CLINIC_PLANS)[number];
+/** Plans a diagnostic lab can be on (Solo is for one doctor working alone). */
+export const LAB_PLANS = ["solo", "starter", "pro", "enterprise"] as const satisfies readonly ClinicPlan[];
 export type ClinicSubscriptionStatus = "trialing" | "active" | "past_due" | "cancelled";
 
 export type PlanLimits = {
@@ -173,6 +180,7 @@ export type PlanLimits = {
 
 /** Default monthly prices. The live prices are in the pricing store (Admin → Pricing). */
 export const PLAN_PRICES: Record<ClinicPlan, { INR: number }> = {
+  solo: { INR: 999 },
   starter: { INR: 1999 },
   pro: { INR: 4499 },
   enterprise: { INR: 9999 },
@@ -180,6 +188,8 @@ export const PLAN_PRICES: Record<ClinicPlan, { INR: number }> = {
 
 /** A lab's default monthly prices (Admin → Pricing can change them). */
 export const LAB_PLAN_PRICES: Record<ClinicPlan, { INR: number }> = {
+  // Never sold to a lab (LAB_PLANS); kept so every plan has a price.
+  solo: { INR: 999 },
   starter: { INR: 999 },
   pro: { INR: 2999 },
   enterprise: { INR: 5999 },
@@ -187,6 +197,7 @@ export const LAB_PLAN_PRICES: Record<ClinicPlan, { INR: number }> = {
 
 /** A lab's default yearly totals: two months free. */
 export const LAB_PLAN_ANNUAL_PRICES: Record<ClinicPlan, { INR: number }> = {
+  solo: { INR: 9990 },
   starter: { INR: 9990 },
   pro: { INR: 29990 },
   enterprise: { INR: 59990 },
@@ -221,6 +232,31 @@ export type SeatCounts = { doctors: number; reception: number; collectors: numbe
 export const META_BALANCE_ALERTS = { firstInr: 100, lastInr: 10 } as const;
 
 export const PLAN_LIMITS: Record<ClinicPlan, PlanLimits> = {
+  // One doctor who is also the owner. No reception logins: patients check in on WhatsApp and the
+  // doctor taps Next. Reminders and the live queue are on; extras wait for an upgrade.
+  solo: {
+    label: "Solo",
+    maxDoctors: 1,
+    monthlyMessageCredits: 300,
+    allowDedicatedWhatsApp: false,
+    allowTvDisplay: false,
+    allowGoogleReview: false,
+    allowDigitalRx: true,
+    allowDeskUpi: true,
+    allowDeskCard: false,
+    allowPrioritySupport: false,
+    allowStaffInbox: false,
+    allowReceptionistLogins: false,
+    allowOwnWhatsAppNumber: false,
+    allowAdvancedAutomation: false,
+    allowChooseAutomation: false,
+    allowReports: false,
+    allowReportsCsv: false,
+    allowHomeCollection: false,
+    maxReceptionists: 0,
+    maxCollectors: 0,
+    maxBranches: 1,
+  },
   starter: {
     label: "Starter",
     maxDoctors: 1,
@@ -300,6 +336,8 @@ export const PLAN_LIMITS: Record<ClinicPlan, PlanLimits> = {
  * and, from Pro, home-sample collectors. Features a lab shares with a clinic come from PLAN_LIMITS.
  */
 export const LAB_PLAN_LIMITS: Record<ClinicPlan, PlanLimits> = {
+  // Never sold to a lab (LAB_PLANS); a lab that somehow has it gets Starter's limits.
+  solo: { ...PLAN_LIMITS.starter, maxReceptionists: 1, maxCollectors: 1, maxBranches: 1, allowHomeCollection: true },
   // Even a small lab collects samples at home, so Starter has one collector.
   starter: { ...PLAN_LIMITS.starter, maxReceptionists: 1, maxCollectors: 1, maxBranches: 1, allowHomeCollection: true },
   pro: { ...PLAN_LIMITS.pro, maxReceptionists: 2, maxCollectors: 3, maxBranches: 2 },
@@ -398,6 +436,7 @@ function definedOnly(overrides: ClinicSeatOverrides | null | undefined): Partial
 
 /** Default yearly totals. The live prices are in the pricing store (Admin → Pricing). */
 export const PLAN_ANNUAL_PRICES: Record<ClinicPlan, { INR: number }> = {
+  solo: { INR: 9990 },
   starter: { INR: 19990 },
   pro: { INR: 44990 },
   enterprise: { INR: 99990 },

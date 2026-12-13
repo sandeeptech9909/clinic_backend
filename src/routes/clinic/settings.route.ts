@@ -105,7 +105,7 @@ export function registerSettingsRoutes(app: AppInstance, controller: SettingsCon
     "/settings/plan-request",
     {
       schema: {
-        body: z.object({ plan: z.enum(["starter", "pro", "enterprise"]) }),
+        body: z.object({ plan: z.enum(["solo", "starter", "pro", "enterprise"]) }),
         response: { 200: settingsResponseSchema },
       },
     },
@@ -116,7 +116,7 @@ export function registerSettingsRoutes(app: AppInstance, controller: SettingsCon
     "/settings/choose-plan",
     {
       schema: {
-        body: z.object({ plan: z.enum(["starter", "pro", "enterprise"]) }),
+        body: z.object({ plan: z.enum(["solo", "starter", "pro", "enterprise"]) }),
         response: { 200: settingsResponseSchema },
       },
     },

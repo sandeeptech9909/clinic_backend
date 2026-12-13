@@ -367,7 +367,7 @@ export function createAdminClinicService(doctors?: ReturnType<typeof createDocto
         location?: ClinicLocationInput;
         phone: string | null;
         turnAlertAhead: number;
-        plan?: "starter" | "pro" | "enterprise";
+        plan?: "solo" | "starter" | "pro" | "enterprise";
         status?: ClinicStatus;
         statusReason?: string | null;
         /** Required when changing plan or renewing — 1 month or 12 months. */
@@ -660,6 +660,10 @@ export function createAdminClinicService(doctors?: ReturnType<typeof createDocto
     ) {
       // Its callers check too, but this opens a paid plan, so it must not rely on them.
       requireSuperadmin(staff);
+      if (plan === "solo") {
+        const target = await findClinicById(clinicId);
+        if (target?.kind === "lab" || target?.kind === "dental_lab") throw new AppError(400, "Solo is for a doctor working alone. A lab needs Starter, Pro or Enterprise.");
+      }
       await applyPaidPlan(clinicId, plan, billingMonths, askedBy);
       return this.clinic(staff, clinicId);
     },
@@ -821,7 +825,7 @@ export function createAdminClinicService(doctors?: ReturnType<typeof createDocto
         /** Structured address; when sent it is checked and becomes `address`. */
         location?: ClinicLocationInput;
         phone: string | null;
-        plan?: "starter" | "pro" | "enterprise";
+        plan?: "solo" | "starter" | "pro" | "enterprise";
         /** Required for Starter/Enterprise (and paid Pro). Omit only to start a Pro trial. */
         billingMonths?: BillingPeriodMonths;
         startProTrial?: boolean;

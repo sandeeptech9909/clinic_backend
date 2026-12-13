@@ -18,6 +18,15 @@ export function clinicBookingLink(clinic: ClinicRecord): string {
   return `https://wa.me/${digits}?text=${encodeURIComponent(`BOOK ${clinic.slug}`)}`;
 }
 
+/**
+ * WhatsApp link for the waiting-room QR: "HERE clinic-code" marks today's visit as arrived, or
+ * books one for someone who walked in. On the clinic's own line the code is not needed, but it
+ * still routes there, so the same text works on both.
+ */
+export function clinicCheckInLink(clinic: ClinicRecord): string {
+  return `https://wa.me/${clinicBookingWhatsAppDigits(clinic)}?text=${encodeURIComponent(`HERE ${clinic.slug}`)}`;
+}
+
 /** True when Meta's display number is the platform shared line (not a clinic's own number). */
 export function isSharedWhatsAppDisplay(displayPhoneNumber: string | undefined): boolean {
   const shared = (process.env.WHATSAPP_SHARED_PHONE || "").replace(/\D/g, "");

@@ -42,6 +42,7 @@ export function createQueueController(queue: QueueService, booking: BookingServi
         paymentStatus?: PaymentStatus;
         paymentMode?: PaymentMode | null;
         vitals?: PatientVitals | null;
+        seeNow?: boolean;
       },
     ) => queue.walkIn(await actor(header), body),
     remindNext: async (header: string | undefined, appointmentId: string) => queue.remindNext(await actor(header), appointmentId),

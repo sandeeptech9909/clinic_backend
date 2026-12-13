@@ -102,7 +102,10 @@ describe("AI inbox sorting and lab report reading", () => {
     const file = await labs.file(staff("doctor", clinicId), patientId, stored.id);
     assert.equal(file.data.toString(), "%PDF-1.4 sample lab report");
     const brief = await createPatientBriefService().brief(staff("doctor", clinicId), patientId);
-    assert.deepEqual(brief.labFlags.map((row) => row.test), ["HbA1c", "Fasting Blood Sugar"]);
+    // Followed tests show as trend lines; they are not listed again as loose flags.
+    assert.deepEqual(brief.labTrends.map((row) => row.key), ["hba1c", "fbs", "hemoglobin"]);
+    assert.equal(brief.labTrends[0]!.flag, "high");
+    assert.deepEqual(brief.labFlags, []);
 
     await assert.rejects(labs.remove(staff("doctor", clinicId), patientId, stored.id), /owner or reception/);
     assert.deepEqual(await labs.remove(staff("receptionist", clinicId), patientId, stored.id), { ok: true });
