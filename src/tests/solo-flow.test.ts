@@ -53,6 +53,16 @@ describe("solo doctor: one login, the line runs itself", () => {
     assert.equal((await listDoctors(clinicId)).filter((doctor) => doctor.isActive).length, 1);
   });
 
+  test("See now requires a prescriber with desk access before creating a visit", async () => {
+    const actor = await owner();
+    const before = await queue.listAppointments(actor, { visitDate: today });
+    const request = { doctorId: selfId, name: "Demo Walk", phone: "9844400007", age: 41, consent: true, seeNow: true };
+    for (const role of ["receptionist", "doctor"] as const) {
+      await assert.rejects(queue.walkIn({ ...actor, role, permissions: role === "doctor" ? ["queue"] : ["queue", "doctorDesk"] }, request), /Doctor Desk access/);
+    }
+    assert.deepEqual(await queue.listAppointments(actor, { visitDate: today }), before);
+  });
+
   test("Next calls someone already in the waiting room before a booked patient who is not here", async () => {
     const away = await book("Not Here Yet", "+919844400001");
     const here = await book("Already Here", "+919844400002");

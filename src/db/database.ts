@@ -198,8 +198,6 @@ async function ensureIndexes() {
   await collection<Document & { _id: string }>("ai_front_desk").createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 });
   await collection<Document & { _id: string }>("memberships").createIndex({ clinicId: 1, holderPatientId: 1 });
   await collection<Document & { _id: string }>("memberships").createIndex({ clinicId: 1, createdAt: -1 });
-  await collection<Document & { _id: string }>("pharmacy_items").createIndex({ clinicId: 1, nameKey: 1 });
-  await collection<Document & { _id: string }>("pharmacy_moves").createIndex({ clinicId: 1, at: -1 });
   await collection<Document & { _id: string }>("attendance").createIndex({ clinicId: 1, date: 1 });
   // Recall and dose-reminder logs are read per clinic by date range; day close per clinic and day.
   await collection<Document & { _id: string }>("recall_log").createIndex({ clinicId: 1, sentAt: -1 });
@@ -236,6 +234,7 @@ async function ensureIndexes() {
     { unique: true, partialFilterExpression: { deletedAt: null } },
   );
   await collection<Document & { _id: string }>("patients").createIndex({ clinicId: 1, phoneE164: 1 });
+  await collection<Document & { _id: string }>("appointments").createIndex({ caseId: 1 }, { unique: true, sparse: true });
   await collection<Document & { _id: string }>("appointments").createIndex({ doctorId: 1, visitDate: 1, tokenNo: 1 }, { unique: true });
   await collection<Document & { _id: string }>("appointments").createIndex(
     { doctorId: 1, visitDate: 1, patientId: 1 },

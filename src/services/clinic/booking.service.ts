@@ -76,6 +76,7 @@ export type BookingInput = {
    */
   forceNewPatient?: boolean;
   age?: number | null;
+  address?: string | null;
   guardianName?: string | null;
   /** YYYY-MM-DD; when given it decides the age. */
   birthDate?: string | null;
@@ -301,14 +302,8 @@ async function bookInside(notifications: NotificationService, input: BookingInpu
   const now = new Date().toISOString();
   let patientId = existingPatient?.id ?? crypto.randomUUID();
   if (!existingPatient) {
-    // Desk "Book Appointment" (source web) must not invent patient rows — register first, then book.
-    // Walk-in / WhatsApp may still create a patient as part of issuing the visit.
-    if (input.source === "web" && !input.selfBooked) {
-      throw new AppError(
-        400,
-        "Only registered patients can book an appointment. Register the patient first, then book.",
-      );
-    }
+    // Desk / WhatsApp / walk-in may register the patient as part of the booking.
+    // Public self-book without a staff session still creates when selfBooked.
     const inserted = await insertPatientOrFindExisting({
       id: patientId,
       clinicId: input.clinicId,
@@ -319,6 +314,7 @@ async function bookInside(notifications: NotificationService, input: BookingInpu
       phoneE164: phone,
       age,
       guardianName,
+      address: input.address,
       birthDate,
       consentAt: now,
       consentVersion: CONSENT_VERSION,
@@ -348,6 +344,7 @@ async function bookInside(notifications: NotificationService, input: BookingInpu
       gender: input.gender ?? existingPatient.gender,
       age: age ?? existingPatient.age,
       // A new birth date replaces the old; none typed keeps the one on file.
+      ...(input.patientId && !input.selfBooked && input.address !== undefined ? { address: input.address } : {}),
       ...(birthDate ? { birthDate } : {}),
       // Fill a missing guardian from the form; never overwrite one already on file.
       guardianName: existingPatient.guardianName || input.guardianName?.trim() || null,

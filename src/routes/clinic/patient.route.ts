@@ -77,6 +77,16 @@ export function registerPatientRoutes(app: AppInstance, controller: PatientContr
   );
 
   app.patch(
+    "/patients/:patientId/address",
+    { schema: {
+      params: z.object({ patientId: z.string().max(64) }),
+      body: z.object({ address: z.string().trim().max(240).nullable() }),
+      response: { 200: okResponseSchema },
+    } },
+    async request => controller.updateAddress(request.headers.authorization, request.params.patientId, request.body.address),
+  );
+
+  app.patch(
     "/patients/:patientId/recall",
     {
       schema: {

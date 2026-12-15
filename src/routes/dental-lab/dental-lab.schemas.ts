@@ -38,6 +38,7 @@ export const caseBody = z.object({
 export const fileBody = z.object({ fileName: z.string().max(160), data: z.string().max(12 * 1024 * 1024) });
 
 export const paymentBody = z.object({
+  key:z.string().uuid().optional(),
   amount: z.number().positive().max(10_000_000),
   date: isoDate.nullable().optional(),
   mode: z.enum(["cash", "upi", "bank", "cheque", "other"]),

@@ -13,20 +13,18 @@ export const PERMISSIONS = [
   "collections",
   "billing",
   "reports",
-  "pharmacy",
   "packages",
   "plans",
   "feedback",
   "referrals",
   "attendance",
-  /** Orders to the clinic's dental lab, and the lab's bills. */
 ] as const;
 
 export type Permission = (typeof PERMISSIONS)[number];
 
 export const ROLE_DEFAULTS: Record<"receptionist" | "doctor", Permission[]> = {
-  receptionist: ["queue", "patients", "doctorDesk", "messages", "collections", "pharmacy", "packages", "plans", "feedback", "referrals", "attendance"],
-  doctor: ["queue", "patients", "doctorDesk", "billing", "pharmacy", "plans", "feedback", "attendance"],
+  receptionist: ["queue", "patients", "doctorDesk", "messages", "collections", "packages", "plans", "feedback", "referrals", "attendance"],
+  doctor: ["queue", "patients", "doctorDesk", "billing", "plans", "feedback", "attendance"],
 };
 
 export function isPermission(value: string): value is Permission {
@@ -71,7 +69,7 @@ export function hasPermission(staff: AccessStaff, permission: Permission) {
  * Routes not listed (sign-in, the dashboard, sync, own profile) follow the role checks they had.
  */
 const ROUTE_PERMISSIONS: Array<[RegExp, Permission[]]> = [
-  // The doctor's own work on a visit: either permission opens it, since the desk is built on the queue.
+  // Visit actions require Doctor Desk. The queue board below is shared.
   [/^\/appointments\/:[^/]+\/(prescription|rx-help|notes|vitals|video)/, ["doctorDesk"]],
   [/^\/rx-templates/, ["doctorDesk"]],
   [/^\/rx-library/, ["doctorDesk"]],
@@ -90,7 +88,6 @@ const ROUTE_PERMISSIONS: Array<[RegExp, Permission[]]> = [
   [/^\/dashboard\/(day-close|day-expense|due-aging|refunds|patient-dues|settlement|overpays)/, ["collections"]],
   [/^\/billing/, ["billing"]],
   [/^\/(reports|lost-revenue|recall)/, ["reports"]],
-  [/^\/pharmacy/, ["pharmacy"]],
   [/^\/(packages|memberships)/, ["packages"]],
   [/^\/feedback/, ["feedback"]],
   [/^\/referrals/, ["referrals"]],

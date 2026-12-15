@@ -1,3 +1,4 @@
+import {roleOf as dentalRole} from "../dental-lab/production.ts";
 import { effectivePermissions } from "../../lib/permissions.ts";
 import { isSharedWhatsAppPhone, ownLineLive } from "../../lib/whatsapp-line.ts";
 import { signupPhoneRequired, signupPhoneVerified } from "./signup-phone.service.ts";
@@ -379,13 +380,13 @@ export function createAuthService(secret: string) {
     async updateSettings(
       staff: StaffRecord,
       input: {
-        name: string;
-        address: string | null;
+        name?: string;
+        address?: string | null;
         /** Structured address. When sent, it replaces `address` with the one-line form. */
         location?: ClinicLocationInput;
-        phone: string | null;
+        phone?: string | null;
         specialty?: string | null;
-        turnAlertAhead: number;
+        turnAlertAhead?: number;
         googleMapsUrl?: string | null;
         googleReviewUrl?: string | null;
         deskUpiVpa?: string | null;
@@ -434,7 +435,7 @@ export function createAuthService(secret: string) {
       },
     ) {
       if (staff.role !== "owner") throw new AppError(403, "Only the owner can change clinic settings");
-      if (input.turnAlertAhead < 1 || input.turnAlertAhead > 5) {
+      if (input.turnAlertAhead !== undefined && (input.turnAlertAhead < 1 || input.turnAlertAhead > 5)) {
         throw new AppError(400, "Turn alert must be between 1 and 5");
       }
       const clinicId = clinicOf(staff);
@@ -453,12 +454,14 @@ export function createAuthService(secret: string) {
       if (nextPhone && isSharedWhatsAppPhone(nextPhone)) {
         throw new AppError(409, "This is the shared ClinicTurn WhatsApp number. Use the clinic's own number.");
       }
-      const updates: Parameters<typeof updateClinic>[1] = {
-        name: input.name.trim(),
-        turnAlertAhead: input.turnAlertAhead,
-        address: input.address?.trim() || null,
-        phone: nextPhone,
-      };
+      const updates: Parameters<typeof updateClinic>[1] = {};
+      if (input.name !== undefined) updates.name = input.name.trim();
+      if (input.turnAlertAhead !== undefined) updates.turnAlertAhead = input.turnAlertAhead;
+      if (input.phone !== undefined) updates.phone = nextPhone;
+      if (input.address !== undefined) updates.address = input.address?.trim() || null;
+      if (input.address === null && !input.location) {
+        Object.assign(updates, { addressLine: null, city: null, state: null, pincode: null });
+      }
       if (input.location) {
         const location = clinicLocation(input.location);
         Object.assign(updates, {
@@ -481,8 +484,6 @@ export function createAuthService(secret: string) {
       }
       if (input.googleReviewUrl !== undefined) {
         updates.googleReviewUrl = limits.allowGoogleReview ? text(input.googleReviewUrl) : null;
-      } else if (!limits.allowGoogleReview) {
-        updates.googleReviewUrl = null;
       }
       if (input.deskUpiVpa !== undefined) {
         const vpa = text(input.deskUpiVpa);
@@ -490,13 +491,9 @@ export function createAuthService(secret: string) {
           throw new AppError(400, "Enter a valid UPI ID (example: yourclinic@oksbi)");
         }
         updates.deskUpiVpa = limits.allowDeskUpi ? vpa : null;
-      } else if (!limits.allowDeskUpi) {
-        updates.deskUpiVpa = null;
       }
       if (input.webBookingHoldEnabled !== undefined) {
         updates.webBookingHoldEnabled = limits.allowDeskUpi ? Boolean(input.webBookingHoldEnabled) : false;
-      } else if (!limits.allowDeskUpi) {
-        updates.webBookingHoldEnabled = false;
       }
       if (input.gstin !== undefined) {
         const raw = text(input.gstin)?.toUpperCase() ?? null;
@@ -737,57 +734,59 @@ export function createAuthService(secret: string) {
       }
 
       // Dedicated WhatsApp trunk only on Pro / Enterprise.
-      if (limits.allowDedicatedWhatsApp) {
-        if (input.whatsappDisplayPhone !== undefined) {
-          const display = input.whatsappDisplayPhone?.trim()
-            ? toE164(input.whatsappDisplayPhone, targetCountry)
-            : null;
-          if (display && (await isClinicPhoneTaken(display, clinicId))) {
-            throw new AppError(409, "This WhatsApp display number already belongs to another ClinicTurn clinic.");
-          }
-          if (display && isSharedWhatsAppPhone(display)) {
-            throw new AppError(409, "This is the shared ClinicTurn WhatsApp number. Use the clinic's own number.");
-          }
-          updates.whatsappDisplayPhone = display;
-        }
-        if (input.whatsappPhoneNumberId !== undefined) {
-          const phoneNumberId = text(input.whatsappPhoneNumberId);
-          if (phoneNumberId && !/^\d{6,30}$/.test(phoneNumberId)) {
-            throw new AppError(400, "The WhatsApp Phone Number ID is digits only.");
-          }
-          // A new own number needs Pro or Enterprise; a clinic that already has one keeps it.
-          if (phoneNumberId && phoneNumberId !== existing.whatsappPhoneNumberId && !limits.allowOwnWhatsAppNumber) {
-            throw new AppError(403, "Connecting the clinic's own WhatsApp number is part of the Pro and Enterprise plans.");
-          }
-          // Inbound messages route by this id, so claiming someone else's line would take their patients.
-          if (phoneNumberId) {
-            const holder = await findClinicByWhatsappPhoneNumberId(phoneNumberId);
-            if ((holder && holder.id !== clinicId) || phoneNumberId === process.env.WHATSAPP_PHONE_NUMBER_ID) {
-              throw new AppError(409, "That WhatsApp Phone Number ID is already in use.");
+      if (input.whatsappDisplayPhone !== undefined || input.whatsappPhoneNumberId !== undefined || input.whatsappBusinessAccountId !== undefined) {
+        if (limits.allowDedicatedWhatsApp) {
+          if (input.whatsappDisplayPhone !== undefined) {
+            const display = input.whatsappDisplayPhone?.trim()
+              ? toE164(input.whatsappDisplayPhone, targetCountry)
+              : null;
+            if (display && (await isClinicPhoneTaken(display, clinicId))) {
+              throw new AppError(409, "This WhatsApp display number already belongs to another ClinicTurn clinic.");
             }
+            if (display && isSharedWhatsAppPhone(display)) {
+              throw new AppError(409, "This is the shared ClinicTurn WhatsApp number. Use the clinic's own number.");
+            }
+            updates.whatsappDisplayPhone = display;
           }
-          updates.whatsappPhoneNumberId = phoneNumberId;
+          if (input.whatsappPhoneNumberId !== undefined) {
+            const phoneNumberId = text(input.whatsappPhoneNumberId);
+            if (phoneNumberId && !/^\d{6,30}$/.test(phoneNumberId)) {
+              throw new AppError(400, "The WhatsApp Phone Number ID is digits only.");
+            }
+            // A new own number needs Pro or Enterprise; a clinic that already has one keeps it.
+            if (phoneNumberId && phoneNumberId !== existing.whatsappPhoneNumberId && !limits.allowOwnWhatsAppNumber) {
+              throw new AppError(403, "Connecting the clinic's own WhatsApp number is part of the Pro and Enterprise plans.");
+            }
+            // Inbound messages route by this id, so claiming someone else's line would take their patients.
+            if (phoneNumberId) {
+              const holder = await findClinicByWhatsappPhoneNumberId(phoneNumberId);
+              if ((holder && holder.id !== clinicId) || phoneNumberId === process.env.WHATSAPP_PHONE_NUMBER_ID) {
+                throw new AppError(409, "That WhatsApp Phone Number ID is already in use.");
+              }
+            }
+            updates.whatsappPhoneNumberId = phoneNumberId;
+          }
+          if (input.whatsappBusinessAccountId !== undefined) {
+            const businessAccountId = text(input.whatsappBusinessAccountId);
+            if (businessAccountId && !/^\d{6,30}$/.test(businessAccountId)) {
+              throw new AppError(400, "The WhatsApp Business Account ID is digits only.");
+            }
+            if (businessAccountId && businessAccountId === process.env.WHATSAPP_BUSINESS_ACCOUNT_ID?.trim()) {
+              throw new AppError(409, "This is ClinicTurn's shared WhatsApp Business Account. Use the clinic's own.");
+            }
+            updates.whatsappBusinessAccountId = businessAccountId;
+          }
+          const finalPhoneId =
+            input.whatsappPhoneNumberId !== undefined ? text(input.whatsappPhoneNumberId) : existing.whatsappPhoneNumberId;
+          const finalDisplay =
+            updates.whatsappDisplayPhone !== undefined ? updates.whatsappDisplayPhone : existing.whatsappDisplayPhone;
+          updates.whatsappChannelType = finalPhoneId && finalDisplay ? "dedicated" : "shared";
+        } else {
+          updates.whatsappChannelType = "shared";
+          updates.whatsappPhoneNumberId = null;
+          updates.whatsappBusinessAccountId = null;
+          updates.whatsappDisplayPhone = null;
         }
-        if (input.whatsappBusinessAccountId !== undefined) {
-          const businessAccountId = text(input.whatsappBusinessAccountId);
-          if (businessAccountId && !/^\d{6,30}$/.test(businessAccountId)) {
-            throw new AppError(400, "The WhatsApp Business Account ID is digits only.");
-          }
-          if (businessAccountId && businessAccountId === process.env.WHATSAPP_BUSINESS_ACCOUNT_ID?.trim()) {
-            throw new AppError(409, "This is ClinicTurn's shared WhatsApp Business Account. Use the clinic's own.");
-          }
-          updates.whatsappBusinessAccountId = businessAccountId;
-        }
-        const finalPhoneId =
-          input.whatsappPhoneNumberId !== undefined ? text(input.whatsappPhoneNumberId) : existing.whatsappPhoneNumberId;
-        const finalDisplay =
-          updates.whatsappDisplayPhone !== undefined ? updates.whatsappDisplayPhone : existing.whatsappDisplayPhone;
-        updates.whatsappChannelType = finalPhoneId && finalDisplay ? "dedicated" : "shared";
-      } else {
-        updates.whatsappChannelType = "shared";
-        updates.whatsappPhoneNumberId = null;
-        updates.whatsappBusinessAccountId = null;
-        updates.whatsappDisplayPhone = null;
       }
 
       await updateClinic(clinicId, updates);
@@ -822,6 +821,7 @@ export function createAuthService(secret: string) {
 
       return {
         ...publicStaff(staff),
+        ...(clinic.kind === "dental_lab" ? {dentalRole:await dentalRole(staff)} : {}),
         clinic: {
           id: clinic.id,
           slug: clinic.slug,

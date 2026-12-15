@@ -58,13 +58,13 @@ describe("specialty schedules", () => {
 describe("care tools follow the clinic's specialties", () => {
   test("each practice gets the tools its work needs, not the others", () => {
     const gp = recommendedCareTools("General Physician / Internal Medicine");
-    assert.ok(gp.includes("readings") && gp.includes("pharmacy"));
+    assert.ok(gp.includes("readings") && gp.includes("packages"));
     assert.ok(!gp.includes("child") && !gp.includes("pregnancy") && !gp.includes("plans"), "no vaccines or plans for a GP");
-    assert.deepEqual(recommendedCareTools("Paediatrics"), ["child", "packages", "pharmacy", "attendance"]);
+    assert.deepEqual(recommendedCareTools("Paediatrics"), ["child", "packages", "attendance"]);
     assert.deepEqual(recommendedCareTools("Dentist"), ["plans", "packages", "attendance"]);
     assert.ok(recommendedCareTools("Dermatology").includes("plans"));
     assert.ok(!recommendedCareTools("Dermatology").includes("child"));
-    assert.ok(recommendedCareTools("Homeopathy").includes("pharmacy"));
+    assert.ok(recommendedCareTools("Homeopathy").includes("plans"));
     assert.ok(recommendedCareTools("Obstetrics & Gynaecology").includes("pregnancy"));
     const mixed = recommendedCareTools("General Physician / Internal Medicine, Pediatrics");
     assert.ok(mixed.includes("child") && mixed.includes("readings"), "several specialties add up");
@@ -74,12 +74,12 @@ describe("care tools follow the clinic's specialties", () => {
 
   test("the owner's own choice wins, including switching everything off", () => {
     assert.deepEqual(effectiveCareTools({ specialty: "Dentist", careTools: null }), ["plans", "packages", "attendance"]);
-    assert.deepEqual(effectiveCareTools({ specialty: "Dentist", careTools: ["pharmacy", "bogus"] }), ["pharmacy"]);
+    assert.deepEqual(effectiveCareTools({ specialty: "Dentist", careTools: ["packages", "bogus"] }), ["packages"]);
     assert.deepEqual(effectiveCareTools({ specialty: "Dentist", careTools: [] }), []);
   });
 });
 
-describe("patient care, plans, packages, pharmacy and attendance", () => {
+describe("patient care, plans, packages and attendance", () => {
   let clinicId = "";
   let patientId = "";
   let phone = "";
@@ -193,27 +193,12 @@ describe("patient care, plans, packages, pharmacy and attendance", () => {
     assert.equal(list.summary.soldThisMonth >= 2999, true);
   });
 
-  test("pharmacy: opening stock, sale never below zero, low stock flagged", async () => {
-    const desk = staff("receptionist", clinicId);
-    const item = await ops.saveStockItem(desk, null, { name: "Paracetamol 650", unit: "strip", reorderAt: 5, price: 30, openingStock: 8 });
-    assert.equal(item.stock, 8);
-    await assert.rejects(ops.saveStockItem(desk, null, { name: "paracetamol 650", unit: "strip", reorderAt: 5, price: 30 }), /already in stock/);
-    const sold = await ops.moveStock(desk, item.id, { qty: 4, reason: "sale", patientName: "Asha" });
-    assert.equal(sold.stock, 4);
-    assert.equal(sold.low, true);
-    await assert.rejects(ops.moveStock(desk, item.id, { qty: 9, reason: "sale" }), /Only 4/);
-    const stock = await ops.stock(desk);
-    assert.equal(stock.summary.low >= 1, true);
-    assert.equal(stock.summary.salesThisMonth, 120);
-  });
-
   test("a tool the clinic switched off takes no new records", async () => {
     await collection("clinics").updateOne({ _id: clinicId } as never, { $set: { careTools: ["attendance"] } } as never);
     try {
       await assert.rejects(care.setChild(staff("receptionist", clinicId), patientId, addDays(today, -30)), /switched off/);
       await assert.rejects(care.createPlan(staff("receptionist", clinicId), patientId, { title: "X", totalSittings: 1, fee: 0 }), /switched off/);
       assert.equal(await recordWhatsAppReading(clinicId, phone, "BP 130/85"), null, "readings off: the bot treats it as an ordinary message");
-      await assert.rejects(ops.saveStockItem(staff("owner", clinicId), null, { name: "Zinc", unit: "strip", reorderAt: 1, price: 1 }), /switched off/);
     } finally {
       await collection("clinics").updateOne({ _id: clinicId } as never, { $set: { careTools: [...CARE_TOOLS] } } as never);
     }

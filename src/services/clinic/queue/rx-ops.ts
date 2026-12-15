@@ -20,6 +20,8 @@ export function createRxOps(ctx: QueueContext) {
       staff: StaffRecord,
       appointmentId: string,
       rxInput: {
+        accentColor?: string;
+        complaints?: string;
         diagnosis?: string;
         advice?: string;
         followUpDays?: number;
@@ -43,9 +45,11 @@ export function createRxOps(ctx: QueueContext) {
       const doctor = await findDoctor(clinicOf(staff), appointment.doctorId);
       const rx: DigitalRx = {
         rxId: crypto.randomUUID(),
+        accentColor: rxInput.accentColor?.toUpperCase() ?? appointment.digitalRx?.accentColor,
         doctorId: appointment.doctorId,
         doctorName: doctor?.name ?? appointment.doctorName,
         createdAt: new Date().toISOString(),
+        complaints: (rxInput.complaints ?? appointment.digitalRx?.complaints)?.trim() || undefined,
         diagnosis: rxInput.diagnosis,
         advice: rxInput.advice,
         followUpDays: rxInput.followUpDays,
@@ -55,7 +59,7 @@ export function createRxOps(ctx: QueueContext) {
         ...(rxInput.doseReminders && rxClinic?.automation.doseReminders && dosePlan(rxInput).rows.length > 0 ? { doseReminders: true } : {}),
       };
 
-      await savePrescription(appointment.id, rx);
+      await savePrescription(appointment.id, rx, appointment.patientAddress ?? null);
       const courseDays = longestCourseDays(rx.medicines.map((med) => med.duration));
       const rxToday = getClinicToday(rxClinic?.timezone || "Asia/Kolkata");
       await scheduleRefill(

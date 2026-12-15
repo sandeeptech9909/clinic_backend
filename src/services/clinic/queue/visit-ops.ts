@@ -1,3 +1,4 @@
+import { hasPermission } from "../../../lib/permissions.ts";
 import { AppError } from "../../../lib/errors.ts";
 import { type ApptPriority, type PatientVitals, type PaymentMode, type PaymentStatus, type StaffRecord } from "../../../domain.ts";
 import { clinicOf } from "../../../lib/access.ts";
@@ -23,6 +24,7 @@ export function createVisitOps(ctx: QueueContext) {
         patientId?: string | null;
         forceNewPatient?: boolean;
         age?: number | null;
+        address?: string | null;
         guardianName?: string | null;
         birthDate?: string | null;
         consent: boolean;
@@ -45,6 +47,9 @@ export function createVisitOps(ctx: QueueContext) {
       assertDeskPaymentMode(clinic?.plan, clinic?.country, input.paymentStatus, input.paymentMode);
       const today = getClinicToday(clinic?.timezone || "Asia/Kolkata");
       if (input.seeNow) {
+        if (staff.role === "receptionist" || !hasPermission(staff, "doctorDesk")) {
+          throw new AppError(403, "Add this walk-in to the queue. Starting a consultation requires a doctor or owner with Doctor Desk access.");
+        }
         // Checked before anything is saved: the room must be free, or the doctor finishes first.
         const doctorId = await doctorForStaff(staff, input.doctorId);
         const inRoom = (await listDayAppointments(doctorId, today)).find((row) => row.status === "in_consultation");
@@ -66,6 +71,7 @@ export function createVisitOps(ctx: QueueContext) {
         patientId: input.patientId ?? null,
         forceNewPatient: input.forceNewPatient === true,
         age: input.age ?? null,
+        address: input.address,
         guardianName: input.guardianName ?? null,
         birthDate: input.birthDate ?? null,
         source: "walkin",
@@ -82,10 +88,11 @@ export function createVisitOps(ctx: QueueContext) {
         // The same step the queue uses, so timings, the line and the public page all stay right.
         const queue = this as unknown as { setStatus(staff: StaffRecord, appointmentId: string, status: "in_consultation"): Promise<unknown> };
         await queue.setStatus(staff, appointment.id, "in_consultation");
-        return { id: appointment.id, tokenNo: appointment.tokenNo, patientId: appointment.patientId, status: "in_consultation" };
+        return { id: appointment.id, caseId: appointment.caseId, tokenNo: appointment.tokenNo, patientId: appointment.patientId, status: "in_consultation" };
       }
       return {
         id: appointment.id,
+        caseId: appointment.caseId,
         tokenNo: appointment.tokenNo,
         patientId: appointment.patientId,
         status: appointment.status,
@@ -106,6 +113,7 @@ export function createVisitOps(ctx: QueueContext) {
         patientId?: string | null;
         forceNewPatient?: boolean;
         age?: number | null;
+        address?: string | null;
         guardianName?: string | null;
         birthDate?: string | null;
         source?: "whatsapp" | "walkin" | "web";
@@ -139,6 +147,7 @@ export function createVisitOps(ctx: QueueContext) {
         patientId: input.patientId ?? null,
         forceNewPatient: input.forceNewPatient === true,
         age: input.age ?? null,
+        address: input.address,
         guardianName: input.guardianName ?? null,
         birthDate: input.birthDate ?? null,
         source: input.source || "web",
@@ -153,6 +162,7 @@ export function createVisitOps(ctx: QueueContext) {
       const approxWait = Math.max(0, (appointment.tokenNo - 1) * (appointment.avgConsultMinutes || 8));
       return {
         id: appointment.id,
+        caseId: appointment.caseId,
         tokenNo: appointment.tokenNo,
         visitDate: appointment.visitDate,
         doctorName: appointment.doctorName,
@@ -176,6 +186,7 @@ export function createVisitOps(ctx: QueueContext) {
         const estWaitMinutes = Math.max(0, (r.tokenNo - 1) * (r.avgConsultMinutes || 8));
         return {
           id: r.id,
+          caseId: r.caseId,
           tokenNo: r.tokenNo,
           doctorId: r.doctorId,
           doctorName: r.doctorName,
@@ -222,6 +233,7 @@ export function createVisitOps(ctx: QueueContext) {
       const result = await pageVisitHistory(clinicOf(staff), filter);
       return {
         items: result.rows.map((r) => ({
+          caseId: r.caseId!,
           id: r.id,
           tokenNo: r.tokenNo,
           visitDate: r.visitDate,

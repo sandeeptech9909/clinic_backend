@@ -40,28 +40,13 @@ describe("booking page behind the clinic QR", () => {
     await assert.rejects(page.info("no-such-clinic"), { statusCode: 404 });
   });
 
-  test("a patient picks a time slot on the page; a taken time is shown taken and cannot be booked twice", async () => {
+  test("clinic bookings use daily tokens and refuse stale time picks", async () => {
     const day = addDays(today, 3);
-    const { slots } = await page.slots("city-clinic", mehtaId, day);
-    assert.ok(slots.length > 10, "the doctor's day is cut into slots");
-    assert.match(slots[0]!.slot, /^\d{1,2}:\d{2} (AM|PM) - \d{1,2}:\d{2} (AM|PM)$/);
-    const pick = slots.find((row) => row.free)!;
-    const first = await page.book("city-clinic", { doctorId: mehtaId, visitDate: day, firstName: "Slot", lastName: "One", phone: phone(), age: 40, timeSlot: pick.slot, consent: true });
-    assert.equal(first.timeSlot, pick.slot);
-    const after = (await page.slots("city-clinic", mehtaId, day)).slots.find((row) => row.slot === pick.slot);
-    assert.equal(after?.free, false, "the booked time now shows as taken");
-    await assert.rejects(
-      page.book("city-clinic", { doctorId: mehtaId, visitDate: day, firstName: "Slot", lastName: "Two", phone: phone(), age: 41, timeSlot: pick.slot, consent: true }),
-      (error: Error & { statusCode?: number }) => error.statusCode === 409 && /just taken/.test(error.message) && !/Slot One/.test(error.message),
-    );
-    // A made-up time is refused too.
-    await assert.rejects(
-      page.book("city-clinic", { doctorId: mehtaId, visitDate: day, firstName: "Slot", lastName: "Three", phone: phone(), age: 41, timeSlot: "3:07 AM - 3:11 AM", consent: true }),
-      { statusCode: 409 },
-    );
-    // Booking without a time still joins the day's queue.
-    const queued = await page.book("city-clinic", { doctorId: mehtaId, visitDate: day, firstName: "No", lastName: "Slot", phone: phone(), age: 30, consent: true });
-    assert.equal(queued.timeSlot, null);
+    assert.deepEqual((await page.slots("city-clinic", mehtaId, day)).slots, []);
+    const input = { doctorId: mehtaId, visitDate: day, firstName: "Token", lastName: "One", phone: phone(), age: 40, consent: true as const };
+    await assert.rejects(page.book("city-clinic", { ...input, timeSlot: "10:00 AM - 10:15 AM" }), /without a fixed time/);
+    assert.equal((await page.book("city-clinic", input)).timeSlot, null);
+    await assert.rejects(page.book("city-clinic", input), /already/);
   });
 
   test("a new patient books and the WhatsApp confirmation is queued to their number", async () => {

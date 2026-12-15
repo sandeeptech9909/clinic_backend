@@ -114,7 +114,7 @@ describe("permanent clinic delete (audit 05 F1)", () => {
     await collection("clinics").insertOne({ _id: gone, name: "Gone Clinic", slug: `gone-${gone}` } as never);
     for (const name of [
       "patients", "appointments", "messages", "lab_reports", "consent_log", "treatment_plans", "patient_care",
-      "memberships", "feedback", "recall_log", "dose_answers", "teleconsults", "pharmacy_items", "attendance",
+      "memberships", "feedback", "recall_log", "dose_answers", "teleconsults", "attendance",
       "day_closes", "rx_library", "ai_usage", "credit_ledger", "lab_tests",
       // A collection that does not exist yet in the code: the delete must still find it.
       "future_feature_rows",

@@ -1,3 +1,6 @@
+import { collection, mongoOptions, transaction } from "../../db/database.ts";
+import { deposits, checkLimit, roleOf, operations, command, type Command } from "./production.ts";
+
 import { randomBytes, randomUUID } from "node:crypto";
 import type { StaffRecord } from "../../domain.ts";
 import { getClinicToday, isValidIsoDate } from "../../lib/dates.ts";
@@ -174,7 +177,7 @@ export type InvoiceInput = {
   send?: boolean;
 };
 
-export type PaymentInput = { amount: number; date?: string | null; mode: DentalInvoicePayment["mode"]; ref?: string | null };
+export type PaymentInput = { key?: string; amount: number; date?: string | null; mode: DentalInvoicePayment["mode"]; ref?: string | null };
 
 /** What the lab's case looks like to a clinic: the same, minus the lab's own client notes. */
 /** The last day a delivered case is under warranty: delivery day plus the warranty months. */
@@ -183,7 +186,7 @@ function warrantyOf(row: DentalCase, today = getClinicToday("Asia/Kolkata")) {
   // A warranty replacement keeps the first work's last day: no fresh warranty for a replacement.
   if (row.warrantyUntil) return { months, until: row.warrantyUntil as string | null, active: today <= row.warrantyUntil, carried: true, daysLeft: daysBetween(today, row.warrantyUntil) };
   if (!months || !row.deliveredAt) return { months, until: null as string | null, active: false, carried: false, daysLeft: null as number | null };
-  const delivered = getClinicToday("Asia/Kolkata", new Date(row.deliveredAt));
+  const delivered = getClinicToday("Asia/Kolkata", new Date(row.firstDelivery ?? row.deliveredAt));
   const [y, m, d] = delivered.split("-").map(Number) as [number, number, number];
   // Same day `months` later; a 31st in a shorter month becomes that month's last day.
   const last = new Date(Date.UTC(y, m - 1 + months + 1, 0)).getUTCDate();
@@ -216,6 +219,12 @@ function caseDetails(row: DentalCase, labCode?: string, withIds = true) {
   const warranty = warrantyLine(row);
   if (warranty) parts.push(warranty);
   return parts.join(" · ");
+}
+
+async function unchanged(row: DentalCase) {
+  const fresh = await findDentalCase(row.id);
+  if (!fresh || fresh.status !== row.status || fresh.updatedAt !== row.updatedAt || fresh.invoiceId !== row.invoiceId || fresh.dispatch?.id !== row.dispatch?.id)
+    throw new AppError(409, "This item just changed. Refresh the order before continuing.");
 }
 
 export function createDentalLabService(notifications: NotificationService, secret: string, apiPublicUrl: string) {
@@ -400,7 +409,7 @@ export function createDentalLabService(notifications: NotificationService, secre
     const { moreItems = [], ...first } = input;
     // Patient ref, doctor, date, urgency and notes are the order's; each item has its own work, teeth, shade, units.
     const inputs: CaseInput[] = [first, ...moreItems.map((item) => ({ ...first, material: null, arch: null, shade: first.shade, units: null, ...item }))];
-    const checked = [];
+    const checked: {rate:DentalLabRate|null|undefined;fields:ReturnType<typeof cleanCase>}[] = [];
     for (const [index, item] of inputs.entries()) {
       const rate = item.rateId ? await findDentalRate(lab.id, item.rateId) : null;
       if (item.rateId && (!rate || !rate.active)) throw new AppError(400, `Item ${index + 1}: that item is not on the lab's price list any more.`);
@@ -411,14 +420,16 @@ export function createDentalLabService(notifications: NotificationService, secre
         throw error;
       }
     }
+    return transaction(async () => {
     const rows: DentalCase[] = [];
     let orderNo: number | null = null;
     for (const [index, { rate, fields }] of checked.entries()) {
       const caseNo = await nextDentalNumber(`${lab.id}:case`);
       if (inputs.length > 1 && orderNo === null) orderNo = caseNo;
-      rows.push(await createCase(lab, client, caseNo, fields, rate, by, placed, inputs.length > 1 ? { orderNo: orderNo!, itemNo: index + 1 } : null));
+      rows.push(await createCase(lab, client, caseNo, fields, rate ?? null, by, placed, inputs.length > 1 ? { orderNo: orderNo!, itemNo: index + 1 } : null));
     }
     return rows;
+    });
   }
 
   async function createCase(
@@ -442,6 +453,7 @@ export function createDentalLabService(notifications: NotificationService, secre
       orderNo: group?.orderNo ?? null,
       itemNo: group?.itemNo ?? null,
       ...fields,
+      agreedRate: rate ? rateFor(rate, client) : null,
       doctorName: fields.doctorName ?? client.doctorName,
       warrantyMonths: rate?.warrantyMonths ?? null,
       status,
@@ -533,7 +545,7 @@ export function createDentalLabService(notifications: NotificationService, secre
   async function buildDuesReport(lab: ClinicRecord) {
     const timezone = lab.timezone || "Asia/Kolkata";
     const today = getClinicToday(timezone);
-    const [invoices, clients, profile, logo, email] = await Promise.all([listDentalInvoices({ labId: lab.id }, 5000), listDentalClients(lab.id), findDentalLabProfile(lab.id), loadLabLogo(lab), ownerEmail(lab.id)]);
+    const [invoices, clients, profile, logo, email] = await Promise.all([listDentalInvoices({ labId: lab.id }), listDentalClients(lab.id), findDentalLabProfile(lab.id), loadLabLogo(lab), ownerEmail(lab.id)]);
     const names = new Map(clients.map((row) => [row.id, row.name]));
     const unpaid = invoices
       .filter((row) => (row.status === "sent" || row.status === "partially_paid") && row.balance > 0)
@@ -600,13 +612,37 @@ export function createDentalLabService(notifications: NotificationService, secre
 
   const remindable = (row: DentalInvoice) => (row.status === "sent" || row.status === "partially_paid") && row.balance > 0;
 
+  async function finance(staff:StaffRecord) {
+    const lab=await labFor(staff);
+    if(!["accounts","owner"].includes(await roleOf(staff)))throw new AppError(403,"Accounts access required.");
+    return lab;
+  }
+  const cashPaid=(i:DentalInvoice)=>i.payments.reduce((sum,p)=>sum+(p.nonCash?0:p.amount),0);
   const api = {
+    async workBoard(staff:StaffRecord) {
+      const lab=await labFor(staff);
+      return operations(staff,await codeOf(lab),lab.timezone||"Asia/Kolkata");
+    },
+    async workCommand(staff:StaffRecord,input:Command) {
+      const lab=await labFor(staff);
+      return command(staff,input,lab.timezone||"Asia/Kolkata");
+    },
+    async handover(staff:StaffRecord,input:{id:string;receivedBy:string;proof?:{fileName:string;data:string}}) {
+      const lab=await labFor(staff);
+      const row=await findDentalCase(input.id);
+      const role=await roleOf(staff);
+      if(!row || row.labId!==lab.id || !(role==="owner"||role==="manager"||role==="delivery"&&row.work?.driver===staff.id)) throw new AppError(403,"This delivery is not assigned to you.");
+      if(row.status!=="dispatched")throw new AppError(409,"Trip not in transit.");
+      if(input.proof && !/^data:image\/(jpeg|png);base64,/.test(input.proof.data)) throw new AppError(400,"Use a JPG or PNG for delivery proof.");
+      return this.deliverItems(staff,{caseIds:[input.id],receivedBy:input.receivedBy,proof:input.proof});
+    },
+
     // ——— Lab desk ———
 
     async labOverview(staff: StaffRecord) {
       const lab = await labFor(staff);
       // Enough rows for a busy lab's whole open bench and its year, not just the newest page.
-      const [cases, invoices, clients] = await Promise.all([listDentalCases({ labId: lab.id }, 5000), listDentalInvoices({ labId: lab.id }, 5000), listDentalClients(lab.id)]);
+      const [cases, invoices, clients] = await Promise.all([listDentalCases({ labId: lab.id }), listDentalInvoices({ labId: lab.id }), listDentalClients(lab.id)]);
       const today = getClinicToday(lab.timezone || "Asia/Kolkata");
       const open = cases.filter((row) => !["delivered", "cancelled"].includes(row.status));
       return {
@@ -633,7 +669,7 @@ export function createDentalLabService(notifications: NotificationService, secre
       const lab = await labFor(staff);
       const owner = staff.role === "owner";
       const timezone = lab.timezone || "Asia/Kolkata";
-      const [cases, invoices, clients] = await Promise.all([listDentalCases({ labId: lab.id }, 5000), owner ? listDentalInvoices({ labId: lab.id }, 5000) : Promise.resolve([] as DentalInvoice[]), listDentalClients(lab.id)]);
+      const [cases, invoices, clients] = await Promise.all([listDentalCases({ labId: lab.id }), owner ? listDentalInvoices({ labId: lab.id }) : Promise.resolve([] as DentalInvoice[]), listDentalClients(lab.id)]);
       const names = new Map(clients.map((row) => [row.id, row.name]));
       const dayOf = (iso: string) => getClinicToday(timezone, new Date(iso));
       const today = getClinicToday(timezone);
@@ -650,9 +686,10 @@ export function createDentalLabService(notifications: NotificationService, secre
       const enteredIn = (prefix: string) => live.filter((row) => dayOf(row.createdAt).startsWith(prefix));
       const remakesIn = (prefix: string) => enteredIn(prefix).filter((row) => row.remakeOf).length;
       const sentInvoices = invoices.filter((row) => row.status !== "draft" && row.status !== "cancelled");
-      const billedIn = (prefix: string) => round2(sentInvoices.filter((row) => row.invoiceDate.startsWith(prefix)).reduce((sum, row) => sum + row.total, 0));
+      const billedIn = (prefix: string) => round2(sentInvoices.filter((row) => !row.invoiceNo.startsWith("OPEN-") && row.invoiceDate.startsWith(prefix)).reduce((sum, row) => sum + row.total, 0));
+      const cashEvents=owner?await deposits(lab.id):[];
       const collectedIn = (prefix: string) =>
-        round2(invoices.filter((row) => row.status !== "cancelled").reduce((sum, row) => sum + row.payments.filter((payment) => payment.date.startsWith(prefix)).reduce((part, payment) => part + payment.amount, 0), 0));
+        round2(cashEvents.filter(e=>e.date.startsWith(prefix)).reduce((n,e)=>n+e.delta,0)+invoices.filter((row) => row.status !== "cancelled").reduce((sum, row) => sum + row.payments.filter((payment) => !payment.nonCash && payment.date.startsWith(prefix)).reduce((part, payment) => part + payment.amount, 0), 0));
       const overdueRows = sentInvoices.filter((row) => row.balance > 0 && row.dueDate && row.dueDate < today);
       const toBill = live.filter((row) => row.status === "delivered" && !row.invoiceId);
 
@@ -716,6 +753,12 @@ export function createDentalLabService(notifications: NotificationService, secre
           : [],
         now: {
           // Orders, not items: a 3-item order from a clinic is one order to accept.
+          qc:open.filter(r=>r.work?.stage==="qc").length,
+          trial:open.filter(r=>r.work?.stage.startsWith("trial")).length,
+          pickups:open.filter(r=>r.work?.stage==="pickup").length,
+          unassigned:open.filter(r=>!r.work?.technician&&r.status!=="dispatched").length,
+          held:open.filter(r=>r.work?.paused).length,
+          expected:owner?round2(sentInvoices.filter(i=>i.dueDate===today).reduce((n,i)=>n+i.balance,0)):null,
           newOrders: new Set(placed.map((row) => row.orderNo ?? row.caseNo)).size,
           dueToday: dueToday.length,
           late: late.length,
@@ -754,11 +797,11 @@ export function createDentalLabService(notifications: NotificationService, secre
     },
 
     async revenue(staff: StaffRecord, months = 12) {
-      const lab = await labFor(staff, true);
+      const lab = await finance(staff);
       const timezone = lab.timezone || "Asia/Kolkata";
       const today = getClinicToday(timezone);
       const span = Math.min(24, Math.max(3, Math.round(months)));
-      const [cases, invoices, clients] = await Promise.all([listDentalCases({ labId: lab.id }, 5000), listDentalInvoices({ labId: lab.id }, 5000), listDentalClients(lab.id)]);
+      const [cases, invoices, clients] = await Promise.all([listDentalCases({ labId: lab.id }), listDentalInvoices({ labId: lab.id }), listDentalClients(lab.id)]);
       const live = invoices.filter((row) => row.status !== "draft" && row.status !== "cancelled");
       // The last `span` months, oldest first, as YYYY-MM.
       const keys: string[] = [];
@@ -770,14 +813,14 @@ export function createDentalLabService(notifications: NotificationService, secre
       const monthly = new Map(keys.map((key) => [key, { month: key, billed: 0, gst: 0, collected: 0, invoices: 0, cases: 0 }]));
       for (const row of live) {
         const bucket = monthly.get(row.invoiceDate.slice(0, 7));
-        if (bucket) {
+        if (bucket && !row.invoiceNo.startsWith("OPEN-")) {
           bucket.billed += row.total;
           bucket.gst += row.cgst + row.sgst + row.igst;
           bucket.invoices += 1;
         }
         for (const payment of row.payments) {
           const paid = monthly.get(payment.date.slice(0, 7));
-          if (paid) paid.collected += payment.amount;
+          if (paid && !payment.nonCash) paid.collected += payment.amount;
         }
       }
       for (const row of cases) {
@@ -789,12 +832,19 @@ export function createDentalLabService(notifications: NotificationService, secre
       const byClient = new Map<string, { clientId: string; name: string; billed: number; paid: number; outstanding: number; overdue: number; invoices: number }>();
       for (const row of live) {
         const entry = byClient.get(row.clientId) ?? { clientId: row.clientId, name: names.get(row.clientId) ?? "-", billed: 0, paid: 0, outstanding: 0, overdue: 0, invoices: 0 };
-        entry.billed += row.total;
-        entry.paid += row.paid;
+        if(!row.invoiceNo.startsWith("OPEN-"))entry.billed += row.total;
+        entry.paid += cashPaid(row);
         entry.outstanding += row.balance;
         if (row.balance > 0 && row.dueDate && row.dueDate < today) entry.overdue += row.balance;
         entry.invoices += 1;
         byClient.set(row.clientId, entry);
+      }
+      const advances=await deposits(lab.id);
+      for(const e of advances){
+        const bucket=monthly.get(e.date.slice(0,7));
+        if(bucket)bucket.collected+=e.delta;
+        const entry=byClient.get(e.clientId)??{clientId:e.clientId,name:names.get(e.clientId)??"-",billed:0,paid:0,outstanding:0,overdue:0,invoices:0};
+        entry.paid+=e.delta;byClient.set(e.clientId,entry);
       }
       const byWork = new Map<string, { work: string; units: number; amount: number }>();
       for (const row of live) {
@@ -836,14 +886,14 @@ export function createDentalLabService(notifications: NotificationService, secre
         .filter((row) => !row.remakeOf!.chargeable)
         .reduce((sum, row) => {
           const rate = row.rateId ? rateList.get(row.rateId) : undefined;
-          return sum + (rate ? rateFor(rate, clientById.get(row.clientId) ?? null) * row.units : 0);
+          return sum + ((row.agreedRate ?? (rate ? rateFor(rate, clientById.get(row.clientId) ?? null) : 0)) * row.units);
         }, 0);
       const originals = inSpan.length - remakes.length;
       return {
         today,
         totals: {
-          billed: round2(live.reduce((sum, row) => sum + row.total, 0)),
-          collected: round2(live.reduce((sum, row) => sum + row.paid, 0)),
+          billed: round2(live.filter(row=>!row.invoiceNo.startsWith("OPEN-")).reduce((sum, row) => sum + row.total, 0)),
+          collected: round2(live.reduce((sum, row) => sum + cashPaid(row), 0)+advances.reduce((n,e)=>n+e.delta,0)),
           outstanding: round2(live.reduce((sum, row) => sum + row.balance, 0)),
           gst: round2(live.reduce((sum, row) => sum + row.cgst + row.sgst + row.igst, 0)),
           thisMonthBilled: round2(thisMonth.billed),
@@ -883,7 +933,7 @@ export function createDentalLabService(notifications: NotificationService, secre
      * warranty claims, and what it owes now. Owner only.
      */
     async clientReport(staff: StaffRecord, clientId: string, range: { from?: string; to?: string }) {
-      const lab = await labFor(staff, true);
+      const lab = await finance(staff);
       const client = await findDentalClient(lab.id, clientId);
       if (!client) throw new AppError(404, "Clinic not found");
       const timezone = lab.timezone || "Asia/Kolkata";
@@ -894,8 +944,8 @@ export function createDentalLabService(notifications: NotificationService, secre
       const day = (iso: string) => getClinicToday(timezone, new Date(iso));
       const inRange = (date: string) => date >= from && date <= to;
       const [allCases, allInvoices, profile, logo, email] = await Promise.all([
-        listDentalCases({ labId: lab.id, clientId }, 5000),
-        listDentalInvoices({ labId: lab.id, clientId }, 5000),
+        listDentalCases({ labId: lab.id, clientId }),
+        listDentalInvoices({ labId: lab.id, clientId }),
         findDentalLabProfile(lab.id),
         loadLabLogo(lab),
         ownerEmail(lab.id),
@@ -903,7 +953,8 @@ export function createDentalLabService(notifications: NotificationService, secre
       const cases = allCases.filter((row) => inRange(day(row.createdAt))).sort((a, b) => a.caseNo - b.caseNo);
       const invoices = allInvoices.filter((row) => row.status !== "draft" && row.status !== "cancelled");
       const billed = invoices.filter((row) => inRange(row.invoiceDate));
-      const payments = invoices.flatMap((row) => row.payments.filter((payment) => inRange(payment.date)).map((payment) => ({ payment, invoiceNo: row.invoiceNo })));
+      const clientCash=(await deposits(lab.id,clientId)).filter(e=>inRange(e.date)).reduce((n,e)=>n+e.delta,0);
+      const payments = invoices.flatMap((row) => row.payments.filter((payment) => !payment.nonCash && inRange(payment.date)).map((payment) => ({ payment, invoiceNo: row.invoiceNo })));
       const claims = cases.filter((row) => row.remakeOf);
       const invoiceNo = new Map(allInvoices.map((row) => [row.id, row.invoiceNo]));
       const outstanding = round2(invoices.reduce((sum, row) => sum + row.balance, 0));
@@ -918,7 +969,7 @@ export function createDentalLabService(notifications: NotificationService, secre
           ["Orders", String(cases.length)],
           ["Delivered", String(cases.filter((row) => row.deliveredAt).length)],
           ["Billed", money(billed.reduce((sum, row) => sum + row.total, 0))],
-          ["Received", money(payments.reduce((sum, row) => sum + row.payment.amount, 0))],
+          ["Received", money(clientCash+payments.reduce((sum, row) => sum + row.payment.amount, 0))],
           ["Owes now", money(outstanding)],
           ["Overdue", money(overdue)],
           ["Remakes / warranty", `${claims.filter((row) => row.remakeOf!.type !== "warranty").length} / ${claims.filter((row) => row.remakeOf!.type === "warranty").length}`],
@@ -969,13 +1020,13 @@ export function createDentalLabService(notifications: NotificationService, secre
     },
 
     async duesReport(staff: StaffRecord) {
-      const report = await buildDuesReport(await labFor(staff, true));
+      const report = await buildDuesReport(await finance(staff));
       return { pdf: report.pdf, fileName: report.fileName };
     },
 
     /** The revenue report as a PDF: month by month, clinics, best work, delivery and remakes. Owner only. */
     async revenueReport(staff: StaffRecord, months = 12) {
-      const lab = await labFor(staff, true);
+      const lab = await finance(staff);
       const data = await this.revenue(staff, months);
       const [profile, logo, email] = await Promise.all([findDentalLabProfile(lab.id), loadLabLogo(lab), ownerEmail(lab.id)]);
       const label = (key: string) => new Date(`${key}-01T00:00:00Z`).toLocaleDateString("en-IN", { month: "short", year: "numeric", timeZone: "UTC" });
@@ -1057,7 +1108,7 @@ export function createDentalLabService(notifications: NotificationService, secre
 
     /** A clinic the lab works for and bills: its own record in the lab, nothing shared with a clinic account. */
     async addClient(staff: StaffRecord, input: { name: string; doctorName?: string | null; phone?: string | null; email?: string | null; address?: string | null }) {
-      const lab = await labFor(staff, true);
+      const lab = await labFor(staff);
       const name = clean(input.name, 120);
       if (!name || name.length < 2) throw new AppError(400, "Enter the clinic's name.");
       const email = clean(input.email, 160)?.toLowerCase() ?? null;
@@ -1165,7 +1216,7 @@ export function createDentalLabService(notifications: NotificationService, secre
 
         if (automation.monthlyDrafts && (await claimDentalAutomationRun(lab.id, "monthlyDrafts", today.slice(0, 7)))) {
           const monthStart = `${today.slice(0, 7)}-01`;
-          const waiting = (await listDentalCases({ labId: lab.id, status: ["delivered"], uninvoiced: true }, 5000)).filter((row) => row.deliveredAt && getClinicToday(timeZone, new Date(row.deliveredAt)) < monthStart);
+          const waiting = (await listDentalCases({ labId: lab.id, status: ["delivered"], uninvoiced: true })).filter((row) => row.deliveredAt && getClinicToday(timeZone, new Date(row.deliveredAt)) < monthStart);
           const byClient = new Map<string, string[]>();
           for (const row of waiting) byClient.set(row.clientId, [...(byClient.get(row.clientId) ?? []), row.id]);
           const made: string[] = [];
@@ -1200,14 +1251,15 @@ export function createDentalLabService(notifications: NotificationService, secre
         }
 
         if (automation.dailyDigest && (await claimDentalAutomationRun(lab.id, "dailyDigest", today))) {
-          const open = await listDentalCases({ labId: lab.id, status: ["received", "in_progress", "trial", "rework"] }, 5000);
+          const open = await listDentalCases({ labId: lab.id, status: ["received", "in_progress", "trial", "rework"] });
           const dueToday = open.filter((row) => row.dueDate === today);
           const late = open.filter((row) => row.dueDate && row.dueDate < today);
-          const toBill = (await listDentalCases({ labId: lab.id, status: ["delivered"], uninvoiced: true }, 5000)).length;
-          const overdue = (await listDentalInvoices({ labId: lab.id }, 5000)).filter((row) => remindable(row) && row.dueDate && row.dueDate < today);
+          const toBill = (await listDentalCases({ labId: lab.id, status: ["delivered"], uninvoiced: true })).length;
+          const overdue = (await listDentalInvoices({ labId: lab.id })).filter((row) => remindable(row) && row.dueDate && row.dueDate < today);
           const overdueMoney = overdue.reduce((sum, row) => sum + row.balance, 0);
           const clinicOf = new Map((await listDentalClients(lab.id)).map((client) => [client.id, client.name]));
           const lines = [
+            "Production · "+open.filter(r=>r.work?.stage==="qc").length+" awaiting QC · "+open.filter(r=>r.work?.paused).length+" held · "+open.filter(r=>r.work?.stage?.startsWith("trial")).length+" in trial · "+open.filter(r=>!r.work?.technician).length+" unassigned.",
             ...(dueToday.length ? [`Due today (${dueToday.length}): ${dueToday.slice(0, 8).map((row) => `#${row.caseNo} ${clinicOf.get(row.clientId) ?? "-"}, ${row.workName} (ref ${row.patientName})`).join("; ")}`] : []),
             ...(late.length ? [`Late (${late.length}): ${late.slice(0, 8).map((row) => `#${row.caseNo} ${clinicOf.get(row.clientId) ?? "-"} (ref ${row.patientName}, due ${formatDentalDate(row.dueDate)})`).join("; ")}`] : []),
             ...(toBill ? [`${toBill} delivered order${toBill === 1 ? " is" : "s are"} not billed yet.`] : []),
@@ -1295,14 +1347,14 @@ export function createDentalLabService(notifications: NotificationService, secre
 
     /** A clinic's account statement for a period: brought forward, invoices, payments, balance. Owner only. */
     async clientStatement(staff: StaffRecord, clientId: string, range: { from?: string; to?: string }) {
-      const lab = await labFor(staff, true);
+      const lab = await finance(staff);
       const client = await findDentalClient(lab.id, clientId);
       if (!client) throw new AppError(404, "Clinic not found");
       const today = getClinicToday(lab.timezone || "Asia/Kolkata");
       const to = range.to && isValidIsoDate(range.to) ? range.to : today;
       const from = range.from && isValidIsoDate(range.from) ? range.from : `${to.slice(0, 7)}-01`;
       if (from > to) throw new AppError(400, "The start date is after the end date.");
-      const invoices = (await listDentalInvoices({ labId: lab.id, clientId }, 5000)).filter((row) => row.status !== "draft" && row.status !== "cancelled");
+      const invoices = (await listDentalInvoices({ labId: lab.id, clientId })).filter((row) => row.status !== "draft" && row.status !== "cancelled");
       let opening = 0;
       const rows: DentalStatementRow[] = [];
       const modes: Record<DentalInvoicePayment["mode"], string> = { cash: "Cash", upi: "UPI", bank: "Bank", cheque: "Cheque", other: "Other" };
@@ -1314,7 +1366,7 @@ export function createDentalLabService(notifications: NotificationService, secre
         }
         for (const payment of invoice.payments) {
           if (payment.date < from) opening -= payment.amount;
-          else if (payment.date <= to) rows.push({ date: payment.date, particulars: `Payment · ${modes[payment.mode]}${payment.ref ? ` · ${payment.ref}` : ""} (${invoice.invoiceNo})`, debit: 0, credit: payment.amount });
+          else if (payment.date <= to) rows.push({ date: payment.date, particulars: `${payment.kind??"payment"} · ${modes[payment.mode]}${payment.ref ? ` · ${payment.ref}` : ""} (${invoice.invoiceNo})`, debit: Math.max(0,-payment.amount), credit: Math.max(0,payment.amount) });
         }
       }
       // Invoices before payments on the same day.
@@ -1355,7 +1407,7 @@ export function createDentalLabService(notifications: NotificationService, secre
       const [recent, open, clients] = await Promise.all([
         listDentalCases({ labId: lab.id, clientId: filter.clientId, status: filter.status ? [filter.status] : undefined, uninvoiced: filter.uninvoiced }),
         // Every open case, however old, so nothing on the bench drops off the list.
-        filter.status || filter.uninvoiced ? Promise.resolve([] as DentalCase[]) : listDentalCases({ labId: lab.id, clientId: filter.clientId, status: [...OPEN_STATUSES] }, 5000),
+        filter.status || filter.uninvoiced ? Promise.resolve([] as DentalCase[]) : listDentalCases({ labId: lab.id, clientId: filter.clientId, status: [...OPEN_STATUSES] }),
         listDentalClients(lab.id),
       ]);
       const seen = new Set(recent.map((row) => row.id));
@@ -1531,6 +1583,7 @@ export function createDentalLabService(notifications: NotificationService, secre
         ["patientAge", "age"],
         ["patientGender", "gender"],
         ["doctorName", "doctor"],
+        ["rateId", "price list item"], ["arch", "arch"], ["material", "material"],
         ["workName", "work"],
         ["teeth", "teeth"],
         ["shade", "shade"],
@@ -1542,11 +1595,19 @@ export function createDentalLabService(notifications: NotificationService, secre
       const changed = labels.filter(([key]) => JSON.stringify(fields[key] ?? null) !== JSON.stringify((row as Record<string, unknown>)[key] ?? null)).map(([, word]) => word);
       if (changed.length === 0) return { ...caseView(row, await codeOf(lab)), clientName: client?.name ?? "-" };
       const now = new Date().toISOString();
-      await updateDentalCase(
-        row.id,
-        { ...fields, ...(fields.rateId !== row.rateId ? { warrantyMonths: rate?.warrantyMonths ?? null } : {}) },
-        { timeline: { status: row.status, at: now, by: staff.id, byName: staff.name, note: `Changed: ${changed.join(", ")}` } },
-      );
+      await transaction(async () => {
+        await unchanged(row);
+        const shared = {patientName:fields.patientName,patientAge:fields.patientAge,patientGender:fields.patientGender,doctorName:fields.doctorName};
+        const identity = Object.entries(shared).some(([k,v]) => row[k as keyof DentalCase] !== v);
+        const siblings = identity && row.orderNo ? await listDentalOrderItems(lab.id,row.orderNo) : [row];
+        for (const item of siblings) {
+          if (item.invoiceId) throw new AppError(409,"A billed item shares these patient details. Resolve the invoice first.");
+          const pricing = fields.rateId !== row.rateId ? {agreedRate:rate ? rateFor(rate,client) : null,warrantyMonths:rate?.warrantyMonths ?? null} : {};
+          const edited = item.id === row.id;
+          await updateDentalCase(item.id, edited ? {...fields,...pricing,...(item.work?.stage === "ready" ? {work:{...item.work,approved:"",stage:"qc" as const}} : {})} : shared,
+            {timeline:{status:item.status,at:now,by:staff.id,byName:staff.name,note:edited ? "Changed: "+changed.join(", ") : "Shared patient details corrected"}});
+        }
+      });
       const updated = (await findDentalCase(row.id))!;
       return { ...caseView(updated, await codeOf(lab)), clientName: client?.name ?? "-" };
     },
@@ -1556,22 +1617,28 @@ export function createDentalLabService(notifications: NotificationService, secre
       const row = await findDentalCase(caseId);
       if (!row || row.labId !== lab.id) throw new AppError(404, "Order not found");
       if (!DENTAL_CASE_STATUSES.includes(input.status)) throw new AppError(400, "Choose the next step.");
+      if (row.work && ["trial","in_progress"].includes(input.status)) throw new AppError(409,"Use the production board for this item.");
       if (!NEXT_STEPS[row.status].includes(input.status)) {
         throw new AppError(409, `An order that is "${STATUS_WORDS[row.status]}" cannot move to "${STATUS_WORDS[input.status]}".`);
       }
       if (input.status === "cancelled" && row.invoiceId) throw new AppError(409, "This order is on an invoice. Cancel the invoice first.");
       const now = new Date().toISOString();
       const note = clean(input.note, 300);
-      await updateDentalCase(
-        row.id,
-        { status: input.status, ...(input.status === "delivered" ? { deliveredAt: now } : {}) },
-        { timeline: { status: input.status, at: now, by: staff.id, byName: staff.name, note } },
-      );
-      // A clinic's order is accepted or rejected as one: every item still waiting moves with this one.
-      const together = row.status === "placed" && row.orderNo ? (await listDentalOrderItems(lab.id, row.orderNo)).filter((item) => item.id !== row.id && item.status === "placed") : [];
-      for (const item of together) {
-        await updateDentalCase(item.id, { status: input.status }, { timeline: { status: input.status, at: now, by: staff.id, byName: staff.name, note } });
+      if (input.status === "dispatched" || input.status === "delivered") {
+        const result = input.status === "dispatched"
+          ? await this.dispatchItems(staff,{caseIds:[caseId],mode:"own",note})
+          : await this.deliverItems(staff,{caseIds:[caseId],receivedBy:note || "Confirmed by "+staff.name});
+        return {...caseView((await findDentalCase(caseId))!,await codeOf(lab)),clientName:(await findDentalClient(lab.id,row.clientId))?.name ?? "-",notified:result.notified};
       }
+      const together = await transaction(async () => {
+        await unchanged(row);
+        const siblings = row.status === "placed" && row.orderNo ? (await listDentalOrderItems(lab.id,row.orderNo)).filter(r=>r.id!==row.id && r.status==="placed") : [];
+        for(const item of [row,...siblings]){
+          const reset = item.work && input.status === "rework" ? {work:{...item.work,stage:"correction" as const,paused:false}} : {};
+          await updateDentalCase(item.id,{status:input.status,...reset},{timeline:{status:input.status,at:now,by:staff.id,byName:staff.name,note}});
+        }
+        return siblings;
+      });
       const client = await findDentalClient(lab.id, row.clientId);
       let notified: "whatsapp" | "email" | "none" = "none";
       // The clinic hears of the steps that matter to it: received, trial, dispatched, delivered, cancelled.
@@ -1586,8 +1653,6 @@ export function createDentalLabService(notifications: NotificationService, secre
           lines: [
             `Order ${orderId} for ${row.patientName} (${row.workName}) is now: ${STATUS_WORDS[input.status]}.`,
             ...(note ? [`Note from the lab: ${note}`] : []),
-            // Delivered: the warranty starts today, so the clinic hears its last day once, with the order id.
-            ...(input.status === "delivered" && warrantyLine({ ...row, deliveredAt: now }) ? [`${warrantyLine({ ...row, deliveredAt: now })}. Quote ${orderId} for any claim.`] : []),
           ],
         });
       }
@@ -1633,13 +1698,21 @@ export function createDentalLabService(notifications: NotificationService, secre
       const pickup = input.mode === "pickup";
       // Items in order, so the challan and the message read CDL-0003-1, CDL-0003-2, CDL-0005…
       rows.sort((a, b) => (a.orderNo ?? a.caseNo) - (b.orderNo ?? b.caseNo) || (a.itemNo ?? 0) - (b.itemNo ?? 0));
-      for (const row of rows) {
-        await updateDentalCase(row.id, { status: "dispatched", dispatch }, { timeline: { status: "dispatched", at: now, by: staff.id, byName: staff.name, note: [`Challan ${challan} · ${how}`, note].filter(Boolean).join(" · ") } });
-        if (pickup) {
-          await updateDentalCase(row.id, { status: "delivered", deliveredAt: now, receivedBy: handedTo }, { timeline: { status: "delivered", at: now, by: staff.id, byName: staff.name, note: handedTo ? `Collected by ${handedTo}` : "Collected by the clinic" } });
+      if (pickup && !handedTo) throw new AppError(400,"Enter the name of the person collecting the work.");
+      await transaction(async () => {
+        const snapshot: DentalCase[] = [];
+        for (const row of rows) {
+          await unchanged(row);
+          if (row.work && (row.work.stage !== "ready" || row.work.paused)) throw new AppError(409,"Complete production and quality approval first.");
+          const trips = [...(row.trips ?? []),{id:dispatch.id,no:dispatch.no}];
+          const patch = {dispatch,trips,...(row.work?{work:{...row.work,retry:"",reason:""}}:{}),deliveredAt:null,receivedBy:null,firstDelivery:row.firstDelivery ?? row.deliveredAt ?? null};
+          await updateDentalCase(row.id, {...patch,status:"dispatched"}, {timeline:{status:"dispatched",at:now,by:staff.id,byName:staff.name,note:[`Challan ${challan} · ${how}`,row.work?.approved?"QC "+row.work.approved:"Dispatch approved by "+staff.name,note].filter(Boolean).join(" · ")}});
+          snapshot.push({...row,...patch,status:"dispatched",timeline:[],files:[]});
+          if(pickup) await updateDentalCase(row.id,{status:"delivered",deliveredAt:now,receivedBy:handedTo},{timeline:{status:"delivered",at:now,by:staff.id,byName:staff.name,note:"Collected by "+handedTo}});
         }
-      }
-      await writeAudit({ clinicId: lab.id, actor: staff.id, action: "dental_case.dispatch", entity: "dental_case", entityId: dispatch.id, detail: `${challan}: ${rows.length} item(s), ${input.mode}` });
+        await collection<{_id:string;labId:string;rows:DentalCase[]}>("dental_trips").insertOne({_id:dispatch.id,labId:lab.id,rows:snapshot},mongoOptions());
+        await writeAudit({clinicId:lab.id,actor:staff.id,action:"dental_case.dispatch",entity:"dental_case",entityId:dispatch.id,detail:challan+" · "+rows.length+" items"});
+      });
       const client = await findDentalClient(lab.id, rows[0]!.clientId);
       const status = pickup ? "delivered" : "dispatched";
       const notified = client ? await tellClinicOfTrip(lab, client, rows.map((row) => ({ ...row, deliveredAt: pickup ? now : row.deliveredAt })), status, { challan, how, note }) : "none";
@@ -1647,7 +1720,7 @@ export function createDentalLabService(notifications: NotificationService, secre
     },
 
     /** The trip reached the clinic: its items (all, or the ones picked) are delivered, with who took them. One message, each item's warranty in it. */
-    async deliverItems(staff: StaffRecord, input: { caseIds: string[]; receivedBy?: string | null; note?: string | null }) {
+    async deliverItems(staff: StaffRecord, input: { caseIds: string[]; receivedBy?: string | null; note?: string | null; proof?: {fileName:string;data:string} }) {
       const lab = await labFor(staff);
       const ids = [...new Set(input.caseIds)];
       if (!ids.length) throw new AppError(400, "Pick the items that reached the clinic.");
@@ -1663,9 +1736,15 @@ export function createDentalLabService(notifications: NotificationService, secre
       const note = clean(input.note, 300);
       const now = new Date().toISOString();
       rows.sort((a, b) => (a.orderNo ?? a.caseNo) - (b.orderNo ?? b.caseNo) || (a.itemNo ?? 0) - (b.itemNo ?? 0));
+      if (!receivedBy?.trim()) throw new AppError(400,"Enter the receiver’s name.");
+      await transaction(async () => {
       for (const row of rows) {
+        await unchanged(row);
+        if(await roleOf(staff)==="delivery" && row.work?.driver!==staff.id) throw new AppError(403,"This trip was reassigned.");
+        if(input.proof) await addFile(row,staff,input.proof);
         await updateDentalCase(row.id, { status: "delivered", deliveredAt: now, receivedBy }, { timeline: { status: "delivered", at: now, by: staff.id, byName: staff.name, note: [receivedBy ? `Received by ${receivedBy}` : null, note].filter(Boolean).join(" · ") || null } });
       }
+      });
       const client = await findDentalClient(lab.id, rows[0]!.clientId);
       const challans = [...new Set(rows.map((row) => (row.dispatch ? challanId(code, row.dispatch.no) : null)).filter(Boolean))] as string[];
       const notified = client
@@ -1681,7 +1760,7 @@ export function createDentalLabService(notifications: NotificationService, secre
     async deliveries(staff: StaffRecord) {
       const lab = await labFor(staff);
       const code = await codeOf(lab);
-      const [open, clientList] = await Promise.all([listDentalCases({ labId: lab.id, status: [...TO_SEND, "dispatched"] }, 1000), listDentalClients(lab.id)]);
+      const [open, clientList] = await Promise.all([listDentalCases({ labId: lab.id, status: [...TO_SEND, "dispatched"] }), listDentalClients(lab.id)]);
       const names = new Map(clientList.map((client) => [client.id, client.name]));
       const today = getClinicToday(lab.timezone || "Asia/Kolkata");
       const item = (row: DentalCase) => ({
@@ -1702,7 +1781,7 @@ export function createDentalLabService(notifications: NotificationService, secre
       const byOrder = (a: DentalCase, b: DentalCase) => (a.orderNo ?? a.caseNo) - (b.orderNo ?? b.caseNo) || (a.itemNo ?? 0) - (b.itemNo ?? 0);
       // Still at the lab, per clinic: the clinic with the most pressing item first.
       const holding = new Map<string, DentalCase[]>();
-      for (const row of open.filter((row) => TO_SEND.includes(row.status))) holding.set(row.clientId, [...(holding.get(row.clientId) ?? []), row]);
+      for (const row of open.filter((row) => TO_SEND.includes(row.status)&&(!row.work||row.work.stage==="ready"&&!row.work.paused))) holding.set(row.clientId, [...(holding.get(row.clientId) ?? []), row]);
       const firstDue = (rows: DentalCase[]) => rows.map((row) => (row.urgent ? "0" : "1") + (row.dueDate ?? "9999")).sort()[0]!;
       const toSend = [...holding.entries()]
         .map(([clientId, rows]) => ({ clientId, clientName: names.get(clientId) ?? "-", items: rows.sort(byOrder).map(item), key: firstDue(rows) }))
@@ -1817,7 +1896,7 @@ export function createDentalLabService(notifications: NotificationService, secre
       if (type === "exchange" && input.rateId && input.rateId !== row.rateId) {
         const rate = await findDentalRate(lab.id, input.rateId);
         if (!rate || !rate.active) throw new AppError(400, "That item is not on the price list any more.");
-        swap = { rateId: rate.id, workName: rate.name, material: rate.material, warrantyMonths: rate.warrantyMonths ?? null };
+        swap = { agreedRate: rateFor(rate, client), rateId: rate.id, workName: rate.name, material: rate.material, warrantyMonths: rate.warrantyMonths ?? null };
       }
       const now = new Date().toISOString();
       // A warranty claim is free; an exchange (the clinic asked for other work) is charged unless the lab says not.
@@ -1827,6 +1906,7 @@ export function createDentalLabService(notifications: NotificationService, secre
       const remake: DentalCase = {
         ...row,
         ...swap,
+        trips: [], firstDelivery: null, work: undefined,
         warrantyUntil: carriedUntil,
         id: randomUUID(),
         caseNo: await nextDentalNumber(`${lab.id}:case`),
@@ -1905,20 +1985,21 @@ export function createDentalLabService(notifications: NotificationService, secre
       const lab = await labFor(staff);
       const row = await findDentalCase(caseId);
       if (!row || row.labId !== lab.id) throw new AppError(404, "Order not found");
+      if(await roleOf(staff)==="technician"&&(row.work?.technician!==staff.id||!row.files.some(f=>f.id===fileId&&!/^(signature-|delivery-)/.test(f.fileName))))throw new AppError(403,"File not assigned to you.");
       const file = await findDentalFile(caseId, fileId);
       if (!file) throw new AppError(404, "File not found");
       return file;
     },
 
     async labInvoices(staff: StaffRecord, filter: { clientId?: string }) {
-      const lab = await labFor(staff, true);
+      const lab = await finance(staff);
       const [rows, clients] = await Promise.all([listDentalInvoices({ labId: lab.id, clientId: filter.clientId }), listDentalClients(lab.id)]);
       const names = new Map(clients.map((client) => [client.id, client.name]));
-      return { invoices: rows.map((row) => ({ ...row, clientName: names.get(row.clientId) ?? "-" })) };
+      return { deposits:await deposits(lab.id,filter.clientId), invoices: rows.map((row) => ({ ...row, clientName: names.get(row.clientId) ?? "-" })) };
     },
 
     async labInvoice(staff: StaffRecord, invoiceId: string) {
-      const lab = await labFor(staff, true);
+      const lab = await finance(staff);
       const row = await findDentalInvoice(invoiceId);
       if (!row || row.labId !== lab.id) throw new AppError(404, "Invoice not found");
       const client = await findDentalClient(lab.id, row.clientId);
@@ -1927,7 +2008,7 @@ export function createDentalLabService(notifications: NotificationService, secre
 
     /** A bill for a clinic: its cases at the agreed rates, plus any extra lines, with optional GST. */
     async createInvoice(staff: StaffRecord, input: InvoiceInput) {
-      const lab = await labFor(staff, true);
+      const lab = await finance(staff);
       const client = await findDentalClient(lab.id, input.clientId);
       if (!client) throw new AppError(404, "Choose the clinic.");
       const caseIds = [...new Set(input.caseIds)];
@@ -1946,11 +2027,12 @@ export function createDentalLabService(notifications: NotificationService, secre
       for (const { row } of ordered) {
         if (!row || row.labId !== lab.id || row.clientId !== client.id) throw new AppError(400, "An order is not this clinic's.");
         if (row.invoiceId) throw new AppError(409, `Order ${dentalItemId(await codeOf(lab), row)} is already on an invoice.`);
+        if (row.status === "placed") throw new AppError(409, "Accept the order before billing.");
         if (row.status === "cancelled") throw new AppError(409, `Order ${dentalItemId(await codeOf(lab), row)} was cancelled.`);
         const rate = row.rateId ? rates.get(row.rateId) : undefined;
         // A remake the lab made for its own mistake is not charged.
         const free = Boolean(row.remakeOf && !row.remakeOf.chargeable);
-        const unitRate = rate && !free ? rateFor(rate, client) : 0;
+        const unitRate = free ? 0 : row.agreedRate ?? (rate ? rateFor(rate, client) : 0);
         const itemDetails = caseDetails(row, code, false);
         items.push({
           caseId: row.id,
@@ -1966,7 +2048,7 @@ export function createDentalLabService(notifications: NotificationService, secre
             .filter(Boolean)
             .join(" · ") || null,
           // The lab's own calendar day: a case delivered at 00:10 IST is that day, not the UTC day before.
-          deliveryDate: getClinicToday(lab.timezone || "Asia/Kolkata", new Date(row.deliveredAt ?? row.updatedAt)),
+          deliveryDate: row.status === "delivered" && row.deliveredAt ? getClinicToday(lab.timezone || "Asia/Kolkata", new Date(row.deliveredAt)) : null,
           units: row.units,
           rate: unitRate,
           amount: round2(unitRate * row.units),
@@ -2016,36 +2098,44 @@ export function createDentalLabService(notifications: NotificationService, secre
         createdAt: now,
         updatedAt: now,
       };
-      const taken = await setCasesInvoice(lab.id, caseIds, invoice.id);
-      if (taken !== caseIds.length) {
-        await setCasesInvoice(lab.id, caseIds, null, invoice.id);
-        throw new AppError(409, "An order was just billed on another invoice. Reload and try again.");
-      }
-      await insertDentalInvoice(invoice);
-      await writeAudit({ clinicId: lab.id, actor: staff.id, action: "dental_invoice.create", entity: "dental_invoice", entityId: invoice.id, detail: `${invoice.invoiceNo} · ₹${invoice.total}` });
+      await transaction(async () => {
+        for(const row of picked) if(row) await unchanged(row);
+        if(input.send) await checkLimit(lab.id,client.id,invoice.total);
+        const taken = await setCasesInvoice(lab.id,caseIds,invoice.id);
+        if(taken!==caseIds.length) throw new AppError(409,"An item was already invoiced. Refresh and retry.");
+        await insertDentalInvoice({...invoice,...(input.send ? {status:"sent" as const,sentAt:now,issuedBy:staff.id} : {})});
+        await writeAudit({ clinicId: lab.id, actor: staff.id, action: "dental_invoice.create", entity: "dental_invoice", entityId: invoice.id, detail: invoice.invoiceNo });
+      });
       let notified: "whatsapp" | "email" | "none" | null = null;
       if (input.send) {
-        await updateDentalInvoice(invoice.id, { status: "sent", sentAt: now });
+
         notified = await sendInvoice(lab, { ...invoice, status: "sent", sentAt: now });
+        await updateDentalInvoice(invoice.id,{channel:notified});
       }
       return { ...(await findDentalInvoice(invoice.id))!, clientName: client.name, notified };
     },
 
     async sendInvoice(staff: StaffRecord, invoiceId: string) {
-      const lab = await labFor(staff, true);
+      const lab = await finance(staff);
       const row = await findDentalInvoice(invoiceId);
       if (!row || row.labId !== lab.id) throw new AppError(404, "Invoice not found");
       if (row.status === "cancelled") throw new AppError(409, "This invoice was cancelled.");
       const now = new Date().toISOString();
       const status = row.status === "draft" ? "sent" : row.status;
-      await updateDentalInvoice(row.id, { status, sentAt: now });
+      await transaction(async () => {
+        const current = await findDentalInvoice(row.id);
+        if(!current || current.status !== row.status || current.sentAt !== row.sentAt) throw new AppError(409,"Invoice changed. Refresh first.");
+        if(row.status === "draft") await checkLimit(lab.id,row.clientId,row.total);
+        await updateDentalInvoice(row.id,{status,sentAt:now,issuedBy:staff.id});
+      });
       const notified = await sendInvoice(lab, { ...row, status, sentAt: now });
+      await updateDentalInvoice(row.id,{channel:notified});
       return { ...(await findDentalInvoice(row.id))!, notified };
     },
 
     /** The lab reminds a clinic of an unpaid invoice now. */
     async remindInvoice(staff: StaffRecord, invoiceId: string) {
-      const lab = await labFor(staff, true);
+      const lab = await finance(staff);
       const row = await findDentalInvoice(invoiceId);
       if (!row || row.labId !== lab.id) throw new AppError(404, "Invoice not found");
       if (!remindable(row)) throw new AppError(400, "Only a sent invoice with a balance can be reminded.");
@@ -2075,7 +2165,7 @@ export function createDentalLabService(notifications: NotificationService, secre
         const hour = Number(new Intl.DateTimeFormat("en-GB", { hour: "2-digit", hour12: false, timeZone }).format(now));
         if (hour < 10 || hour >= 19) continue;
         const today = getClinicToday(timeZone, now);
-        for (const row of await listDentalInvoices({ labId }, 1000)) {
+        for (const row of await listDentalInvoices({ labId })) {
           if (!remindable(row) || !row.dueDate || row.dueDate >= today) continue;
           const count = row.reminderCount ?? 0;
           const step = REMINDER_DAYS[count];
@@ -2091,10 +2181,19 @@ export function createDentalLabService(notifications: NotificationService, secre
     },
 
     async labRecordPayment(staff: StaffRecord, invoiceId: string, input: PaymentInput) {
-      const lab = await labFor(staff, true);
-      const row = await findDentalInvoice(invoiceId);
-      if (!row || row.labId !== lab.id) throw new AppError(404, "Invoice not found");
-      return this.recordPayment(row, staff, input, "lab", lab.timezone);
+      const lab = await finance(staff);
+      return transaction(async () => {
+        const row = await findDentalInvoice(invoiceId);
+        if (!row || row.labId !== lab.id) throw new AppError(404,"Invoice not found");
+        if(input.key){
+          const previous = row.payments.find(p=>p.key===input.key);
+          if(previous){
+            if(previous.amount!==round2(input.amount)||previous.mode!==input.mode) throw new AppError(409,"Receipt already recorded.");
+            return row;
+          }
+        }
+        return this.recordPayment(row,staff,input,"lab",lab.timezone);
+      });
     },
 
     async recordPayment(row: DentalInvoice, staff: StaffRecord, input: PaymentInput, by: "lab", timezone: string | null | undefined) {
@@ -2103,7 +2202,9 @@ export function createDentalLabService(notifications: NotificationService, secre
       if (!Number.isFinite(amount) || amount <= 0) throw new AppError(400, "Enter the amount paid.");
       if (amount > row.balance + 0.001) throw new AppError(400, `The balance is only ₹${row.balance.toLocaleString("en-IN")}.`);
       const date = input.date && isValidIsoDate(input.date) ? input.date : getClinicToday(timezone || "Asia/Kolkata");
+      if (date > getClinicToday(timezone || "Asia/Kolkata")) throw new AppError(400,"A receipt cannot be in the future.");
       const payment: DentalInvoicePayment = {
+        key:input.key,kind:"payment",
         id: randomUUID(),
         date,
         amount,
@@ -2120,20 +2221,22 @@ export function createDentalLabService(notifications: NotificationService, secre
     },
 
     async cancelInvoice(staff: StaffRecord, invoiceId: string) {
-      const lab = await labFor(staff, true);
+      const lab = await finance(staff);
+      return transaction(async () => {
       const row = await findDentalInvoice(invoiceId);
       if (!row || row.labId !== lab.id) throw new AppError(404, "Invoice not found");
       if (row.status === "cancelled") return row;
-      if (row.paid > 0) throw new AppError(409, "This invoice has payments on it. Record a refund outside ClinicTurn first.");
+      if (row.paid > 0) throw new AppError(409, "This invoice has payments on it. Reverse receipts or record the refund first.");
       await updateDentalInvoice(row.id, { status: "cancelled" });
       // Its cases can go on a new invoice.
       await setCasesInvoice(lab.id, row.items.flatMap((item) => (item.caseId ? [item.caseId] : [])), null, row.id);
       await writeAudit({ clinicId: lab.id, actor: staff.id, action: "dental_invoice.cancel", entity: "dental_invoice", entityId: row.id, detail: row.invoiceNo });
       return (await findDentalInvoice(row.id))!;
+      });
     },
 
     async labInvoicePdf(staff: StaffRecord, invoiceId: string) {
-      const lab = await labFor(staff, true);
+      const lab = await finance(staff);
       const row = await findDentalInvoice(invoiceId);
       if (!row || row.labId !== lab.id) throw new AppError(404, "Invoice not found");
       return { pdf: await invoicePdf(row), fileName: `${row.invoiceNo}.pdf` };

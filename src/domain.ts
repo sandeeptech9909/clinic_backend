@@ -59,6 +59,7 @@ export type RxTiming = "after_food" | "before_food" | "empty_stomach" | "bedtime
 export type RxLanguage = "en" | "hi" | "gu";
 
 export type DigitalRx = {
+  accentColor?: string;
   rxId?: string;
   doctorId?: string;
   doctorName?: string;

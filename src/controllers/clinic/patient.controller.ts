@@ -30,6 +30,8 @@ export function createPatientController(queue: QueueService, actor: ActorFn, pri
       queue.setRecall(await actor(header), patientId, everyMonths),
     revealPhone: async (header: string | undefined, patientId: string) =>
       queue.revealPhone(await actor(header), patientId),
+    updateAddress: async (header: string | undefined, patientId: string, address: string | null) =>
+      queue.updateAddress(await actor(header), patientId, address),
     createPatient: async (
       header: string | undefined,
       body: {
@@ -41,6 +43,7 @@ export function createPatientController(queue: QueueService, actor: ActorFn, pri
         patientId?: string | null;
         forceNewPatient?: boolean;
         age?: number | null;
+        address?: string | null;
         guardianName?: string | null;
         birthDate?: string | null;
       },

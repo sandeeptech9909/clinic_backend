@@ -203,7 +203,7 @@ export function registerCareRoutes(app: AppInstance, care: CareService, actor: A
   );
 }
 
-/** Packages and memberships, pharmacy stock, and staff attendance. */
+/** Packages and memberships, and staff attendance. */
 export function registerClinicOpsRoutes(app: AppInstance, ops: OpsService, actor: ActorFn) {
   const billing = createBillingReportService();
   const who = (request: { headers: { authorization?: string } }) => actor(request.headers.authorization);
@@ -269,39 +269,6 @@ export function registerClinicOpsRoutes(app: AppInstance, ops: OpsService, actor
   app.post("/memberships/:id/cancel", { schema: { params: z.object({ id }) } }, async (request) => ops.cancelMembership(await who(request), request.params.id));
   app.get("/patients/:patientId/memberships", { schema: { params: patientParams } }, async (request) =>
     ops.patientMemberships(await who(request), request.params.patientId),
-  );
-
-  const itemBody = z.object({
-    name: z.string().max(100),
-    unit: z.string().max(30),
-    reorderAt: z.number().min(0).max(100_000),
-    price: z.number().min(0).max(1_000_000),
-    batch: z.string().max(60).nullable().optional(),
-    expiry: date.nullable().optional(),
-    openingStock: z.number().int().min(0).max(100_000).optional(),
-  });
-  app.get("/pharmacy", async (request) => ops.stock(await who(request)));
-  app.post("/pharmacy/items", { schema: { body: itemBody } }, async (request) => ops.saveStockItem(await who(request), null, request.body));
-  app.put("/pharmacy/items/:id", { schema: { params: z.object({ id }), body: itemBody } }, async (request) =>
-    ops.saveStockItem(await who(request), request.params.id, request.body),
-  );
-  app.delete("/pharmacy/items/:id", { schema: { params: z.object({ id }) } }, async (request) => ops.removeStockItem(await who(request), request.params.id));
-  app.post(
-    "/pharmacy/items/:id/moves",
-    {
-      schema: {
-        params: z.object({ id }),
-        body: z.object({
-          qty: z.number().int(),
-          reason: z.enum(["purchase", "sale", "adjust", "expired"]),
-          note: z.string().max(200).nullable().optional(),
-          patientName: z.string().max(80).nullable().optional(),
-          batch: z.string().max(60).nullable().optional(),
-          expiry: date.nullable().optional(),
-        }),
-      },
-    },
-    async (request) => ops.moveStock(await who(request), request.params.id, request.body),
   );
 
   app.get("/attendance", { schema: { querystring: z.object({ month: z.string().max(7).optional() }) } }, async (request) =>

@@ -65,6 +65,42 @@ describe("appointments, walk-ins, late patients and a stopped clinic, end to end
   };
   const line = async () => (await queue.queue(owner, doctorId, today)).waiting;
 
+  const daily = (phone: string, firstName: string) => queue.bookAppointment(owner, {
+    doctorId, visitDate: today, firstName, lastName: "Walk", phone, age: 30, source: "whatsapp", consent: true,
+  });
+
+  test("walk-in and advance token share a line, checked-in patients go first", async () => {
+    const reserved = await daily(nextPhone(), "Reserved");
+    const present = await walkIn("Present");
+    assert.ok(present.tokenNo > reserved.tokenNo);
+    assert.deepEqual((await line()).map(row => row.id), [present.id, reserved.id]);
+    await queue.setStatus(owner, reserved.id, "arrived");
+    assert.deepEqual((await line()).map(row => row.id), [reserved.id, present.id]);
+    await queue.setStatus(owner, reserved.id, "in_consultation");
+    await assert.rejects(queue.setStatus(owner, reserved.id, "arrived", "booked"), /already moved/);
+    assert.equal((await queue.queue(owner, doctorId, today)).nowServing?.id, reserved.id);
+  });
+
+  test("simultaneous booking and walk-in for one patient leave one active token", async () => {
+    const phone = nextPhone();
+    const results = await Promise.allSettled([
+      daily(phone, "Same"),
+      queue.walkIn(owner, { doctorId, firstName: "Same", lastName: "Walk", phone, age: 30, consent: true, paymentStatus: "pending" }),
+    ]);
+    assert.equal(results.filter(result => result.status === "fulfilled").length, 1);
+    assert.equal((await line()).length, 1);
+  });
+
+  test("different patients racing for the last token cannot overfill the day", async () => {
+    await replaceSchedules(doctorId, allDay.map(row => ({ ...row, maxTokens: 1 })));
+    const results = await Promise.allSettled([daily(nextPhone(), "Booked"), walkIn("Present")]);
+    assert.equal(results.filter(result => result.status === "fulfilled").length, 1);
+    assert.equal((await line()).length, 1);
+    assert.ok(!(await booking.getAvailableDays(clinicId, doctorId)).some(day => day.date === today));
+    await booking.cancel(clinicId, (await line())[0]!.id);
+    assert.equal((await booking.getAvailableDays(clinicId, doctorId)).find(day => day.date === today)?.remaining, 1);
+  });
+
   test("1. a patient on time for their appointment goes in before the walk-ins", async () => {
     const first = await walkIn("First");
     const second = await walkIn("Second");
@@ -107,7 +143,7 @@ describe("appointments, walk-ins, late patients and a stopped clinic, end to end
   });
 
   test("4. a patient more than 15 minutes late loses the booked time", async () => {
-    const late = await appointment("Late", now.minutes + 200);
+    const late = await appointment("Late", now.minutes + 80);
     // Their time was 40 minutes ago.
     await collection("appointments").updateOne({ _id: late.id } as never, { $set: { timeSlot: slot(now.minutes - 40) } } as never);
     const waitingCard = (await line()).find((row) => row.id === late.id)!;
@@ -122,7 +158,7 @@ describe("appointments, walk-ins, late patients and a stopped clinic, end to end
   });
 
   test("5. a late patient not checked in can still be called by the desk", async () => {
-    const late = await appointment("Gone", now.minutes + 230);
+    const late = await appointment("Gone", now.minutes + 100);
     await collection("appointments").updateOne({ _id: late.id } as never, { $set: { timeSlot: slot(now.minutes - 40) } } as never);
     assert.equal((await queue.nextPatient(owner, doctorId)).appointmentId, late.id, "the desk can still call them; it is their choice");
   });

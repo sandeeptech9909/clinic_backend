@@ -50,6 +50,7 @@ const FOOTER = 50;
 
 export function letterheadDocument(input: {
   title: string;
+  prescription?: { date: string; number?: string };
   accent?: string | null;
   head: Letterhead;
   /** Right of the letterhead: the document's big id and lines under it (doctor, status…). */
@@ -59,6 +60,14 @@ export function letterheadDocument(input: {
   footer: { note?: string | null; line: string };
 }) {
   const accent = input.accent && /^#[0-9a-f]{6}$/i.test(input.accent) ? input.accent : DEFAULT_ACCENT;
+  // Contrasting text for custom prescription backgrounds; leave other documents alone.
+  const [r, g, b] = [1, 3, 5].map(index => {
+    const channel = parseInt(accent.slice(index, index + 2), 16) / 255;
+    return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+  });
+  const luminance = r! * 0.2126 + g! * 0.7152 + b! * 0.0722;
+  const onAccent = input.prescription && luminance > 0.18 ? "#000000" : "#ffffff";
+  const accentText = input.prescription && luminance > 0.14 ? INK : accent;
   const tint = shade(accent, 0.93);
   const strongTint = shade(accent, 0.85);
   const doc = new PDFDocument({ size: "A4", margin: 0, bufferPages: true, info: { Title: input.title, Author: input.head.name } });
@@ -105,7 +114,7 @@ export function letterheadDocument(input: {
     doc.font(bold ? "latin-bold" : "latin").fontSize(size);
     return doc.heightOfString(value || " ", { width, lineGap: 1.5 });
   };
-  const label = (value: string, x: number, y: number, width?: number, color = MUTED) => text(value.toUpperCase(), x, y, { size: 7.5, color, bold: true, width });
+  const label = (value: string, x: number, y: number, width?: number, color = MUTED) => text(value.toUpperCase(), x, y, { size: input.prescription ? 9 : 7.5, color, bold: true, width });
 
   // ——— Letterhead ———
   doc.rect(0, 0, W, 6).fill(accent);
@@ -131,41 +140,60 @@ export function letterheadDocument(input: {
         .map((word) => word[0]!.toUpperCase())
         .join("") || "+";
     doc.roundedRect(M, y, logoSize, logoSize, 12).fill(accent);
-    text(initials, M, y + 17, { size: 18, bold: true, color: "#ffffff", width: logoSize, align: "center" });
+    text(initials, M, y + 17, { size: 18, bold: true, color: onAccent, width: logoSize, align: "center" });
   }
   textX = M + logoSize + 14;
-  const rightW = input.right ? inner * 0.36 : 0;
-  const leftW = inner - (textX - M) - rightW - 10;
-  text(input.head.name, textX, y - 2, { size: 17, bold: true, width: leftW });
-  let ly = doc.y + 1;
-  if (input.head.tagline) {
-    text(input.head.tagline, textX, ly, { size: 9, color: accent, width: leftW });
-    ly = doc.y + 1;
-  }
-  const contact = [input.head.address, [input.head.phone ? `Phone ${input.head.phone}` : null, input.head.email].filter(Boolean).join(" · "), ...(input.head.extra ?? [])].filter(Boolean).join("\n");
-  if (contact) {
-    text(contact, textX, ly, { size: 8.5, color: MUTED, width: leftW });
-    ly = doc.y;
-  }
-  let ry = y;
-  if (input.right) {
-    const rx = W - M - rightW;
-    text(input.right.title, rx, y - 2, { size: input.right.titleSize ?? (input.right.title.length > 14 ? 15 : 18), bold: true, color: input.right.titleColor === "ink" ? INK : accent, width: rightW, align: "right" });
-    ry = doc.y + 1;
-    for (const line of input.right.lines ?? []) {
-      text(line, rx, ry, { size: 8.5, color: MUTED, width: rightW, align: "right" });
-      ry = doc.y;
+  if (input.prescription) {
+    const metaWidth = 134;
+    const metaX = W - M - metaWidth;
+    const contentWidth = metaX - textX - 12;
+    const top = y;
+    text("PRESCRIPTION", metaX, top, { size: 10, bold: true, color: accentText, width: metaWidth, align: "right" });
+    text(input.prescription.date, metaX, top + 17, { size: 12, bold: true, width: metaWidth, align: "right" });
+    if (input.prescription.number) text(input.prescription.number, metaX, top + 36, { size: 10, color: MUTED, width: metaWidth, align: "right" });
+    text(input.right?.title || input.head.name, textX, top - 2, { size: 20, bold: true, width: contentWidth });
+    text(input.head.name, textX, doc.y + 3, { size: 12, bold: true, color: accentText, width: contentWidth });
+    const credentials = input.right?.lines?.join("  ·  ");
+    if (credentials) text(credentials, textX, doc.y + 2, { size: 10, color: MUTED, width: contentWidth });
+    y = Math.max(doc.y, top + logoSize);
+    const contact = [input.head.address, input.head.phone].filter(Boolean).join("  ·  ");
+    if (contact) y += 8 + text(contact, M, y + 8, { size: 10.5, color: MUTED, width: inner });
+    y += 14;
+  } else {
+    const rightW = input.right ? inner * 0.36 : 0;
+    const leftW = inner - (textX - M) - rightW - 10;
+    text(input.head.name, textX, y - 2, { size: 17, bold: true, width: leftW });
+    let ly = doc.y + 1;
+    if (input.head.tagline) {
+      text(input.head.tagline, textX, ly, { size: 9, color: accent, width: leftW });
+      ly = doc.y + 1;
     }
-  }
-  y = Math.max(ly, ry, 28 + logoSize) + 12;
-  doc.moveTo(M, y).lineTo(W - M, y).lineWidth(1).strokeColor(LINE).stroke();
-  y += 12;
+    const contact = [input.head.address, [input.head.phone ? `Phone ${input.head.phone}` : null, input.head.email].filter(Boolean).join(" · "), ...(input.head.extra ?? [])].filter(Boolean).join("\n");
+    if (contact) {
+      text(contact, textX, ly, { size: 8.5, color: MUTED, width: leftW });
+      ly = doc.y;
+    }
+    let ry = y;
+    if (input.right) {
+      const rx = W - M - rightW;
+      text(input.right.title, rx, y - 2, { size: input.right.titleSize ?? (input.right.title.length > 14 ? 15 : 18), bold: true, color: input.right.titleColor === "ink" ? INK : accent, width: rightW, align: "right" });
+      ry = doc.y + 1;
+      for (const line of input.right.lines ?? []) {
+        text(line, rx, ry, { size: 8.5, color: MUTED, width: rightW, align: "right" });
+        ry = doc.y;
+      }
+    }
+    y = Math.max(ly, ry, 28 + logoSize) + 12;
+    doc.moveTo(M, y).lineTo(W - M, y).lineWidth(1).strokeColor(LINE).stroke();
+    y += 12;
 
-  // ——— Title band ———
-  doc.rect(M, y, inner, 26).fill(accent);
-  text(input.band.label.toUpperCase(), M + 12, y + 8, { size: 10, bold: true, color: "#ffffff", width: inner / 2 });
-  if (input.band.meta) text(input.band.meta, M + inner / 3, y + 8.5, { size: 9, color: shade(accent, 0.85), width: (inner * 2) / 3 - 12, align: "right" });
-  y += 36;
+    // ——— Title band ———
+    doc.rect(M, y, inner, 26).fill(accent);
+    text(input.band.label.toUpperCase(), M + 12, y + 8, { size: 10, bold: true, color: "#ffffff", width: inner / 2 });
+    if (input.band.meta) text(input.band.meta, M + inner / 3, y + 8.5, { size: 9, color: shade(accent, 0.85), width: (inner * 2) / 3 - 12, align: "right" });
+    y += 36;
+
+  }
 
   const bottom = H - FOOTER - 14;
   const state = { y };
@@ -181,25 +209,42 @@ export function letterheadDocument(input: {
 
   /** Rows of bordered label/value cells; each row's shares add up to 1. */
   const grid = (rows: Cell[][]) => {
+    const valueSize = input.prescription ? 11.5 : 10;
     for (const row of rows) {
-      const heights = row.map((cell) => heightOf(cell.value, 10, inner * cell.share - 16, cell.strong));
-      const rowH = Math.max(32, 18 + Math.max(...heights) + 6);
+      const patientRow = input.prescription && row[0]?.label === "Patient name";
+      const size = patientRow ? 14 : valueSize;
+      const heights = row.map((cell) => heightOf(cell.value, size, inner * cell.share - 16, cell.strong));
+      const rowH = Math.max(32, 18 + Math.max(...heights) + (input.prescription ? 14 : 6));
       ensure(rowH);
+      if (input.prescription) doc.rect(M, state.y, inner, rowH).fill(tint);
       let x = M;
       for (const cell of row) {
         const w = inner * cell.share;
-        doc.rect(x, state.y, w, rowH).lineWidth(0.7).strokeColor(LINE).stroke();
-        label(cell.label, x + 8, state.y + 6, w - 16);
-        text(cell.value || "—", x + 8, state.y + 16, { size: 10, bold: cell.strong, color: cell.tone ?? INK, width: w - 16 });
+        if (!input.prescription) doc.rect(x, state.y, w, rowH).lineWidth(0.7).strokeColor(LINE).stroke();
+        label(cell.label, x + (input.prescription ? 12 : 8), state.y + (input.prescription ? 8 : 6), w - 16);
+        text(cell.value || "—", x + (input.prescription ? 12 : 8), state.y + (input.prescription ? 21 : 16), { size, bold: cell.strong, color: cell.tone ?? INK, width: w - 16 });
         x += w;
       }
       state.y += rowH;
+      if (patientRow) doc.moveTo(M + 10, state.y).lineTo(W - M - 10, state.y).lineWidth(0.7).strokeColor(LINE).stroke();
     }
     state.y += 10;
   };
 
   /** A small heading for the next block. */
   const section = (title: string, right?: string | null) => {
+    if (input.prescription) {
+      ensure(95);
+      const treatment = title === "Treatment plan";
+      if (treatment) {
+        doc.font("Times-BoldItalic").fontSize(25).fillColor(accentText).text("R", M, state.y - 2, { lineBreak: false });
+        doc.font("Times-BoldItalic").fontSize(16).text("x", M + 16, state.y + 10, { lineBreak: false });
+      }
+      text(title, M + (treatment ? 34 : 0), state.y, { size: 16, bold: true });
+      if (right) text(right, W - M - 100, state.y + 4, { size: 10, color: MUTED, width: 100, align: "right" });
+      state.y += 33;
+      return;
+    }
     ensure(40);
     label(title, M, state.y, inner / 2);
     if (right) text(right, M + inner / 2, state.y - 1, { size: 8, color: MUTED, width: inner / 2, align: "right" });
@@ -208,9 +253,11 @@ export function letterheadDocument(input: {
 
   /** A labelled paragraph. */
   const block = (title: string, body: string) => {
-    ensure(30 + heightOf(body, 10.5, inner));
+    const size = input.prescription ? 12 : 10.5;
+    ensure(38 + heightOf(body, size, inner));
     label(title, M, state.y);
-    state.y += 11 + text(body, M, state.y + 11, { size: 10.5, width: inner }) + 9;
+    const offset = input.prescription ? 16 : 11;
+    state.y += offset + text(body, M, state.y + offset, { size, width: inner }) + (input.prescription ? 17 : 9);
   };
 
   /** A tinted box for instructions the reader must not miss. */
@@ -225,18 +272,22 @@ export function letterheadDocument(input: {
 
   /** A bordered table; its header repeats on a new page. A row's `band` starts a group (an order). */
   const table = (columns: Column[], rows: TableRow[], options: { empty?: string } = {}) => {
+    const cellSize = input.prescription ? 11.5 : 9.5;
+    const strongSize = input.prescription ? 12 : 10;
+    const pad = input.prescription ? 10 : 7;
+    const headerHeight = input.prescription ? 32 : 22;
     const widths = columns.map((column) => column.width);
     const flex = widths.findIndex((width) => width === 0);
     if (flex >= 0) widths[flex] = inner - widths.reduce((sum, width) => sum + width, 0);
     const head = () => {
-      doc.rect(M, state.y, inner, 22).fill(tint);
-      doc.rect(M, state.y, inner, 22).lineWidth(0.7).strokeColor(LINE).stroke();
+      doc.rect(M, state.y, inner, headerHeight).fill(input.prescription ? accent : tint);
+      doc.rect(M, state.y, inner, headerHeight).lineWidth(0.7).strokeColor(LINE).stroke();
       let x = M;
       columns.forEach((column, index) => {
-        text(column.label, x + 6, state.y + 7, { size: 8, bold: true, color: MUTED, width: widths[index]! - 12, align: column.align });
+        text(column.label, x + 6, state.y + (input.prescription ? 10 : 7), { size: input.prescription ? 10 : 8, bold: true, color: input.prescription ? onAccent : MUTED, width: widths[index]! - 12, align: column.align });
         x += widths[index]!;
       });
-      state.y += 22;
+      state.y += headerHeight;
     };
     ensure(60);
     head();
@@ -245,13 +296,14 @@ export function letterheadDocument(input: {
       text(options.empty ?? "Nothing here", M + 8, state.y + 9, { size: 10, color: MUTED });
       state.y += 28;
     }
+    let rowIndex = 0;
     for (const row of rows) {
       const cellHeights = row.cells.map((cell, index) => {
         const width = widths[index]! - 12;
-        if (typeof cell === "string") return heightOf(cell, 9.5, width);
-        return heightOf(cell.text, 10, width, cell.strong) + (cell.sub ? heightOf(cell.sub, 8, width) + 1 : 0);
+        if (typeof cell === "string") return heightOf(cell, cellSize, width);
+        return heightOf(cell.text, strongSize, width, cell.strong) + (cell.sub ? heightOf(cell.sub, 8, width) + 1 : 0);
       });
-      const rowH = Math.max(...cellHeights) + 14;
+      const rowH = Math.max(...cellHeights) + pad * 2;
       if (ensure(rowH + (row.band ? 20 : 0))) head();
       if (row.band) {
         doc.rect(M, state.y, inner, 20).fill(shade(accent, 0.96));
@@ -259,19 +311,22 @@ export function letterheadDocument(input: {
         text(row.band, M + 8, state.y + 6, { size: 8.5, bold: true, color: accent, width: inner - 16 });
         state.y += 20;
       }
+      if (input.prescription && rowIndex++ % 2) doc.rect(M, state.y, inner, rowH).fill("#f7f9fb");
       if (row.highlight) doc.rect(M, state.y, inner, rowH).fill(tint);
       let x = M;
       row.cells.forEach((cell, index) => {
         const width = widths[index]! - 12;
         const align = columns[index]!.align;
-        if (typeof cell === "string") text(cell, x + 6, state.y + 7, { size: 9.5, width, align });
+        if (typeof cell === "string") text(cell, x + 6, state.y + pad, { size: cellSize, width, align });
         else {
-          text(cell.text, x + 6, state.y + 7, { size: 10, bold: cell.strong, color: cell.color ?? INK, width, align });
+          text(cell.text, x + 6, state.y + pad, { size: strongSize, bold: cell.strong, color: cell.color ?? INK, width, align });
           if (cell.sub) text(cell.sub, x + 6, doc.y + 1, { size: 8, color: MUTED, width, align });
         }
         x += widths[index]!;
+
       });
-      doc.rect(M, state.y, inner, rowH).lineWidth(0.7).strokeColor(LINE).stroke();
+      if (input.prescription) doc.moveTo(M, state.y + rowH).lineTo(W - M, state.y + rowH).lineWidth(0.6).strokeColor(LINE).stroke();
+      else doc.rect(M, state.y, inner, rowH).lineWidth(0.7).strokeColor(LINE).stroke();
       state.y += rowH;
     }
     state.y += 12;
@@ -339,6 +394,7 @@ export function letterheadDocument(input: {
     ensure,
     finish,
     accent,
+    accentText,
     tint,
     strongTint,
     M,

@@ -105,6 +105,7 @@ export function registerQueueRoutes(app: AppInstance, controller: QueueControlle
           patientId: z.string().max(64).nullable().optional(),
           forceNewPatient: z.boolean().optional(),
           age: z.number().int().min(0).max(130).nullable().optional(),
+          address: z.string().trim().max(240).nullable().optional(),
           guardianName: z.string().max(120).nullable().optional(),
           birthDate: isoDateField.nullable().optional(),
           consent: z.boolean(),
@@ -126,11 +127,11 @@ export function registerQueueRoutes(app: AppInstance, controller: QueueControlle
     {
       schema: {
         params: z.object({ appointmentId: z.string() }),
-        body: z.object({ status: z.enum(["arrived", "in_consultation", "done", "no_show", "cancelled"]) }),
+        body: z.object({ expectedStatus: z.literal("booked").optional(), status: z.enum(["arrived", "in_consultation", "done", "no_show", "cancelled"]) }),
         response: { 200: okResponseSchema },
       },
     },
-    async (request) => controller.setStatus(request.headers.authorization, request.params.appointmentId, request.body.status),
+    async (request) => controller.setStatus(request.headers.authorization, request.params.appointmentId, request.body.status, request.body.expectedStatus),
   );
 
   // "You are next": asks a waiting patient on WhatsApp to come in now. Once per visit.
@@ -172,7 +173,7 @@ export function registerQueueRoutes(app: AppInstance, controller: QueueControlle
         params: z.object({ appointmentId: z.string() }),
         body: z.object({
           visitDate: dateField,
-          timeSlot: z.string().max(40).nullable().optional(),
+          timeSlot: z.null().default(null),
         }),
         response: { 200: createdResponseSchema },
       },

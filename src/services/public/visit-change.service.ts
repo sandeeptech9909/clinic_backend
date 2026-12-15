@@ -56,6 +56,7 @@ export function createVisitChangeService(booking: BookingService, notifications:
     const open = (await booking.getAvailableDays(clinic.id, visit.doctorId, undefined, { forPatients: true })).filter((day) => day.date > today);
     const days = open.map((day) => ({ date: day.date, remaining: day.remaining, current: day.date === visit.visitDate }));
     if (visit.visitDate > today && !days.some((day) => day.current)) days.push({ date: visit.visitDate, remaining: 0, current: true });
+    if (!visit.timeSlot && clinic.kind !== "lab") return days.filter(day => !day.current).slice(0, MAX_DAYS);
     return days.sort((a, b) => a.date.localeCompare(b.date)).slice(0, MAX_DAYS);
   }
 
@@ -90,7 +91,7 @@ export function createVisitChangeService(booking: BookingService, notifications:
     /** Only the free times of that day (the visit's own time is left out). */
     async slots(token: string, date: string) {
       const { clinic, visit } = await resolve(token);
-      if (blockedReason(clinic, visit)) return { slots: [] };
+      if ((!visit.timeSlot && clinic.kind !== "lab") || blockedReason(clinic, visit)) return { slots: [] };
       if (!(await upcomingDays(clinic, visit)).some((day) => day.date === date)) return { slots: [] };
       const current = date === visit.visitDate ? slotStartMinutes(visit.timeSlot) : null;
       const slots = (await booking.freeSlots(clinic.id, visit.doctorId, date)).filter((row) => row.free && slotStartMinutes(row.slot) !== current);
@@ -107,6 +108,7 @@ export function createVisitChangeService(booking: BookingService, notifications:
       }
       const lab = await findLabVisit(clinic.id, visit.id);
       const timeSlot = input.timeSlot?.trim() || null;
+      if (timeSlot && !visit.timeSlot && !lab) throw new AppError(409, "Choose a visit day without a fixed time.");
       if (!timeSlot && lab?.collection === "home") throw new AppError(400, "Choose a time window for the home collection.");
       const before = `${formatClinicDate(visit.visitDate, clinic.dateFormat, { monthStyle: "short" })}${visit.timeSlot ? ` ${visit.timeSlot.split(" - ")[0]}` : ""}`;
 

@@ -19,12 +19,12 @@ export function createSettingsController(auth: AuthService, actor: ActorFn, onHo
     updateSettings: async (
       header: string | undefined,
       body: {
-        name: string;
-        address: string | null;
+        name?: string;
+        address?: string | null;
         location?: { addressLine: string; city: string; state: string; pincode: string };
-        phone: string | null;
+        phone?: string | null;
         specialty?: string | null;
-        turnAlertAhead: number;
+        turnAlertAhead?: number;
         googleMapsUrl?: string | null;
         googleReviewUrl?: string | null;
         deskUpiVpa?: string | null;

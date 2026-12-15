@@ -1,3 +1,4 @@
+import { RedisMemoryServer } from "redis-memory-server";
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import { buildApp } from "../app.ts";
@@ -35,21 +36,50 @@ describe("permissions", () => {
 
 describe("the API follows the owner's switches", () => {
   let app: Awaited<ReturnType<typeof buildApp>>;
+  let redis: RedisMemoryServer;
   const login = async (email: string, password: string) => {
     const response = await app.inject({ method: "POST", url: "/auth/login", payload: { email, password } });
     assert.equal(response.statusCode, 200, response.body);
-    return `Bearer ${response.json().token as string}`;
+    const bearer = `Bearer ${response.json().token as string}`;
+    return bearer;
   };
 
   before(async () => {
     await openDatabase({ ephemeral: true });
     await seedIfEmpty();
-    app = await buildApp({ ...loadEnv(), MONGODB_URI: undefined, CRON_INTERVAL_MINUTES: 0, NODE_ENV: "test" } as never);
+    // Keep the login counter independent of other suites and the developer's desk.
+    redis = await RedisMemoryServer.create({ autoStart: true });
+    const REDIS_URL = `redis://${await redis.getHost()}:${await redis.getPort()}`;
+    app = await buildApp({ ...loadEnv(), REDIS_URL, MONGODB_URI: undefined, CRON_INTERVAL_MINUTES: 0, NODE_ENV: "test" } as never);
     await app.ready();
   });
   after(async () => {
     await app.close();
+    await redis.stop();
     await closeDatabase();
+  });
+
+  test("only owners patch settings and each section leaves the others unchanged", async () => {
+    const owner = await login("owner@cityclinic.test", "owner12345");
+    const patch = (authorization: string, payload: Record<string, unknown>) =>
+      app.inject({ method: "PATCH", url: "/settings", headers: { authorization }, payload });
+    const read = async () => (await app.inject({ method: "GET", url: "/auth/me", headers: { authorization: owner } })).json().clinic;
+    const before = await read();
+    for (const role of ["desk", "doctor"]) {
+      const token = await login(role + "@cityclinic.test", role + "12345");
+      assert.equal((await patch(token, { name: "Other clinic" })).statusCode, 403);
+    }
+    assert.equal((await patch(owner, {})).statusCode, 400);
+    const ahead = before.turnAlertAhead === 1 ? 2 : 1;
+    assert.equal((await patch(owner, { turnAlertAhead: ahead })).statusCode, 200);
+    assert.equal((await patch(owner, { name: "Updated clinic" })).statusCode, 200);
+    const after = await read();
+    assert.equal(after.name, "Updated clinic");
+    assert.equal(after.turnAlertAhead, ahead);
+    for (const key of ["phone", "address", "defaultWalkInPaymentStatus", "gstin", "clinicWeeklyHours"]) {
+      assert.deepEqual(after[key], before[key], key);
+    }
+    await patch(owner, { name: before.name, turnAlertAhead: before.turnAlertAhead });
   });
 
   test("reception: switched-off pages answer 403, granted ones open, only the owner changes them", async () => {
@@ -72,8 +102,8 @@ describe("the API follows the owner's switches", () => {
     const self = await app.inject({ method: "PUT", url: `/staff/${deskRow.id}/permissions`, headers: { authorization: desk }, payload: { permissions: ["reports"] } });
     assert.equal(self.statusCode, 403);
 
-    // The owner grants Reports and Billing and takes away Pharmacy.
-    const next = deskRow.permissions.filter((key) => key !== "pharmacy").concat(["reports", "billing"]);
+    // The owner grants Reports and Billing and takes away Packages.
+    const next = deskRow.permissions.filter((key: string) => key !== "packages").concat(["reports", "billing"]);
     const saved = await app.inject({ method: "PUT", url: `/staff/${deskRow.id}/permissions`, headers: { authorization: owner }, payload: { permissions: next } });
     assert.equal(saved.statusCode, 200, saved.body);
     assert.equal(saved.json().custom, true);
@@ -82,9 +112,9 @@ describe("the API follows the owner's switches", () => {
     const billing = await get("/billing?from=2026-11-01&to=2026-11-28", desk);
     assert.equal(billing.statusCode, 200, billing.body);
     assert.equal(billing.json().scope, "clinic");
-    assert.equal((await get("/pharmacy", desk)).statusCode, 403, "pharmacy taken away");
+    assert.equal((await get("/packages", desk)).statusCode, 403, "packages taken away");
     const me = (await get("/auth/me", desk)).json();
-    assert.ok(me.permissions.includes("reports") && !me.permissions.includes("pharmacy"), "the session carries it for the menu");
+    assert.ok(me.permissions.includes("reports") && !me.permissions.includes("packages"), "the session carries it for the menu");
 
     // Unknown keys are refused; null goes back to the defaults.
     const bad = await app.inject({ method: "PUT", url: `/staff/${deskRow.id}/permissions`, headers: { authorization: owner }, payload: { permissions: ["settings"] } });
@@ -105,14 +135,14 @@ describe("the API follows the owner's switches", () => {
     assert.equal((await put("/staff/role-access/owner", owner, ["reports"])).statusCode, 400);
     assert.equal((await get("/lost-revenue?days=30", desk)).statusCode, 403);
 
-    // Every reception login now opens Reports and no longer Pharmacy.
+    // Every reception login now opens Reports and no longer Packages.
     const defaults = (await get("/staff/access", owner)).json().roles.find((row: { role: string }) => row.role === "receptionist");
     assert.equal(defaults.custom, false);
-    const saved = await put("/staff/role-access/receptionist", owner, defaults.permissions.filter((key: string) => key !== "pharmacy").concat("reports"));
+    const saved = await put("/staff/role-access/receptionist", owner, defaults.permissions.filter((key: string) => key !== "packages").concat("reports"));
     assert.equal(saved.statusCode, 200, saved.body);
     assert.equal(saved.json().custom, true);
     assert.equal((await get("/lost-revenue?days=30", desk)).statusCode, 200, "the new role default applies at once");
-    assert.equal((await get("/pharmacy", desk)).statusCode, 403);
+    assert.equal((await get("/packages", desk)).statusCode, 403);
     const listed = (await get("/staff/access", owner)).json();
     const deskRow = listed.logins.find((row: { email: string }) => row.email === "desk@cityclinic.test");
     assert.equal(deskRow.custom, false, "still following the role");
@@ -124,7 +154,7 @@ describe("the API follows the owner's switches", () => {
     // Back to ClinicTurn's list.
     assert.equal((await put("/staff/role-access/receptionist", owner, null)).statusCode, 200);
     assert.equal((await get("/lost-revenue?days=30", desk)).statusCode, 403);
-    assert.equal((await get("/pharmacy", desk)).statusCode, 200);
+    assert.equal((await get("/packages", desk)).statusCode, 200);
   });
 
   test("reception details: added, masked, edited and removed by the owner only", async () => {

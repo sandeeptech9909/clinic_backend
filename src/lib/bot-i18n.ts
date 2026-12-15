@@ -144,7 +144,7 @@ const messages: Record<BotLanguage, Messages> = {
     changeStopped: (date) => `OK, nothing was changed. Your visit stays on *${date}*.`,
     stopHint: "_To stop booking, reply CANCEL._",
     labBookOnline: (lab, link) => `*Book tests at ${lab}* 🧪\n\nChoose your tests, at the lab or *home sample collection*, and a time here:\n${link}\n\nYour confirmation, with the price and how to prepare, comes here on WhatsApp.`,
-    pickTimeOnline: (link) => `🕒 *Want a fixed time?* Pick one on the booking page, and the confirmation comes here on WhatsApp:\n${link}`,
+    pickTimeOnline: (link) => `📅 *Book online* Choose your visit day. Check in on arrival with your token:\n${link}`,
     askName: "*Patient details*\n\nWhat is the patient's full name?\n\n_To stop booking, reply CANCEL._",
     nameAgain: "Please send the patient's full name.",
     askGender: "What is the patient's gender?",
@@ -178,9 +178,9 @@ const messages: Record<BotLanguage, Messages> = {
     cancelConfirm: (visit) => `*Cancel this visit?*\n\n${visit}\n\nA cancelled visit cannot be brought back.`,
     cancelYes: "Yes, cancel it",
     changePrompt: (visit) => `*Choose a new day*\n\nMoving: ${visit}\n\nTap a day below. You choose the time next.`,
-    changePick: (visits) => `*Change date or time*\n\nWhich visit would you like to change?\n\n${visits}`,
+    changePick: (visits) => `*Change date*\n\nWhich visit would you like to change?\n\n${visits}`,
     changeConfirm: (visit) =>
-      `*Change date*\n\n${visit}\n\nTo change the date, this visit is cancelled first so its place is free. Then you book your new day and time from a link we send you.\n\nGo ahead?`,
+      `*Change date*\n\n${visit}\n\nTo change the date, this visit is cancelled first so its place is free. Then you book your new day from a link we send you.\n\nGo ahead?`,
     changeYes: "Yes, change date",
     changeCancelled: (visit, link) =>
       `*Old visit cancelled* ✅\n\n${visit}\n\nIts place is now free. Book your new day and time here:\n${link}\n\nOr tap *Book a visit* to book in this chat.`,
@@ -237,7 +237,7 @@ const messages: Record<BotLanguage, Messages> = {
     slotDropped: "Your earlier time is taken on the new day, so you will be seen in queue order.",
     confirmedComing: "*Thank you for confirming* ✅\n\nWe will see you at your visit. Please show your queue number at the desk.",
     rescheduleAsk: (visit, time) =>
-      `*Change date or time*\n\n${visit}\nTime: ${time ?? "in queue order"}\n\nWhat would you like to change? Your visit stays booked until you pick the new one.`,
+      `*Change date*\n\n${visit}\nTime: ${time ?? "in queue order"}\n\nWhat would you like to change? Your visit stays booked until you pick the new one.`,
     sameDayTime: "Other time, same day",
     anotherDay: "Another day",
     anyTimeQueue: "Any time (join queue)",
@@ -252,7 +252,7 @@ const messages: Record<BotLanguage, Messages> = {
     slotTakenNow: "That time was just taken by someone else. Please choose another time.",
     slotNotOffered: "That time is not free. Please choose one of the times above.",
     changeLink: (visit, time, link) =>
-      `*Change date or time*\n\n${visit}\nTime: ${time ?? "in queue order"}\n\nPick your new day and a free time here. Your visit stays booked until you confirm the new one:\n${link}`,
+      `*Change date*\n\n${visit}\nTime: ${time ?? "in queue order"}\n\nPick your new visit day here. Your visit stays booked until you confirm the new one:\n${link}`,
     futureOnly: "Please choose a day after today.",
   },
   hi: {
@@ -268,7 +268,7 @@ const messages: Record<BotLanguage, Messages> = {
     changeStopped: (date) => `ठीक है, कुछ नहीं बदला। आपकी विज़िट *${date}* को ही है।`,
     stopHint: "_बुकिंग रोकने के लिए CANCEL भेजें।_",
     labBookOnline: (lab, link) => `*${lab} में टेस्ट बुक करें* 🧪\n\nटेस्ट, लैब पर या *घर से सैंपल*, और समय यहाँ चुनें:\n${link}\n\nकीमत और तैयारी के साथ पुष्टि यहीं WhatsApp पर आएगी।`,
-    pickTimeOnline: (link) => `🕒 *तय समय चाहिए?* बुकिंग पेज पर समय चुनें, पुष्टि यहीं WhatsApp पर आएगी:\n${link}`,
+    pickTimeOnline: (link) => `📅 *ऑनलाइन बुक करें* तारीख चुनें और पहुँचकर अपने टोकन से चेक इन करें।\n${link}`,
     askName: "*मरीज़ की जानकारी*\n\nमरीज़ का पूरा नाम क्या है?\n\n_बुकिंग रोकने के लिए CANCEL भेजें।_",
     nameAgain: "कृपया मरीज़ का पूरा नाम भेजें।",
     askGender: "मरीज़ का लिंग क्या है?",
@@ -301,7 +301,7 @@ const messages: Record<BotLanguage, Messages> = {
     cancelConfirm: (visit) => `*क्या यह विज़िट रद्द करें?*\n\n${visit}\n\nरद्द की गई विज़िट वापस नहीं मिलती।`,
     cancelYes: "हाँ, रद्द करें",
     changePrompt: (visit) => `*नया दिन चुनें*\n\nबदल रहे हैं: ${visit}\n\nनीचे दिन पर टैप करें। समय अगले कदम में चुनें।`,
-    changePick: (visits) => `*तारीख या समय बदलें*\n\nकौन-सी विज़िट बदलनी है?\n\n${visits}`,
+    changePick: (visits) => `*तारीख बदलें*\n\nकौन-सी विज़िट बदलनी है?\n\n${visits}`,
     changeConfirm: (visit) =>
       `*तारीख बदलें*\n\n${visit}\n\nतारीख बदलने के लिए पहले यह विज़िट रद्द होगी ताकि जगह खाली हो जाए। फिर हम जो लिंक भेजेंगे, उससे नया दिन और समय बुक करें।\n\nआगे बढ़ें?`,
     changeYes: "हाँ, तारीख बदलें",
@@ -358,7 +358,7 @@ const messages: Record<BotLanguage, Messages> = {
     slotDropped: "नए दिन पर आपका पुराना समय खाली नहीं है, इसलिए आपको कतार के क्रम में देखा जाएगा।",
     confirmedComing: "*पुष्टि के लिए धन्यवाद* ✅\n\nविज़िट पर मिलते हैं। डेस्क पर अपना कतार नंबर बताएँ।",
     rescheduleAsk: (visit, time) =>
-      `*तारीख या समय बदलें*\n\n${visit}\nसमय: ${time ?? "कतार के क्रम में"}\n\nक्या बदलना है? नई चुनने तक आपकी विज़िट बुक रहेगी।`,
+      `*तारीख बदलें*\n\n${visit}\nसमय: ${time ?? "कतार के क्रम में"}\n\nक्या बदलना है? नई चुनने तक आपकी विज़िट बुक रहेगी।`,
     sameDayTime: "उसी दिन दूसरा समय",
     anotherDay: "दूसरा दिन",
     anyTimeQueue: "कोई भी समय (कतार)",
@@ -373,7 +373,7 @@ const messages: Record<BotLanguage, Messages> = {
     slotTakenNow: "वह समय अभी किसी और ने ले लिया। कृपया दूसरा समय चुनें।",
     slotNotOffered: "वह समय खाली नहीं है। कृपया ऊपर दिए समय में से चुनें।",
     changeLink: (visit, time, link) =>
-      `*तारीख या समय बदलें*\n\n${visit}\nसमय: ${time ?? "कतार के क्रम में"}\n\nयहाँ नया दिन और खाली समय चुनें। नया पक्का होने तक आपकी विज़िट बुक रहेगी:\n${link}`,
+      `*तारीख बदलें*\n\n${visit}\nसमय: ${time ?? "कतार के क्रम में"}\n\nयहाँ नई तारीख चुनें। नया पक्का होने तक आपकी विज़िट बुक रहेगी:\n${link}`,
     futureOnly: "कृपया आज के बाद का दिन चुनें।",
   },
 };

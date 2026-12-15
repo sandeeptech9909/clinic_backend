@@ -1,11 +1,11 @@
 export { BOLD, FONTS, scriptRuns } from "../shared/pdf-fonts.ts";
+import { maskPhone } from "../../lib/phone.ts";
 import type { ClinicRecord } from "../../repositories/clinic.repository.ts";
 import type { AppointmentRecord } from "../../repositories/appointment.repository.ts";
 import type { DigitalRx } from "../../domain.ts";
 import { formatClinicDate } from "../../lib/dates.ts";
 import { letterheadDocument } from "../shared/letterhead-pdf.ts";
 
-const INK = "#0f2a27";
 const MUTED = "#5b6f6a";
 
 const TIMING: Record<string, string> = {
@@ -65,7 +65,8 @@ export type RxDoctor = { name: string; qualification?: string | null; registrati
  */
 export async function renderPrescriptionPdf(input: {
   clinic: ClinicRecord;
-  appointment: AppointmentRecord;
+  appointment: Pick<AppointmentRecord, "visitDate" | "tokenNo" | "patientGender" | "patientAge" | "patientName" | "doctorName" | "vitals"> & Partial<Pick<AppointmentRecord, "id" | "caseId" | "rxAddress" | "patientPhone" | "patientBirthDate" | "patientGuardian">>;
+  preview?: boolean;
   rx: DigitalRx;
   /** The patient's ABHA number or address, printed under the name when known. */
   abha?: { number: string | null; address: string | null } | null;
@@ -79,6 +80,8 @@ export async function renderPrescriptionPdf(input: {
   const rxNo = `No. ${appointment.visitDate.replace(/-/g, "")}-${String(appointment.tokenNo).padStart(3, "0")}`;
   const dateLabel = formatClinicDate(appointment.visitDate, clinic.dateFormat, { monthStyle: "short" });
   const page = letterheadDocument({
+    accent: rx.accentColor || "#536409",
+    prescription: { date: input.preview ? "SAMPLE ONLY" : dateLabel, number: input.preview ? undefined : rxNo },
     title: `Prescription — ${appointment.patientName}`,
     head: {
       name: clinic.name,
@@ -93,9 +96,9 @@ export async function renderPrescriptionPdf(input: {
       titleSize: 14,
       lines: [input.doctor?.qualification, input.doctor?.specialty, input.doctor?.registrationNumber ? `Reg. No. ${input.doctor.registrationNumber}` : null].filter(Boolean) as string[],
     },
-    band: { label: "Prescription", meta: `${rxNo}   ·   ${dateLabel}` },
+    band: input.preview ? { label: "Prescription preview", meta: "SAMPLE ONLY" } : { label: "Prescription", meta: `${rxNo}   ·   ${dateLabel}` },
     footer: {
-      note: "Take the medicines as written and finish the full course. Contact the clinic if symptoms get worse.",
+      note: input.preview ? "Preview only. Not valid for treatment or dispensing." : "Take the medicines as written and finish the full course. Contact the clinic if symptoms get worse.",
       line: `${clinic.name}${clinic.phone ? ` · ${clinic.phone}` : ""} · Prescription made with ClinicTurn`,
     },
   });
@@ -106,11 +109,22 @@ export async function renderPrescriptionPdf(input: {
   const abhaLine = [input.abha?.number, input.abha?.address].filter(Boolean).join(" · ");
   page.grid([
     [
-      { label: "Patient name", value: appointment.patientName, share: 0.46, strong: true },
-      { label: "Age", value: appointment.patientAge != null ? `${appointment.patientAge} years` : "—", share: 0.18 },
-      { label: "Sex", value: gender, share: 0.16 },
-      { label: "Token", value: `#${appointment.tokenNo}`, share: 0.2 },
+      { label: "Patient name", value: appointment.patientName, share: 0.8, strong: true },
+      { label: "Token", value: input.preview ? "—" : `#${appointment.tokenNo}`, share: 0.2, strong: true },
     ],
+    [
+      { label: "Case ID", value: appointment.caseId || "—", share: 0.28, strong: true, tone: page.accentText },
+      { label: "Mobile", value: appointment.patientPhone ? maskPhone(appointment.patientPhone) : "—", share: 0.27 },
+      { label: "Age", value: appointment.patientAge != null ? `${appointment.patientAge} years` : "—", share: 0.25 },
+      { label: "Sex", value: gender, share: 0.2 },
+    ],
+    ...(!input.preview && appointment.rxAddress ? [[
+      { label: "Patient address", value: appointment.rxAddress, share: 1 },
+    ]] : []),
+    ...(!input.preview && (appointment.patientBirthDate || appointment.patientGuardian) ? [[
+      { label: "Date of birth", value: appointment.patientBirthDate || "—", share: 0.4 },
+      { label: "Guardian", value: appointment.patientGuardian || "—", share: 0.6 },
+    ]] : []),
     ...(abhaLine ? [[{ label: "ABHA", value: abhaLine, share: 1 }]] : []),
   ]);
 
@@ -130,89 +144,104 @@ export async function renderPrescriptionPdf(input: {
   if (vitals.length) {
     page.section("Vitals");
     let x = M;
-    const y = page.y;
+    let y = page.y;
     for (const [name, value] of vitals) {
       doc.font("latin-bold").fontSize(8);
       const nameW = doc.widthOfString(name);
       doc.font("latin").fontSize(10);
       const w = nameW + doc.widthOfString(value) + 24;
-      if (x + w > M + inner) break;
+      if (x + w > M + inner) { y += 28; x = M; }
       doc.roundedRect(x, y, w, 22, 11).fill(page.tint);
-      text(name, x + 10, y + 7, { size: 8, bold: true, color: page.accent });
+      text(name, x + 10, y + 7, { size: 8, bold: true, color: page.accentText });
       text(value, x + 14 + nameW, y + 5.5, { size: 10 });
       x += w + 6;
     }
     page.y = y + 32;
   }
 
-  if (rx.complaints?.trim()) page.block("Chief complaints", rx.complaints.trim());
-  if (rx.diagnosis?.trim()) page.block("Diagnosis", rx.diagnosis.trim());
+  // Keep labels aligned and leave all the remaining width for long clinical notes.
+  function paragraph(label: string, value: string, indent: number, bold = false) {
+    const width = inner - indent;
+    const size = 11.5;
+    const lines: string[] = [];
+    for (const line of value.split(/\r?\n/)) {
+      // Bound each measurement and split even very long unbroken strings.
+      let remaining = line;
+      while (remaining.length > 360) {
+        const chunk = Array.from(remaining.slice(0, 360)).slice(0, 180).join("");
+        const space = chunk.lastIndexOf(" ");
+        const end = space >= 100 ? space : chunk.length;
+        lines.push(remaining.slice(0, end));
+        remaining = remaining.slice(end).trimStart();
+      }
+      lines.push(remaining);
+    }
+    let first = true;
+    for (const line of lines) {
+      const height = page.heightOf(line, size, width, bold);
+      page.ensure(height + 12);
+      if (first && label) text(label, M, page.y, { size: 10.5, bold: true, color: MUTED, width: indent - 8 });
+      const written = text(line || " ", M + indent, page.y, { size, bold, width });
+      if (!label) doc.rect(M, page.y, 2.5, written + 2).fill(page.accent);
+      page.y += written + 3;
+      first = false;
+    }
+    page.y += 7;
+  }
+  page.y += 6;
+  if (rx.complaints?.trim()) paragraph("Chief complaints", rx.complaints.trim(), 126);
+  if (rx.diagnosis?.trim()) paragraph("Diagnosis", rx.diagnosis.trim(), 126, true);
+  page.y += 8;
 
-  // ——— Medicines: morning / noon / night, when, how long ———
-  page.section("Medicines", rx.medicines.length ? `${rx.medicines.length} medicine${rx.medicines.length === 1 ? "" : "s"}` : null);
-  const doseCell = (slot: string) => (slot === "—" ? { text: "—", color: "#b4c2be" } : { text: slot, strong: true });
+  // Preserve the entered schedule verbatim, including non-daily patterns.
+  page.section("Treatment plan", rx.medicines.length === 1 ? "1 medicine" : rx.medicines.length + " medicines");
   page.table(
     [
-      { label: "No.", width: 30 },
-      { label: "Medicine", width: 0 },
-      { label: "Morning", width: 52, align: "center" },
-      { label: "Noon", width: 44, align: "center" },
-      { label: "Night", width: 44, align: "center" },
-      { label: "When", width: 80 },
-      { label: "Duration", width: 70 },
+      { label: "Medicine", width: 132 },
+      { label: "Dose", width: 76 },
+      { label: "Frequency", width: 88 },
+      { label: "Usage", width: 0 },
+      { label: "Duration", width: 86 },
     ],
-    rx.medicines.map((medicine, index) => {
-      // Morning / noon / night from "1-0-1"; a four-dose or SOS pattern is written out under Morning.
-      const parts = (medicine.pattern ?? "").split("-").map((part) => part.trim());
-      const three = parts.length === 3 ? parts.map((part) => (part === "0" ? "—" : part)) : null;
-      const slots = three ?? [medicine.pattern?.trim() || "—", "", ""];
-      const sub = [medicine.dosage?.trim(), medicine.instruction?.trim()].filter(Boolean).join(" · ");
-      return {
-        cells: [
-          { text: String(index + 1), color: MUTED },
-          { text: medicine.medicineName, strong: true, sub: sub || null },
-          doseCell(slots[0]!),
-          three ? doseCell(slots[1]!) : "",
-          three ? doseCell(slots[2]!) : "",
-          medicine.timing ? (TIMING[medicine.timing] ?? medicine.timing) : "—",
-          medicine.days ? `${medicine.days} days` : medicine.duration || "—",
-        ],
-      };
+    rx.medicines.map((medicine) => {
+      const timing = medicine.timing ? TIMING[medicine.timing] ?? medicine.timing : "";
+      const instruction = medicine.instruction?.trim() || "";
+      const usage = [instruction, timing && !instruction.toLowerCase().includes(timing.toLowerCase()) ? timing : ""].filter(Boolean).join(" · ");
+      return { cells: [
+        { text: medicine.medicineName, strong: true },
+        medicine.dosage || "—",
+        medicine.pattern || "—",
+        usage || "—",
+        medicine.duration || (medicine.days ? `${medicine.days} day${medicine.days === 1 ? "" : "s"}` : "—"),
+      ] };
     }),
-    { empty: "As advised at the clinic" },
+    { empty: "No medicines listed" },
   );
 
-  // ——— Advice as points ———
   if (rx.advice?.trim()) {
-    page.section("Advice");
-    const points = rx.advice
-      .split(/(?<=[.!?])\s+|\n+/)
-      .map((point) => point.trim())
-      .filter(Boolean);
-    for (const point of points) {
-      page.ensure(18);
-      doc.circle(M + 3, page.y + 6, 1.8).fill(page.accent);
-      page.y += text(point, M + 12, page.y, { size: 10, width: inner - 12 }) + 3;
-    }
-    page.y += 6;
+    page.y += 7;
+    page.section("Advice & recommendations");
+    paragraph("", rx.advice.trim(), 13);
   }
 
-  // ——— Next visit on the left, the doctor's signature on the right ———
-  page.ensure(70);
-  const rowY = Math.max(page.y + 10, page.y);
-  if (rx.followUpDays && rx.followUpDays > 0) {
-    const due = new Date(`${appointment.visitDate}T00:00:00Z`);
-    due.setUTCDate(due.getUTCDate() + rx.followUpDays);
-    const dueLabel = formatClinicDate(due.toISOString().slice(0, 10), clinic.dateFormat, { monthStyle: "short" });
-    doc.roundedRect(M, rowY, inner * 0.5, 36, 5).fill(page.tint);
-    doc.roundedRect(M, rowY, 4, 36, 2).fill(page.accent);
-    text("Next visit", M + 14, rowY + 12, { size: 9, bold: true, color: page.accent });
-    text(`${dueLabel}  (after ${rx.followUpDays} days)`, M + 78, rowY + 11, { size: 10.5, bold: true, width: inner * 0.5 - 88 });
+  const signatureW = 185;
+  page.ensure(85 + page.heightOf(doctorName, 11, signatureW, true));
+  const rowY = page.y + 20;
+  doc.moveTo(M, page.y + 5).lineTo(M + inner, page.y + 5).lineWidth(0.7).strokeColor("#d7dfe6").stroke();
+  const days = rx.followUpDays;
+  const interval = days ? `In ${days} day${days === 1 ? "" : "s"}` : "Not scheduled";
+  let followUp = interval;
+  if (days && !input.preview) {
+    const due = new Date(appointment.visitDate + "T00:00:00Z");
+    due.setUTCDate(due.getUTCDate() + days);
+    followUp = formatClinicDate(due.toISOString().slice(0, 10), clinic.dateFormat, { monthStyle: "short" }) + "  ·  " + interval;
   }
-  const signY = rowY + 24;
-  doc.moveTo(M + inner - 170, signY).lineTo(M + inner, signY).lineWidth(0.8).strokeColor(INK).stroke();
-  text(doctorName, M + inner - 170, signY + 6, { size: 10, bold: true, width: 170, align: "center" });
-  if (input.doctor?.registrationNumber) text(`Reg. No. ${input.doctor.registrationNumber}`, M + inner - 170, doc.y, { size: 8, color: MUTED, width: 170, align: "center" });
-  page.y = signY + 40;
+  doc.roundedRect(M, rowY, 238, 49, 5).fill(page.tint);
+  text("NEXT FOLLOW-UP", M + 12, rowY + 8, { size: 9, bold: true, color: page.accentText });
+  text(followUp, M + 12, rowY + 23, { size: 11.5, bold: true, width: 215 });
+  const signX = M + inner - signatureW;
+  doc.moveTo(signX, rowY + 20).lineTo(M + inner, rowY + 20).lineWidth(0.8).strokeColor(MUTED).stroke();
+  text(doctorName, signX, rowY + 25, { size: 11, bold: true, width: signatureW, align: "center" });
+  text("Doctor’s signature", signX, doc.y + 2, { size: 9, color: MUTED, width: signatureW, align: "center" });
   return page.finish();
 }

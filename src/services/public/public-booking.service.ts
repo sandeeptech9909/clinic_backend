@@ -128,7 +128,7 @@ export function createPublicBookingService(
     /** Times to pick for one doctor on one open day. */
     async slots(slug: string, doctorId: string, visitDate: string) {
       const clinic = await openClinic(slug);
-      if (closedReason(clinic)) return { slots: [] };
+      if (clinic.kind !== "lab" || closedReason(clinic)) return { slots: [] };
       const doctor = (await listDoctors(clinic.id)).find((row) => row.id === doctorId && row.isActive && row.onDuty);
       if (!doctor) throw new AppError(404, "This doctor is not taking bookings right now.");
       const open = await booking.getAvailableDays(clinic.id, doctor.id, undefined, { forPatients: true });
@@ -217,6 +217,7 @@ export function createPublicBookingService(
         // The collector plans the route by time: a home collection always has one.
         if (collectionPlace === "home" && !input.timeSlot) throw new AppError(400, "Choose a home collection time window.");
       }
+      if (timeSlot && !labVisit) throw new AppError(409, "Choose a visit day without a fixed time.");
       if (timeSlot) {
         const offered = await booking.freeSlots(clinic.id, input.doctorId, input.visitDate);
         if (!offered.some((row) => row.slot === timeSlot && row.free)) {

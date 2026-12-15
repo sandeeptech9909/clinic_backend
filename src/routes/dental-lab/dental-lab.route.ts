@@ -1,3 +1,4 @@
+import {access,commandBody,roleOf} from "../../services/dental-lab/production.ts";
 import { z } from "zod/v4";
 import type { StaffRecord } from "../../domain.ts";
 import { clientIp } from "../../lib/client-ip.ts";
@@ -12,7 +13,12 @@ import { caseBody, clientBody, fileBody, id, invoiceBody, isoDate, invoiceStyleB
  * invoice style) and the public invoice link it sends by WhatsApp or email. Clinics have no side here.
  */
 export function registerDentalLabRoutes(app: AppInstance, service: DentalLabService, actor: (header: string | undefined) => Promise<StaffRecord>) {
-  const me = (request: { headers: { authorization?: string } }) => actor(request.headers.authorization);
+  const me = async (request: {headers:{authorization?:string};routeOptions:{url?:string};method:string}) =>
+    access(await actor(request.headers.authorization),(request.routeOptions.url??"").split("/dental-lab").at(-1)!,request.method);
+  app.get("/dental-lab/my-role", async request=>({role:await roleOf(await actor(request.headers.authorization))}));
+  app.get("/dental-lab/work", async request=>service.workBoard(await actor(request.headers.authorization)));
+  app.post("/dental-lab/work",{schema:{body:commandBody}},async request=>service.workCommand(await actor(request.headers.authorization),request.body));
+  app.post("/dental-lab/handover",{bodyLimit:13*1024*1024,schema:{body:z.object({id,receivedBy:z.string().trim().min(1).max(60),proof:fileBody.optional()})}},async request=>service.handover(await actor(request.headers.authorization),request.body));
 
   // ——— Lab desk ———
   app.get("/dental-lab/overview", async (request) => service.labOverview(await me(request)));
@@ -116,7 +122,7 @@ export function registerDentalLabRoutes(app: AppInstance, service: DentalLabServ
   );
   app.post(
     "/dental-lab/cases/:caseId/status",
-    { schema: { params: z.object({ caseId: id }), body: z.object({ status: statusEnum, note: z.string().max(300).nullable().optional() }) } },
+    { schema: { params: z.object({ caseId: id }), body: z.object({ status: statusEnum.refine(v=>v!=="delivered"&&v!=="dispatched","Use the trip and handover actions."), note: z.string().max(300).nullable().optional() }) } },
     async (request) => service.setCaseStatus(await me(request), request.params.caseId, request.body),
   );
   app.post(
@@ -147,6 +153,7 @@ export function registerDentalLabRoutes(app: AppInstance, service: DentalLabServ
         body: z.object({
           caseIds: z.array(id).min(1).max(100),
           mode: z.enum(["own", "courier", "pickup"]),
+          qualityChecked:z.literal(true),
           carrier: z.string().max(60).nullable().optional(),
           trackingNo: z.string().max(60).nullable().optional(),
           handedTo: z.string().max(60).nullable().optional(),
@@ -192,11 +199,11 @@ export function registerDentalLabRoutes(app: AppInstance, service: DentalLabServ
     return sendFile(reply as never, { contentType: "application/pdf", fileName, data: pdf });
   });
 
-  app.get("/dental-lab/dashboard", async (request) => service.dashboard(await actor(request.headers.authorization)));
+  app.get("/dental-lab/dashboard", async (request) => service.dashboard(await me(request)));
 
   // ——— Lab: a clinic's QR order link ———
   app.post("/dental-lab/clients/:clientId/order-link", { schema: { params: z.object({ clientId: id }), body: z.object({ renew: z.boolean().optional() }).optional() } }, async (request) =>
-    service.orderLink(await actor(request.headers.authorization), request.params.clientId, request.body?.renew === true),
+    service.orderLink(await me(request), request.params.clientId, request.body?.renew === true),
   );
 
   // ——— Public: a clinic orders from its QR code. No login, no payment; the lab accepts it. ———

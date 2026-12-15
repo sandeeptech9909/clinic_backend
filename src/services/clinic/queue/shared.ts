@@ -120,6 +120,12 @@ export function toCard<T extends AppointmentRecord & { avgConsultMinutes: number
   }
   return {
     id: row.id,
+    doctorId: row.doctorId,
+    visitDate: row.visitDate,
+    caseId: row.caseId,
+    patientAddress: row.patientAddress,
+    patientBirthDate: row.patientBirthDate,
+    patientGuardian: row.patientGuardian,
     tokenNo: row.tokenNo,
     patientName: row.patientName,
     firstName: row.patientFirstName ?? null,

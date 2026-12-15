@@ -216,12 +216,15 @@ export function createQueueOps(ctx: QueueContext) {
     },
 
 
-    async setStatus(staff: StaffRecord, appointmentId: string, status: ApptStatus) {
+    async setStatus(staff: StaffRecord, appointmentId: string, status: ApptStatus, expectedStatus?: "booked") {
       const clinic = await findClinicById(clinicOf(staff));
       if (clinic) assertActiveSubscription(clinic);
       const appointment = await findAppointment(clinicOf(staff), appointmentId);
       if (!appointment) throw new AppError(404, "Visit not found");
       await doctorForStaff(staff, appointment.doctorId);
+      if (expectedStatus && appointment.status !== expectedStatus) {
+        throw new AppError(409, "This token has already moved. Check the queue before continuing.");
+      }
       const allowed = transitions[appointment.status] ?? [];
       if (!allowed.includes(status)) throw new AppError(400, "That status change is not allowed");
       if (

@@ -16,6 +16,7 @@ export const staffSchema = z.object({
   role: z.enum(["owner", "receptionist", "doctor", "collector", "superadmin"]),
   clinicId: z.string().nullable(),
   doctorId: z.string().nullable(),
+  dentalRole:z.string().optional(),
   soloDesk: z.boolean().optional(),
   permissions: z.array(z.string()).nullable().optional(),
 });

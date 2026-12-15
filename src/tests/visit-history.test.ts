@@ -4,6 +4,8 @@ import { closeDatabase, collection, openDatabase } from "../db/database.ts";
 import type { StaffRecord } from "../domain.ts";
 import { insertClinic } from "../repositories/clinic.repository.ts";
 import { insertPatientOrFindExisting } from "../repositories/patient.repository.ts";
+import { createPatientOps } from "../services/clinic/queue/patient-ops.ts";
+import { findAppointment, savePrescription } from "../repositories/appointment.repository.ts";
 import { createVisitOps } from "../services/clinic/queue/visit-ops.ts";
 
 describe("visit history pages every visit, newest first", () => {
@@ -68,6 +70,27 @@ describe("visit history pages every visit, newest first", () => {
   const page = (staff: StaffRecord, input: Record<string, unknown> = {}) =>
     ops.visitHistory(staff, { fromDate: "2026-11-01", toDate: "2026-11-30", q: "", page: 1, pageSize: 20, ...input });
 
+  test("concurrent first reads assign the same short IDs to existing visits", async () => {
+    const [a,b] = await Promise.all([page(desk), page(desk)]);
+    assert.deepEqual(a.items.map(row => row.caseId), b.items.map(row => row.caseId));
+    assert.equal(new Set(a.items.map(row => row.caseId)).size, a.items.length);
+  });
+
+  test("a changed patient address does not alter a previously saved prescription", async () => {
+    const patients = createPatientOps({} as never);
+    const visit = (await page(desk)).items[0]!;
+    await patients.updateAddress(desk, visit.patientId, "  Demo Road  ");
+    const before = await findAppointment(clinicId, visit.id);
+    assert.equal(before?.patientAddress, "Demo Road");
+    await savePrescription(visit.id, { medicines: [], diagnosis: "Test" }, before.patientAddress);
+    await assert.rejects(patients.updateAddress({ ...desk, clinicId: crypto.randomUUID() }, visit.patientId, "Other"), { statusCode: 404 });
+    await patients.updateAddress(desk, visit.patientId, null);
+    const after = await findAppointment(clinicId, visit.id);
+    assert.equal(after?.patientAddress, null);
+    assert.equal(after?.rxAddress, "Demo Road");
+    assert.equal(after?.caseId, before.caseId);
+  });
+
   test("newest first, every page reachable, rescheduled rows left out", async () => {
     const first = await page(desk);
     assert.equal(first.total, 30);
@@ -89,6 +112,19 @@ describe("visit history pages every visit, newest first", () => {
     const paid = await page(desk, { payment: "paid", pageSize: 100 });
     assert.ok(paid.items.every((row) => row.paymentStatus === "paid"));
     assert.equal(paid.total, 8);
+  });
+
+  test("case IDs are distinct, searchable across dates and scoped to clinic and doctor", async () => {
+    const all = (await page(desk, { pageSize: 100 })).items;
+    assert.equal(new Set(all.map(row => row.caseId)).size, all.length);
+    const visit = all.find(row => row.doctorId === shah)!;
+    assert.match(visit.caseId, /^C-\d{6}$/);
+    const q = visit.caseId.toLowerCase();
+    const match = await page(desk, { q, fromDate: "2026-12-01", toDate: "2026-12-02" });
+    assert.deepEqual(match.items.map(row => row.id), [visit.id]);
+    assert.ok((await page(desk, { q: "CASE-" + visit.id.slice(0, 8) })).items.some(row => row.id === visit.id));
+    assert.equal((await page(doctor, { q })).total, 0);
+    assert.equal((await page({ ...desk, clinicId: crypto.randomUUID() }, { q })).total, 0);
   });
 
   test("search finds a name, a phone and a queue number", async () => {

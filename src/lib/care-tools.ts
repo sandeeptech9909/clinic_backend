@@ -4,15 +4,15 @@
  * treatment plans); the owner can switch any of them on or off in Settings.
  */
 
-export const CARE_TOOLS = ["child", "pregnancy", "plans", "readings", "teleconsult", "insurance", "packages", "pharmacy", "attendance"] as const;
+export const CARE_TOOLS = ["child", "pregnancy", "plans", "readings", "teleconsult", "insurance", "packages", "attendance"] as const;
 export type CareTool = (typeof CARE_TOOLS)[number];
 
 type Rule = { match: RegExp; tools: CareTool[]; unless?: RegExp };
 
 /** Specialty words (as typed at signup, any case) and the tools that practice uses. */
 const RULES: Rule[] = [
-  // Children: vaccines and growth; parents buy vaccination packages; many dispense syrups.
-  { match: /p(a)?ediatric|child|neonat|paed/i, tools: ["child", "packages", "pharmacy"] },
+  // Children: vaccines and growth; parents buy vaccination packages.
+  { match: /p(a)?ediatric|child|neonat|paed/i, tools: ["child", "packages"] },
   // Pregnancy care, scans and maternity packages.
   { match: /gyn|obstet|matern|fertility|ivf|women/i, tools: ["pregnancy", "packages"] },
   // Treatment over several sittings, paid in parts.
@@ -20,13 +20,13 @@ const RULES: Rule[] = [
   { match: /physio|rehab|occupational|chiropract|sports/i, tools: ["plans", "packages"] },
   { match: /derma|skin|cosmet|aesthetic|hair|trich|laser/i, tools: ["plans", "packages"] },
   { match: /psychiat|psycholog|counsel|therap/i, tools: ["plans", "packages"] },
-  // Their own medicines and long courses.
-  { match: /homo?eo|homeopath/i, tools: ["plans", "pharmacy", "packages", "readings"] },
-  { match: /ayurved|unani|siddha|naturo|panchakarma/i, tools: ["plans", "pharmacy", "packages"] },
+  // Long courses and follow-up readings.
+  { match: /homo?eo|homeopath/i, tools: ["plans", "packages", "readings"] },
+  { match: /ayurved|unani|siddha|naturo|panchakarma/i, tools: ["plans", "packages"] },
   // Chronic care: BP, sugar and weight between visits.
   { match: /diabet|endocrin|thyroid/i, tools: ["readings", "packages"] },
   { match: /cardio|heart|hypertens|nephro|kidney/i, tools: ["readings"] },
-  { match: /general|family|internal|physician|gp\b|medicine/i, tools: ["readings", "pharmacy", "packages"] },
+  { match: /general|family|internal|physician|gp\b|medicine/i, tools: ["readings", "packages"] },
   { match: /geriat|elder/i, tools: ["readings", "packages"] },
   { match: /obes|weight|nutrition|diet|bariatric/i, tools: ["readings", "plans", "packages"] },
   { match: /pulmon|chest|respir|asthma/i, tools: ["readings"] },

@@ -1,7 +1,6 @@
 import { Collection } from "mongodb";
 import { readMerchantSecret } from "../lib/merchant-secret.ts";
 import { createAuthService } from "../services/clinic/auth.service.ts";
-import { createClinicOpsService } from "../services/clinic/clinic-ops.service.ts";
 import { createCronService } from "../services/cron/cron.service.ts";
 import { createNotificationService } from "../services/whatsapp/notification.service.ts";
 import { findCronHeartbeat, saveCronHeartbeat } from "../repositories/system-alert.repository.ts";
@@ -16,7 +15,7 @@ import { createPaymentService } from "../services/clinic/payment.service.ts";
 import { createVisitPaymentLink } from "../services/clinic/clinic-razorpay.service.ts";
 import { aiUsageSince, markAiConfiguredForTests, recordAiUsage, spendAiCredits } from "../lib/ai/access.ts";
 import { listConsent, listPhoneMessages } from "../repositories/privacy.repository.ts";
-import { stockTotals, stockSales, membershipSummary } from "../repositories/care.repository.ts";
+import { membershipSummary } from "../repositories/care.repository.ts";
 import { exportLabReports } from "../repositories/lab-report.repository.ts";
 
 describe("production audit regressions", () => {
@@ -110,25 +109,9 @@ describe("production audit regressions", () => {
   test("report totals span detail-page limits and use clinic-local months", async () => {
     const clinicId = "volume-fixture", timezone = "Asia/Kolkata";
     const at = "2026-11-30T19:00:00.000Z";
-    await collection("pharmacy_moves").insertMany(Array.from({ length: 301 }, () => ({ clinicId, at, reason: "sale", amount: 1 })));
-    await collection("pharmacy_items").insertMany(Array.from({ length: 2001 }, (_, i) => ({ clinicId, nameKey: String(i), active: true, stock: 1, reorderAt: 0, price: 1 })));
     await collection("memberships").insertMany(Array.from({ length: 501 }, () => ({ clinicId, createdAt: at, status: "active", endsOn: "2099-01-01", price: 1, visitsTotal: null })));
-    assert.equal((await stockSales(clinicId, "2026-11", "2026-12-01", timezone)).salesRecent, 301);
-    assert.equal((await stockTotals(clinicId, "2026-12-31")).stockValue, 2001);
     assert.deepEqual(await membershipSummary(clinicId, "2026-12-01", "2026-12-31", timezone), { active: 501, expiringSoon: 0, soldThisMonth: 501 });
   });
-  test("rejecting an invalid purchase leaves the stock and movement journal unchanged", async () => {
-    const auth = createAuthService(randomUUID());
-    const login = await auth.login("owner@cityclinic.test", "owner12345");
-    const owner = await auth.requireStaff(`Bearer ${login.token}`);
-    await updateClinic(clinic.id, { plan: "enterprise", careTools: ["pharmacy"] });
-    const ops = createClinicOpsService();
-    const item = await ops.saveStockItem(owner, null, { name: "Audit stock", unit: "box", price: 1, reorderAt: 0 });
-    await assert.rejects(ops.moveStock(owner, item.id, { qty: 5, reason: "purchase", expiry: "2026-02-31" }), { statusCode: 400 });
-    assert.equal((await ops.stock(owner)).items.find(row => row.id === item.id)?.stock, 0);
-    assert.equal(await collection("pharmacy_moves").countDocuments({ itemId: item.id }), 0);
-  });
-
   test("a production request sees a session revoked by a different writer", async () => {
     const prev = process.env.NODE_ENV;
     const auth = createAuthService(randomUUID());

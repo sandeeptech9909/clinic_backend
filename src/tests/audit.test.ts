@@ -398,20 +398,22 @@ describe("services against a real database", () => {
     await assert.rejects(queue.handoff(owner, appt.id, { targetDoctorId: shahId }), { statusCode: 400 });
   });
 
-  test("the desk cannot book a phone number that is not a registered patient", async () => {
-    await assert.rejects(
-      booking.book({
-        clinicId,
-        doctorId: mehtaId,
-        visitDate: today,
-        name: "Unregistered Desk Patient",
-        phone: nextPhone(),
-        age: 30,
-        source: "web",
-        consent: true,
-      }),
-      { statusCode: 400, message: /Only registered patients/ },
-    );
+  test("the desk can register a new patient while booking an appointment", async () => {
+    const phone = nextPhone();
+    const id = await booking.book({
+      clinicId,
+      doctorId: mehtaId,
+      visitDate: today,
+      name: "Unregistered Desk Patient",
+      phone,
+      age: 30,
+      source: "web",
+      consent: true,
+    });
+    assert.ok(id);
+    const { findPatientsByPhone } = await import("../repositories/patient.repository.ts");
+    const people = await findPatientsByPhone(clinicId, phone);
+    assert.equal(people.some((row) => /Unregistered Desk Patient/i.test(row.name)), true);
   });
 
   test("bookings in the past or on an impossible date are refused", async () => {

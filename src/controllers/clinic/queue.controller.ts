@@ -34,6 +34,7 @@ export function createQueueController(queue: QueueService, booking: BookingServi
         patientId?: string | null;
         forceNewPatient?: boolean;
         age?: number | null;
+        address?: string | null;
         guardianName?: string | null;
         birthDate?: string | null;
         consent: boolean;
@@ -48,8 +49,8 @@ export function createQueueController(queue: QueueService, booking: BookingServi
     remindNext: async (header: string | undefined, appointmentId: string) => queue.remindNext(await actor(header), appointmentId),
     remindPayment: async (header: string | undefined, appointmentId: string) =>
       queue.remindPayment(await actor(header), appointmentId),
-    setStatus: async (header: string | undefined, appointmentId: string, status: ApptStatus) =>
-      queue.setStatus(await actor(header), appointmentId, status),
+    setStatus: async (header: string | undefined, appointmentId: string, status: ApptStatus, expectedStatus?: "booked") =>
+      queue.setStatus(await actor(header), appointmentId, status, expectedStatus),
     cancelVisit: async (header: string | undefined, appointmentId: string) => {
       const staff = await actor(header);
       const clinicId = clinicOf(staff);
@@ -108,6 +109,7 @@ export function createQueueController(queue: QueueService, booking: BookingServi
         patientId?: string | null;
         forceNewPatient?: boolean;
         age?: number | null;
+        address?: string | null;
         guardianName?: string | null;
         birthDate?: string | null;
         source?: "whatsapp" | "walkin" | "web";
@@ -192,7 +194,7 @@ export function createQueueController(queue: QueueService, booking: BookingServi
     savePrescription: async (
       header: string | undefined,
       appointmentId: string,
-      rx: { diagnosis?: string; advice?: string; followUpDays?: number; medicines: PrescriptionItem[]; language?: RxLanguage; doseReminders?: boolean },
+      rx: { accentColor?: string; complaints?: string; diagnosis?: string; advice?: string; followUpDays?: number; medicines: PrescriptionItem[]; language?: RxLanguage; doseReminders?: boolean },
     ) => queue.savePrescription(await actor(header), appointmentId, rx),
   };
 }

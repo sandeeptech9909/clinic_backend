@@ -3,6 +3,7 @@ import type { DigitalRx, PrescriptionItem } from "../domain.ts";
 
 /** A prescription a doctor writes often ("Viral fever"), filled in with one tap. */
 export type RxTemplateRecord = {
+  accentColor?: string;
   id: string;
   clinicId: string;
   /** The doctor it belongs to; null means every doctor of the clinic can use it. */
@@ -59,7 +60,7 @@ export async function insertRxTemplate(input: Omit<RxTemplateRecord, "useCount" 
 export async function updateRxTemplate(
   clinicId: string,
   id: string,
-  input: Pick<RxTemplateRecord, "name" | "diagnosis" | "advice" | "followUpDays" | "medicines" | "doctorId">,
+  input: Pick<RxTemplateRecord, "accentColor" | "name" | "diagnosis" | "advice" | "followUpDays" | "medicines" | "doctorId">,
 ) {
   await collection<RxTemplateDoc>("rx_templates").updateOne(
     { _id: id, clinicId },

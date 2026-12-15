@@ -85,6 +85,10 @@ export type DentalDispatch = {
 };
 
 export type DentalCase = {
+  agreedRate?: number | null;
+  work?: import("../services/dental-lab/production.ts").Work;
+  firstDelivery?: string | null;
+  trips?: {id:string; no:number}[];
   id: string;
   labId: string;
   clientId: string;
@@ -153,6 +157,10 @@ export type DentalInvoiceItem = {
 };
 
 export type DentalInvoicePayment = {
+  key?: string;
+  kind?: "payment" | "refund" | "reversal" | "advance" | "credit";
+  originalId?: string;
+  nonCash?: boolean;
   id: string;
   date: string;
   amount: number;
@@ -166,6 +174,8 @@ export type DentalInvoicePayment = {
 export type DentalInvoiceStatus = "draft" | "sent" | "partially_paid" | "paid" | "cancelled";
 
 export type DentalInvoice = {
+  channel?: "whatsapp" | "email" | "none";
+  issuedBy?: string;
   id: string;
   labId: string;
   clientId: string;
@@ -406,6 +416,8 @@ export async function listDentalOrderItems(labId: string, orderNo: number) {
 
 /** Every item that went out in one trip (challan), in order then item order. */
 export async function listDentalCasesByDispatch(labId: string, dispatchId: string) {
+  const snapshot = await collection<{_id:string;labId:string;rows:DentalCase[]}>("dental_trips").findOne({_id:dispatchId,labId},mongoOptions());
+  if (snapshot) return snapshot.rows;
   const rows = await cases().find({ labId, "dispatch.id": dispatchId } as never, mongoOptions()).sort({ caseNo: 1 }).limit(200).toArray();
   return rows.map((row) => fromDoc<DentalCase>(row)!);
 }
@@ -416,7 +428,7 @@ export async function listDentalClaimsOf(labId: string, caseId: string) {
   return rows.map((row) => fromDoc<DentalCase>(row)!);
 }
 
-export async function listDentalCases(filter: { labId?: string; clientId?: string; status?: DentalCaseStatus[]; uninvoiced?: boolean }, limit = 300) {
+export async function listDentalCases(filter: { labId?: string; clientId?: string; status?: DentalCaseStatus[]; uninvoiced?: boolean }, limit = 0) {
   const query: Record<string, unknown> = {};
   if (filter.labId) query.labId = filter.labId;
   if (filter.clientId) query.clientId = filter.clientId;
@@ -553,7 +565,7 @@ export async function findDentalFile(caseId: string, fileId: string) {
 
 // Invoices
 
-export async function listDentalInvoices(filter: { labId?: string; clientId?: string }, limit = 300) {
+export async function listDentalInvoices(filter: { labId?: string; clientId?: string }, limit = 0) {
   const query: Record<string, unknown> = {};
   if (filter.labId) query.labId = filter.labId;
   if (filter.clientId) query.clientId = filter.clientId;

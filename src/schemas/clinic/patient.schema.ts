@@ -57,6 +57,7 @@ export const patientVisitSchema = z.object({
 });
 
 export const patientDetailResponseSchema = patientSchema.extend({
+  address: z.string().nullable().optional(),
   guardianName: z.string().nullable().optional(),
   birthDate: z.string().nullable().optional(),
   recallEveryMonths: z.number().nullable().optional(),
@@ -86,6 +87,7 @@ export const patientsByPhoneResponseSchema = z.object({
   count: z.number(),
   patients: z.array(
     patientSchema.extend({
+      address: z.string().nullable().optional(),
       guardianName: z.string().nullable().optional(),
       birthDate: z.string().nullable().optional(),
       visitCount: z.number(),
@@ -105,6 +107,7 @@ export const createPatientBodySchema = z.object({
   patientId: z.string().max(64).nullable().optional(),
   forceNewPatient: z.boolean().optional(),
   age: z.number().int().min(0).max(130).nullable().optional(),
+  address: z.string().trim().max(240).nullable().optional(),
   guardianName: z.string().max(120).nullable().optional(),
   birthDate: isoDateField.nullable().optional(),
 });
@@ -136,6 +139,7 @@ export const patientExportResponseSchema = z.object({
     gender: z.string().nullable(),
     age: z.number().nullable(),
     phone: z.string(),
+    address: z.string().nullable().optional(),
     guardianName: z.string().nullable(),
     registeredAt: z.string(),
     recallEveryMonths: z.number().nullable(),

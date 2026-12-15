@@ -79,6 +79,7 @@ export function createPatientPrivacyService() {
           gender: patient.gender ?? null,
           age: patient.age,
           phone: patient.phoneE164,
+          address: patient.address ?? null,
           guardianName: patient.guardianName,
           registeredAt: patient.consentAt,
           recallEveryMonths: patient.recallEveryMonths ?? null,

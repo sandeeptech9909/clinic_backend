@@ -222,14 +222,14 @@ describe("WhatsApp buttons against a database", () => {
     // Their own words reach the change flow, not the menu.
     for (const words of ["Date change", "reschedule", "date badalni hai", "I want to change my appointment", "तारीख बदलें"]) {
       await collection("conversations").deleteMany({ phoneE164: phone } as never);
-      assert.match(await send(words), /Change date or time|तारीख या समय बदलें/, words);
+      assert.match(await send(words), /Change date|तारीख बदलें/, words);
     }
     await collection("conversations").deleteMany({ phoneE164: phone } as never);
     await send("english");
     const confirm = await send("change");
     assert.match(confirm, /Asha Patel · Dr\. Mehta/, "names the visit being changed");
     assert.match(confirm, /What would you like to change\? Your visit stays booked/);
-    assert.deepEqual(ids(await lastReply(phone)), [`do:sametime:${first}`, `do:otherday:${first}`, "do:keep"]);
+    assert.deepEqual(ids(await lastReply(phone)), [`do:otherday:${first}`, "do:keep"]);
     // A list from an old message (before this flow) still works: cancel, then the booking link.
     const legacy = await book(day(3), "Old Message", phone);
     const done = await send(`do:changego:${legacy}`);
@@ -272,6 +272,8 @@ describe("WhatsApp buttons against a database", () => {
     const send = say(phone);
     const visitDay = addDays(today, 30);
     const visitId = await book(visitDay, "Time Changer", phone);
+    // Preserve changes for an older confirmed timed visit.
+    await collection("appointments").updateOne({ _id: visitId } as never, { $set: { timeSlot: "10:00 AM - 10:15 AM" } });
     const before = (await activeAppointmentsForPhone(phone))[0]!;
     await send("english");
 
@@ -319,6 +321,35 @@ describe("WhatsApp buttons against a database", () => {
     assert.notEqual(now[0]!.visitDate, visitDay);
   });
 
+  test("a signed link moves a daily token without offering times or losing the original on failure", async () => {
+    const previous = process.env.SESSION_SECRET;
+    process.env.SESSION_SECRET = "test-secret-test-secret-test-secret";
+    try {
+      const changes = createVisitChangeService(booking, notifications);
+      const phone = nextPhone();
+      const send = say(phone);
+      const day = addDays(today, 7);
+      await book(day, "Daily Token", phone);
+      await send("english");
+      const link = (await send("change")).match(/change\?t=(\S+)/);
+      assert.ok(link);
+      const token = decodeURIComponent(link[1]!);
+      const info = await changes.info(token);
+      assert.ok(!info.days.some(row => row.date === day));
+      const target = info.days[0]!.date;
+      assert.deepEqual((await changes.slots(token, target)).slots, []);
+      await assert.rejects(changes.change(token, { visitDate: target, timeSlot: "10:00 AM - 10:15 AM" }), /without a fixed time/);
+      assert.equal((await changes.info(token)).visit.visitDate, day);
+      const moved = await changes.change(token, { visitDate: target, timeSlot: null });
+      assert.equal(moved.visit.timeSlot, null);
+      assert.equal(moved.visit.visitDate, target);
+      assert.equal((await activeAppointmentsForPhone(phone)).length, 1);
+    } finally {
+      if (previous === undefined) delete process.env.SESSION_SECRET;
+      else process.env.SESSION_SECRET = previous;
+    }
+  });
+
   test("change date or time sends a link; its page offers only upcoming days and free times, and moves the visit", async () => {
     const previous = process.env.SESSION_SECRET;
     process.env.SESSION_SECRET = "test-secret-test-secret-test-secret";
@@ -327,7 +358,8 @@ describe("WhatsApp buttons against a database", () => {
       const phone = nextPhone();
       const send = say(phone);
       const visitDay = addDays(today, 2);
-      await book(visitDay, "Link Patient", phone);
+      const legacyId = await book(visitDay, "Link Patient", phone);
+      await collection("appointments").updateOne({ _id: legacyId } as never, { $set: { timeSlot: "10:00 AM - 10:15 AM" } });
       await send("english");
       const reply = await send("change");
       const link = reply.match(/https?:\/\/\S+\/book\/city-clinic\/change\?t=(\S+)/);
@@ -378,7 +410,7 @@ describe("WhatsApp buttons against a database", () => {
     await send("BOOK city-clinic");
     // Booking: the doctor list and the day list both have a way out; the date format is shown.
     const doctorList = await send("english");
-    assert.match(doctorList, /Want a fixed time\?[\s\S]*\/book\/city-clinic/, "the chat also offers the booking page to pick an exact time");
+    assert.match(doctorList, /Book online[\s\S]*\/book\/city-clinic/, "the chat also offers the booking page to pick a visit day");
     assert.equal(ids(await lastReply(phone)).at(-1), "do:stop");
     const days = await send("1");
     assert.match(days, /like \*20\/11\*, \*20 Nov\*/);
@@ -543,7 +575,7 @@ describe("WhatsApp buttons against a database", () => {
     const tapped = await bot.handle(phone.slice(1), "Change date or time", `wamid.${crypto.randomUUID()}`, { replyTo: sent });
     assert.doesNotMatch(tapped, /Which visit would you like to change/);
     assert.match(tapped, /Vidhi Shah/, "names the visit whose message was tapped");
-    assert.deepEqual(ids(await lastReply(phone)), [`do:sametime:${second}`, `do:otherday:${second}`, "do:keep"]);
+    assert.deepEqual(ids(await lastReply(phone)), [`do:otherday:${second}`, "do:keep"]);
     // Typed, or tapped on a message we cannot match, it still asks which visit.
     await send("do:keep");
     assert.match(await send("change"), /Which visit would you like to change/);

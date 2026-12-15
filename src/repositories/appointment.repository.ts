@@ -1,3 +1,5 @@
+import { caseLookup, shortCaseLookup, visitCaseId } from "../lib/visit-case-id.ts";
+import { ageFromBirthDate } from "../lib/dates.ts";
 import { randomUUID } from "node:crypto";
 import { collection, mongoOptions, readTogether } from "../db/database.ts";
 import type {
@@ -12,6 +14,8 @@ import type {
 import { ACTIVE_STATUSES, TERMINAL_STATUSES } from "../domain.ts";
 
 export type AppointmentRecord = {
+  caseId?: string;
+  patientAddress?: string | null;
   id: string;
   clinicId: string;
   doctorId: string;
@@ -27,6 +31,8 @@ export type AppointmentRecord = {
   patientGender?: "male" | "female" | "other" | null;
   patientPhone: string;
   patientAge: number | null;
+  patientBirthDate?: string | null;
+  patientGuardian?: string | null;
   doctorName: string;
   avgConsultMinutes: number;
   followUpDate?: string | null;
@@ -47,6 +53,7 @@ export type AppointmentRecord = {
   referredBy?: { name: string; phone: string | null } | null;
   vitals?: PatientVitals | null;
   digitalRx?: DigitalRx | null;
+  rxAddress?: string | null;
   /** The doctor's own notes for this visit (not sent to the patient). */
   clinicalNotes?: string | null;
   rescheduledFromDate?: string | null;
@@ -90,6 +97,7 @@ export type BillingLine = {
 };
 
 type AppointmentDoc = {
+  caseId?: string;
   _id: string;
   clinicId: string;
   doctorId: string;
@@ -117,6 +125,7 @@ type AppointmentDoc = {
   referredBy?: { name: string; phone: string | null } | null;
   vitals?: PatientVitals | null;
   digitalRx?: DigitalRx | null;
+  rxAddress?: string | null;
   clinicalNotes?: string | null;
   rescheduledFromDate?: string | null;
   rescheduledFromToken?: number | null;
@@ -151,6 +160,9 @@ type AppointmentDoc = {
 export type PatientReply = "coming" | "on_way" | "late";
 
 type PatientDoc = {
+  address?: string | null;
+  birthDate?: string | null;
+  guardianName?: string | null;
   _id: string;
   name: string;
   firstName?: string | null;
@@ -163,10 +175,36 @@ type PatientDoc = {
 type DoctorDoc = { _id: string; name: string; avgConsultMinutes: number };
 type CounterDoc = { _id: string; seq: number };
 
+// One atomic range per batch, including old appointments. Gaps are expected on retries.
+async function reserveCases(count: number) {
+  const result = await collection<CounterDoc>("case_counters").findOneAndUpdate(
+    { _id: "visit" }, { $inc: { seq: count } }, { upsert: true, returnDocument: "after", ...mongoOptions() },
+  );
+  if (!result) throw new Error("Could not allocate visit numbers");
+  return result.seq - count + 1;
+}
+
+async function assignLegacyCases(rows: AppointmentDoc[]) {
+  const missing = rows.filter(row => !row.caseId);
+  if (!missing.length) return;
+  const first = await reserveCases(missing.length);
+  const appointments = collection<AppointmentDoc>("appointments");
+  await appointments.bulkWrite(missing.map((row, i) => ({ updateOne: {
+    filter: { _id: row._id, caseId: { $exists: false } },
+    update: { $set: { caseId: visitCaseId(first + i) } },
+  } })), mongoOptions());
+  // Another reader may have assigned the same visit first. Return the persisted winner.
+  const stored = await appointments.find({ _id: { $in: missing.map(row => row._id) } },
+    { ...mongoOptions(), projection: { caseId: 1 } }).toArray();
+  const ids = new Map(stored.map(row => [row._id, row.caseId]));
+  for (const row of missing) row.caseId = ids.get(row._id);
+}
+
 async function hydrate(rows: AppointmentDoc[]): Promise<AppointmentRecord[]> {
   const patientIds = [...new Set(rows.map((row) => row.patientId))];
   const doctorIds = [...new Set(rows.map((row) => row.doctorId))];
   if (rows.length === 0) return [];
+  await assignLegacyCases(rows);
   const [patients, doctors] = await readTogether(
     () => collection<PatientDoc>("patients").find({ _id: { $in: patientIds } }, mongoOptions()).toArray(),
     () => collection<DoctorDoc>("doctors").find({ _id: { $in: doctorIds } }, mongoOptions()).toArray(),
@@ -182,6 +220,8 @@ async function hydrate(rows: AppointmentDoc[]): Promise<AppointmentRecord[]> {
     return [
       {
         id: row._id,
+        caseId: row.caseId,
+        patientAddress: patient.deletedAt ? null : patient.address ?? null,
         clinicId: row.clinicId,
         doctorId: row.doctorId,
         patientId: row.patientId,
@@ -195,7 +235,9 @@ async function hydrate(rows: AppointmentDoc[]): Promise<AppointmentRecord[]> {
         patientLastName: patient.deletedAt ? null : (patient.lastName ?? null),
         patientGender: patient.deletedAt ? null : (patient.gender ?? null),
         patientPhone: patient.deletedAt ? "" : patient.phoneE164,
-        patientAge: patient.deletedAt ? null : patient.age,
+        patientAge: patient.deletedAt ? null : (ageFromBirthDate(patient.birthDate, row.visitDate) ?? patient.age),
+        patientBirthDate: patient.deletedAt ? null : patient.birthDate ?? null,
+        patientGuardian: patient.deletedAt ? null : patient.guardianName ?? null,
         doctorName: doctor.name,
         avgConsultMinutes: doctor.avgConsultMinutes,
         followUpDate: row.followUpDate ?? null,
@@ -215,6 +257,7 @@ async function hydrate(rows: AppointmentDoc[]): Promise<AppointmentRecord[]> {
           : null,
         vitals: patient.deletedAt ? null : (row.vitals ?? null),
         digitalRx: patient.deletedAt ? null : (row.digitalRx ?? null),
+        rxAddress: patient.deletedAt ? null : row.rxAddress ?? null,
         rescheduledFromDate: row.rescheduledFromDate ?? null,
         rescheduledFromToken: row.rescheduledFromToken ?? null,
         rescheduledToDate: row.rescheduledToDate ?? null,
@@ -533,6 +576,7 @@ export async function insertAppointment(input: {
       ...(input.online && input.email ? { email: input.email } : {}),
       ...(input.noWhatsApp ? { noWhatsApp: true } : {}),
       _id: input.id,
+      caseId: visitCaseId(await reserveCases(1)),
       clinicId: input.clinicId,
       doctorId: input.doctorId,
       patientId: input.patientId,
@@ -712,10 +756,10 @@ export async function updateReferredBy(
   );
 }
 
-export async function savePrescription(appointmentId: string, rx: DigitalRx) {
+export async function savePrescription(appointmentId: string, rx: DigitalRx, rxAddress: string | null = null) {
   await collection<AppointmentDoc>("appointments").updateOne(
     { _id: appointmentId },
-    { $set: { digitalRx: rx } },
+    { $set: { digitalRx: rx, rxAddress } },
     mongoOptions(),
   );
 }
@@ -1222,7 +1266,17 @@ export async function pageVisitHistory(clinicId: string, filter: VisitHistoryFil
   if (filter.doctorId && filter.doctorId !== "all") base.doctorId = filter.doctorId;
   if (filter.payment) base.paymentStatus = filter.payment === "pending" ? { $nin: ["paid", "free"] } : filter.payment;
   const text = (filter.q ?? "").trim();
-  if (text) {
+  const byCase = caseLookup(text);
+  const shortId = shortCaseLookup(text);
+  if (shortId) {
+    delete base.visitDate;
+    base.caseId = shortId;
+  } else if (byCase) {
+    // Lookup can find an old prescription outside the visible date range.
+    // Clinic, doctor, status and deletion filters are still enforced.
+    delete base.visitDate;
+    base._id = byCase;
+  } else if (text) {
     const { patientSearchFilter } = await import("./patient.repository.ts");
     const matched = await collection<PatientDoc>("patients")
       .find(patientSearchFilter(clinicId, text) as never, { ...mongoOptions(), projection: { _id: 1 } })

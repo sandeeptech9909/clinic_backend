@@ -1233,7 +1233,7 @@ async function askToMove(booking: BookingService, clinic: ClinicRecord, phone: s
   }
   const today = getClinicToday(clinic.timezone);
   const rows: Row[] = [];
-  if (visit.status === "booked" && visit.visitDate >= today) {
+  if ((visit.timeSlot || clinic.kind === "lab") && visit.status === "booked" && visit.visitDate >= today) {
     rows.push({ id: `do:sametime:${visit.id}`, title: t.sameDayTime, description: visitDay(visit.visitDate, lang) });
   }
   rows.push({ id: `do:otherday:${visit.id}`, title: t.anotherDay }, { id: "do:keep", title: t.cancelKeep });
@@ -1355,6 +1355,7 @@ async function timesOnNewDay(booking: BookingService, clinic: ClinicRecord, phon
     await saveConversation({ clinicId: clinic.id, phoneE164: phone, state: "START", context: {} });
     return withActions(lang, t.noActiveChange, ["book", "help"]);
   }
+  if (!visit.timeSlot && clinic.kind !== "lab") return moveVisit(booking, clinic, phone, context, selected, lang, null);
   const free = (await booking.freeSlots(clinic.id, doctorId, selected)).filter((row) => row.free);
   // A doctor without fixed times that day: the visit joins the queue, as in any booking.
   if (free.length === 0) return moveVisit(booking, clinic, phone, context, selected, lang, null);
@@ -1378,7 +1379,7 @@ async function timesOnNewDay(booking: BookingService, clinic: ClinicRecord, phon
 
 /** The context moveVisit needs, rebuilt from the visit, so an old tapped row still works. */
 function moveContext(clinic: ClinicRecord, visit: ActiveVisit, lang: BotLanguage): Context {
-  return { doctorId: visit.doctorId, rescheduleId: visit.id, moveLabel: visitLine(clinic, visit, lang), moveFrom: visit.visitDate, pickTime: "1" };
+  return { doctorId: visit.doctorId, rescheduleId: visit.id, moveLabel: visitLine(clinic, visit, lang), moveFrom: visit.visitDate, ...(visit.timeSlot || clinic.kind === "lab" ? { pickTime: "1" } : {}) };
 }
 
 /** Every tapped row ("do:…"): its id says what to do and to which visit. */
@@ -1404,6 +1405,7 @@ async function doAction(booking: BookingService, clinic: ClinicRecord, phone: st
     await saveConversation({ clinicId: clinic.id, phoneE164: phone, state: "START", context: {} });
     return withActions(lang, t.noActiveChange, ["book", "help"]);
   }
+  if (!visit.timeSlot && clinic.kind !== "lab" && ["sametime", "settime", "movetime"].includes(action)) return askToMove(booking, clinic, phone, visit, lang);
   if (action === "change") return askToMove(booking, clinic, phone, visit, lang);
   if (action === "sametime") return timesSameDay(booking, clinic, phone, visit, lang);
   if (action === "otherday") {
@@ -1612,7 +1614,7 @@ async function addressReply(clinic: ClinicRecord) {
     parts.push(`\n*Directions*\n${clinic.googleMapsUrl}`);
   }
   if (clinic.emergencyPhone) {
-    parts.push(`\n*Reception*\n${clinic.emergencyPhone}`);
+    parts.push(`\n*Emergency phone*\n${clinic.emergencyPhone}`);
   }
   return parts.join("\n");
 }
@@ -1738,7 +1740,7 @@ async function facilitiesReply(clinic: ClinicRecord) {
     parts.push(`Please check with the clinic reception${clinic.phone ? ` at ${clinic.phone}` : ""}.`);
   }
   if (clinic.emergencyPhone) {
-    parts.push(`\n*Reception*\n${clinic.emergencyPhone}`);
+    parts.push(`\n*Emergency phone*\n${clinic.emergencyPhone}`);
   }
   return parts.join("\n");
 }

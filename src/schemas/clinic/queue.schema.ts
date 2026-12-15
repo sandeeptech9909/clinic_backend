@@ -21,6 +21,7 @@ export const prescriptionItemSchema = z.object({
 });
 
 export const digitalRxSchema = z.object({
+  accentColor: z.string().optional(),
   rxId: z.string().optional(),
   doseReminders: z.boolean().optional(),
   doctorId: z.string().optional(),
@@ -38,6 +39,12 @@ export const digitalRxSchema = z.object({
 export const paymentModeSchema = z.enum(["cash", "upi", "card", "other"]);
 
 export const cardSchema = z.object({
+  caseId: z.string().optional(),
+  patientAddress: z.string().nullable().optional(),
+  patientBirthDate: z.string().nullable().optional(),
+  patientGuardian: z.string().nullable().optional(),
+  doctorId: z.string().optional(),
+  visitDate: z.string().optional(),
   id: z.string(),
   tokenNo: z.number(),
   patientName: z.string(),
@@ -114,6 +121,7 @@ export const queueResponseSchema = z.object({
 });
 
 export const walkInResponseSchema = z.object({
+  caseId: z.string().optional(),
   id: z.string(),
   tokenNo: z.number(),
   patientId: z.string(),
@@ -153,6 +161,8 @@ export const updatePaymentBodySchema = z.object({
 });
 
 export const savePrescriptionBodySchema = z.object({
+  accentColor: z.string().regex(/^#[0-9a-f]{6}$/i).optional(),
+  complaints: z.string().max(1000).optional(),
   diagnosis: z.string().max(2000).optional(),
   advice: z.string().max(2000).optional(),
   followUpDays: z.number().int().positive().max(365).optional(),
@@ -162,6 +172,7 @@ export const savePrescriptionBodySchema = z.object({
 });
 
 export const appointmentItemSchema = z.object({
+  caseId: z.string().optional(),
   id: z.string(),
   tokenNo: z.number(),
   doctorId: z.string(),
@@ -210,11 +221,12 @@ export const bookAppointmentBodySchema = z.object({
   patientId: z.string().max(64).nullable().optional(),
   forceNewPatient: z.boolean().optional(),
   age: z.number().int().min(0).max(130).nullable().optional(),
+  address: z.string().trim().max(240).nullable().optional(),
   guardianName: z.string().max(120).nullable().optional(),
   birthDate: isoDateField.nullable().optional(),
   source: z.enum(["whatsapp", "walkin", "web"]).default("web"),
   consent: z.boolean().default(true),
-  timeSlot: z.string().max(20).nullable().optional(),
+  timeSlot: z.null().optional(),
   priority: z.enum(["normal", "high", "emergency"]).optional(),
   consultationFee: z.number().min(0).max(1_000_000).optional(),
   paymentStatus: z.enum(["paid", "pending", "free"]).optional(),
@@ -304,6 +316,7 @@ export const visitHistoryQuerySchema = z.object({
 export const visitHistoryResponseSchema = z.object({
   items: z.array(
     z.object({
+      caseId: z.string(),
       id: z.string(),
       tokenNo: z.number(),
       visitDate: z.string(),

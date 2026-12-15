@@ -206,7 +206,7 @@ describe("automation against a database", () => {
     const prompt = await send("change");
     // Two visits on one phone: the one on the doctor's leave day is listed first.
     assert.match(prompt, /1\. Leave Mover · Dr\. Mehta · .* · Queue no\. \d+/);
-    assert.match(await send("1"), /Change date or time[\s\S]*What would you like to change/);
+    assert.match(await send("1"), /Change date[\s\S]*What would you like to change/);
     assert.match(await send(`do:otherday:${onLeave.id}`), /Choose a new day/);
     const times = await send("1");
     const done = /Choose a time on/.test(times) ? await send("1") : times;
@@ -491,10 +491,13 @@ describe("automation against a database", () => {
   test("a saved prescription gets a PDF link and a refill date for long courses", async () => {
     const visit = await book(mehtaId, today, "Rx Patient");
     await queue.savePrescription(owner, visit.id, {
+      complaints: "Example visit note",
       diagnosis: "Hypertension",
       medicines: [{ medicineName: "Amlodipine 5mg", dosage: "1-0-0", duration: "30 days", instruction: "After food" }],
     });
     const row = await collection<{ _id: string; refillDueDate: string; refillStatus: string }>("appointments").findOne({ _id: visit.id });
+    const saved = await collection<{ _id: string; digitalRx: { complaints?: string } }>("appointments").findOne({ _id: visit.id });
+    assert.equal(saved?.digitalRx.complaints, "Example visit note");
     assert.equal(row?.refillDueDate, addDays(today, 27));
     assert.equal(row?.refillStatus, "pending");
     // Not paid yet: the prescription waits for the bill, then goes alone once the wait is over.

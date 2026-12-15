@@ -50,6 +50,14 @@ describe("prescription templates and repeat last Rx", () => {
 
   after(async () => closeDatabase());
 
+  test("a sample PDF needs prescriber access and never saves a prescription", async () => {
+    await assert.rejects(rx.previewPdf(desk, fever), { statusCode: 403 });
+    const before = await rx.list(doctor);
+    const pdf = await rx.previewPdf(doctor, fever);
+    assert.equal(pdf.subarray(0, 5).toString(), "%PDF-");
+    assert.deepEqual(await rx.list(doctor), before);
+  });
+
   test("a doctor saves a template and sees it, with the clinic's shared ones; reception cannot", async () => {
     const made = await rx.create(doctor, fever);
     assert.equal(made.doctorId, doctor.doctorId, "a doctor's template is their own");
@@ -78,6 +86,15 @@ describe("prescription templates and repeat last Rx", () => {
     // A doctor cannot change a shared template or another doctor's.
     await assert.rejects(rx.update(doctor, shared.id, { ...fever, name: "Mine now" }), /owner/);
     await assert.rejects(rx.remove(doctor, forOther.id), /owner/);
+    await assert.rejects(rx.used(doctor, forOther.id), { statusCode: 404 });
+    const other = { ...doctor, doctorId: otherDoctorId };
+    const personal = await rx.create(doctor, { ...shared, name: "Personal copy", shared: true });
+    assert.equal(personal.doctorId, doctor.doctorId);
+    await rx.update(doctor, personal.id, { ...personal, advice: "Personal note" });
+    const visible = (await rx.list(other)).templates;
+    assert.ok(!visible.some(row => row.id === personal.id));
+    assert.equal(visible.find(row => row.id === shared.id)?.advice, shared.advice);
+    await rx.remove(doctor, personal.id);
     // Most used first.
     await rx.used(doctor, shared.id);
     assert.equal((await rx.list(doctor)).templates[0]!.name, "BP follow-up");

@@ -1,3 +1,4 @@
+import { renderPrescriptionPdf } from "./rx-pdf.service.ts";
 import { randomUUID } from "node:crypto";
 import type { PrescriptionItem, StaffRecord } from "../../domain.ts";
 import { clinicOf } from "../../lib/access.ts";
@@ -25,6 +26,7 @@ import {
 } from "../../repositories/rx-template.repository.ts";
 
 export type RxTemplateInput = {
+  accentColor?: string;
   name: string;
   diagnosis?: string | null;
   advice?: string | null;
@@ -68,7 +70,7 @@ function cleanInput(input: RxTemplateInput) {
   const advice = text(input.advice, 1000);
   if (medicines.length === 0 && !diagnosis && !advice) throw new AppError(400, "Add at least one medicine, a diagnosis or advice");
   const followUpDays = input.followUpDays && input.followUpDays > 0 ? Math.min(365, Math.floor(input.followUpDays)) : null;
-  return { name, diagnosis, advice, followUpDays, medicines };
+  return { name, diagnosis, advice, followUpDays, medicines, ...(input.accentColor ? { accentColor: input.accentColor.toUpperCase() } : {}) };
 }
 
 /** Whose template this is: a doctor's own; the owner may pick a doctor or share it with all. */
@@ -93,6 +95,25 @@ export function createRxTemplateService() {
       assertPrescriber(staff);
       const forDoctor = staff.role === "doctor" ? staff.doctorId : doctorId || null;
       return { templates: await listRxTemplates(clinicOf(staff), forDoctor) };
+    },
+
+    // Render a sample without reading a patient, creating a visit or sending a message.
+    async previewPdf(staff: StaffRecord, input: RxTemplateInput) {
+      assertPrescriber(staff);
+      const clinicId = clinicOf(staff);
+      const rx = cleanInput(input);
+      const clinic = await findClinicById(clinicId);
+      if (!clinic) throw new AppError(404, "Clinic not found");
+      const id = await ownerOf(staff, input);
+      const doctor = id ? await findDoctor(clinicId, id) : null;
+      return renderPrescriptionPdf({
+        clinic, rx, preview: true,
+        appointment: {
+          patientName: "Sample patient", patientAge: null, patientGender: null,
+          tokenNo: 0, visitDate: new Date().toISOString().slice(0, 10),
+          doctorName: doctor?.name ?? "Consulting doctor", vitals: null,
+        },
+      });
     },
 
     async create(staff: StaffRecord, input: RxTemplateInput) {
@@ -129,7 +150,10 @@ export function createRxTemplateService() {
     /** Applied to a prescription: counted, so the doctor's favourites come first. */
     async used(staff: StaffRecord, id: string) {
       assertPrescriber(staff);
-      if (!(await findRxTemplate(clinicOf(staff), id))) throw new AppError(404, "Template not found");
+      const row = await findRxTemplate(clinicOf(staff), id);
+      if (!row || (staff.role === "doctor" && row.doctorId !== null && row.doctorId !== staff.doctorId)) {
+        throw new AppError(404, "Template not found");
+      }
       await countRxTemplateUse(clinicOf(staff), id);
       return { ok: true as const };
     },

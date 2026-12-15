@@ -1,4 +1,3 @@
-import { transaction } from "../../db/database.ts";
 import { randomUUID } from "node:crypto";
 import type { StaffRecord } from "../../domain.ts";
 import { clinicOf } from "../../lib/access.ts";
@@ -6,32 +5,21 @@ import { addDays, getClinicToday, isValidIsoDate } from "../../lib/dates.ts";
 import { AppError } from "../../lib/errors.ts";
 import { cleanCareTools, effectiveCareTools, type CareTool } from "../../lib/care-tools.ts";
 import {
-  changeStock,
   findAttendance,
   findMembership,
   findPackage,
-  findStockByName,
-  findStockItem,
-  insertStockMove,
   listAttendance,
   listMemberships,
   membershipSummary,
   listPackages,
   listPatientMemberships,
-  listStock,
-  listStockMoves,
-  stockSales,
-  stockTotals,
   saveAttendance,
   saveMembership,
   savePackage,
-  saveStockItem,
   useMembershipVisit,
   type AttendanceDay,
   type CarePackage,
   type Membership,
-  type StockItem,
-  type StockMove,
 } from "../../repositories/care.repository.ts";
 import { findClinicById, updateClinic } from "../../repositories/clinic.repository.ts";
 import { findPatient } from "../../repositories/patient.repository.ts";
@@ -86,18 +74,8 @@ function membershipView(row: Membership, today: string) {
   } as const;
 }
 
-function stockView(item: StockItem, today: string) {
-  return {
-    ...item,
-    low: item.stock <= item.reorderAt,
-    expiring: item.expiry ? item.expiry <= addDays(today, 60) : false,
-    expired: item.expiry ? item.expiry < today : false,
-  };
-}
-
 /**
- * The clinic's business side beyond the visit fee: packages and memberships (a family health card),
- * the medicine stock at the clinic's own counter, and who came to work.
+ * The clinic's business side beyond the visit fee: packages and memberships, and who came to work.
  */
 /** "2026-11-28T03:40:00Z" → "09:10" on the clinic's clock. */
 function clinicClock(iso: string | null, timeZone: string) {
@@ -298,111 +276,6 @@ export function createClinicOpsService() {
       const clinicId = assertStaff(staff);
       const today = await todayFor(clinicId);
       return { memberships: (await listPatientMemberships(clinicId, patientId)).map((row) => membershipView(row, today)) };
-    },
-
-    // --- Pharmacy stock -----------------------------------------------------------------------
-
-    async stock(staff: StaffRecord) {
-      const clinicId = assertStaff(staff);
-      const timezone = (await findClinicById(clinicId))?.timezone || "Asia/Kolkata";
-      const today = getClinicToday(timezone);
-      const since = new Date(Date.now() - 30 * 86_400_000).toISOString();
-      const [items, moves, sales, totals] = await Promise.all([
-        listStock(clinicId), listStockMoves(clinicId, since), stockSales(clinicId, since, addDays(today, -1), timezone),
-        stockTotals(clinicId, addDays(today, 60)),
-      ]);
-      const views = items.map((item) => stockView(item, today));
-      return {
-        items: views,
-        moves: moves.slice(0, 100),
-        summary: {
-          ...totals,
-          ...sales,
-        },
-      };
-    },
-
-    async saveStockItem(
-      staff: StaffRecord,
-      id: string | null,
-      input: { name: string; unit: string; reorderAt: number; price: number; batch?: string | null; expiry?: string | null; openingStock?: number },
-    ) {
-      const clinicId = assertDesk(staff);
-      await assertTool(clinicId, "pharmacy", "Pharmacy stock");
-      const name = text(input.name, 80);
-      if (!name) throw new AppError(400, "Enter the medicine name");
-      if (input.expiry && !isValidIsoDate(input.expiry)) throw new AppError(400, "Expiry is not a valid date");
-      const nameKey = name.toLowerCase();
-      const existing = id ? await findStockItem(clinicId, id) : await findStockByName(clinicId, nameKey);
-      if (id && !existing) throw new AppError(404, "Medicine not found");
-      if (!id && existing) throw new AppError(409, `${existing.name} is already in stock. Add a purchase to it instead.`);
-      const item: StockItem = {
-        id: existing?.id ?? randomUUID(),
-        clinicId,
-        name,
-        nameKey,
-        unit: text(input.unit, 20) ?? "strip",
-        stock: existing?.stock ?? 0,
-        reorderAt: Math.max(0, Math.round(input.reorderAt)),
-        price: Math.max(0, Math.round(input.price * 100) / 100),
-        batch: text(input.batch, 40),
-        expiry: input.expiry || null,
-        active: true,
-        updatedAt: new Date().toISOString(),
-      };
-      await saveStockItem(item);
-      if (!existing && input.openingStock && input.openingStock > 0) {
-        return this.moveStock(staff, item.id, { qty: input.openingStock, reason: "purchase", note: "Opening stock" });
-      }
-      return stockView(item, await todayFor(clinicId));
-    },
-
-    async removeStockItem(staff: StaffRecord, id: string) {
-      const clinicId = assertOwner(staff);
-      const item = await findStockItem(clinicId, id);
-      if (!item) throw new AppError(404, "Medicine not found");
-      await saveStockItem({ ...item, active: false, updatedAt: new Date().toISOString() });
-      return { ok: true as const };
-    },
-
-    /** Purchase adds; sale and expired take away (never below zero); adjust sets the count right. */
-    async moveStock(
-      staff: StaffRecord,
-      id: string,
-      input: { qty: number; reason: StockMove["reason"]; note?: string | null; patientName?: string | null; batch?: string | null; expiry?: string | null },
-    ) {
-      const clinicId = assertDesk(staff);
-      const item = await findStockItem(clinicId, id);
-      if (!item || !item.active) throw new AppError(404, "Medicine not found");
-      const qty = Math.round(input.qty);
-      if (!Number.isFinite(qty) || qty === 0 || Math.abs(qty) > 100_000) throw new AppError(400, "Enter a quantity");
-      if (input.reason !== "adjust" && qty < 0) throw new AppError(400, "Enter a quantity above zero");
-      const delta = input.reason === "purchase" ? qty : input.reason === "adjust" ? qty : -qty;
-      if (input.reason === "purchase" && input.expiry && !isValidIsoDate(input.expiry)) {
-        throw new AppError(400, "Expiry is not a valid date");
-      }
-      await transaction(async () => {
-        const updated = await changeStock(clinicId, id, delta);
-        if (!updated) throw new AppError(409, `Only ${item.stock} ${item.unit} of ${item.name} left`);
-        if (input.reason === "purchase" && (input.batch || input.expiry)) {
-          await saveStockItem({ ...updated, batch: text(input.batch, 40) ?? updated.batch, expiry: input.expiry || updated.expiry });
-        }
-        await insertStockMove({
-          id: randomUUID(),
-          clinicId,
-          itemId: id,
-          itemName: updated.name,
-          qty: delta,
-          reason: input.reason,
-          amount: input.reason === "sale" ? Math.round(qty * updated.price * 100) / 100 : 0,
-          note: text(input.note, 120),
-          patientName: text(input.patientName, 60),
-          at: new Date().toISOString(),
-          byName: staff.name,
-        });
-      });
-      const fresh = (await findStockItem(clinicId, id))!;
-      return stockView(fresh, await todayFor(clinicId));
     },
 
     // --- Attendance ---------------------------------------------------------------------------

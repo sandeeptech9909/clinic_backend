@@ -78,6 +78,7 @@ export function createPatientOps(ctx: QueueContext) {
           gender: patient.gender ?? null,
           age: patient.age,
           phoneMasked: maskPhone(patient.phoneE164),
+          address: patient.address ?? null,
           guardianName: patient.guardianName,
           birthDate: patient.birthDate,
           visitCount: ownVisits.length,
@@ -144,6 +145,7 @@ export function createPatientOps(ctx: QueueContext) {
         gender: patient.gender ?? null,
         age: patient.age,
         phoneMasked: maskPhone(patient.phoneE164),
+        address: patient.address ?? null,
         guardianName: patient.guardianName,
         birthDate: patient.birthDate,
         recallEveryMonths: patient.recallEveryMonths,
@@ -158,6 +160,15 @@ export function createPatientOps(ctx: QueueContext) {
     },
 
 
+    async updateAddress(staff: StaffRecord, patientId: string, address: string | null) {
+      assertClinicStaff(staff);
+      const clinicId = clinicOf(staff);
+      if (!(await findPatient(clinicId, patientId))) throw new AppError(404, "Patient not found");
+      await updatePatientDetails(clinicId, patientId, { address });
+      await writeAudit({ clinicId, actor: staff.id, action: "update_patient_address", entity: "patient", entityId: patientId });
+      return { ok: true as const };
+    },
+
     async createPatient(
       staff: StaffRecord,
       input: {
@@ -169,6 +180,7 @@ export function createPatientOps(ctx: QueueContext) {
         patientId?: string | null;
         forceNewPatient?: boolean;
         age?: number | null;
+        address?: string | null;
         guardianName?: string | null;
         birthDate?: string | null;
       },
@@ -225,6 +237,7 @@ export function createPatientOps(ctx: QueueContext) {
               : existing.age
             : (existing.age ?? input.age ?? null),
           guardianName: existing.guardianName || guardian,
+          ...(deskPicked && input.address !== undefined ? { address: input.address } : {}),
           ...(birthDate && deskPicked ? { birthDate } : {}),
         });
         return { id: existing.id, name: existing.name, ok: true as const, existing: true as const };
@@ -244,6 +257,7 @@ export function createPatientOps(ctx: QueueContext) {
         birthDate,
         consentAt: now,
         consentVersion: "2026-10-19",
+        address: input.address,
         guardianName: input.guardianName?.trim() || null,
       });
       if (inserted.created) {

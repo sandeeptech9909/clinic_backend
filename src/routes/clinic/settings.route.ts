@@ -15,14 +15,14 @@ export function registerSettingsRoutes(app: AppInstance, controller: SettingsCon
     {
       schema: {
         body: z.object({
-          name: z.string().trim().min(2).max(120),
-          address: z.string().max(300).nullable(),
+          name: z.string().trim().min(2).max(120).optional(),
+          address: z.string().max(300).nullable().optional(),
           location: z
             .object({ addressLine: z.string().max(200), city: z.string().max(80), state: z.string().max(80), pincode: z.string().max(10) })
             .optional(),
-          phone: z.string().max(32).nullable(),
+          phone: z.string().max(32).nullable().optional(),
           specialty: z.string().max(500).nullable().optional(),
-          turnAlertAhead: z.number().int().min(1).max(5),
+          turnAlertAhead: z.number().int().min(1).max(5).optional(),
           googleMapsUrl: optionalHttpUrl.nullable().optional(),
           googleReviewUrl: optionalHttpUrl.nullable().optional(),
           deskUpiVpa: z.string().max(320).nullable().optional(),
@@ -53,7 +53,7 @@ export function registerSettingsRoutes(app: AppInstance, controller: SettingsCon
           timezone: timeZoneField.optional(),
           phoneCountryCode: z.string().regex(/^\+\d{1,4}$/).optional(),
           automation: automationPatchSchema.optional(),
-        }),
+        }).refine((body) => Object.keys(body).length > 0, "Choose a setting to update"),
         response: { 200: settingsResponseSchema },
       },
     },

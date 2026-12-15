@@ -29,6 +29,7 @@ export type PatientRecord = {
   language: string;
   consentAt: string;
   consentVersion: string;
+  address?: string | null;
   guardianName: string | null;
   /** YYYY-MM-DD when the desk entered it; age is then worked out from it every time. */
   birthDate: string | null;
@@ -62,6 +63,7 @@ type PatientDoc = {
   language: string;
   consentAt: string;
   consentVersion: string;
+  address?: string | null;
   guardianName: string | null;
   birthDate?: string | null;
   deletedAt: string | null;
@@ -86,6 +88,7 @@ function mapPatient(row: PatientDoc): PatientRecord {
     language: row.language,
     consentAt: row.consentAt,
     consentVersion: row.consentVersion,
+    address: row.address ?? null,
     guardianName: row.guardianName,
     birthDate: row.birthDate ?? null,
     recallEveryMonths: row.recallEveryMonths ?? null,
@@ -160,6 +163,7 @@ export async function insertPatient(input: {
   gender?: "male" | "female" | "other" | null;
   phoneE164: string;
   age: number | null;
+  address?: string | null;
   guardianName: string | null;
   birthDate?: string | null;
   consentAt: string;
@@ -183,6 +187,7 @@ export async function insertPatient(input: {
       language: "en",
       consentAt: input.consentAt,
       consentVersion: input.consentVersion,
+      address: input.address?.trim() || null,
       guardianName: input.guardianName,
       birthDate: input.birthDate ?? null,
       deletedAt: null,
@@ -220,11 +225,13 @@ export async function updatePatientDetails(
     lastName?: string | null;
     gender?: "male" | "female" | "other" | null;
     age?: number | null;
+    address?: string | null;
     guardianName?: string | null;
     birthDate?: string | null;
   },
 ) {
   const update: Record<string, unknown> = {};
+  if (details.address !== undefined) update.address = details.address?.trim() || null;
   if (details.birthDate !== undefined) update.birthDate = details.birthDate;
   if (details.guardianName !== undefined) update.guardianName = details.guardianName;
   if (details.firstName !== undefined) update.firstName = details.firstName;
@@ -336,6 +343,7 @@ export async function softDeletePatient(clinicId: string, patientId: string, del
         gender: null,
         phoneE164: "",
         age: null,
+        address: null,
         guardianName: null,
         recallEveryMonths: null,
         nextRecallDate: null,
@@ -346,7 +354,7 @@ export async function softDeletePatient(clinicId: string, patientId: string, del
   // Invalidate prescription PDFs tied to this patient.
   await collection("appointments").updateMany(
     { clinicId, patientId },
-    { $set: { digitalRx: null } },
+    { $set: { digitalRx: null, rxAddress: null } },
     mongoOptions(),
   );
 }
@@ -360,7 +368,7 @@ export async function purgeOrphanPatients(clinicId: string, keepPatientIds: stri
       createdAt: { $lt: cutoffIso },
       ...(keepPatientIds.length > 0 ? { _id: { $nin: keepPatientIds } } : {}),
     },
-    { $set: { deletedAt: new Date().toISOString() } },
+    { $set: { deletedAt: new Date().toISOString(), address: null } },
     mongoOptions(),
   );
   return result.modifiedCount;

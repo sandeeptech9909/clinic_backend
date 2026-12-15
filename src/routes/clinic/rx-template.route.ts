@@ -17,6 +17,7 @@ const item = z.object({
 });
 
 const template = z.object({
+  accentColor: z.string().optional(),
   id: z.string(),
   doctorId: z.string().nullable(),
   name: z.string(),
@@ -29,6 +30,7 @@ const template = z.object({
 });
 
 const body = z.object({
+  accentColor: z.string().regex(/^#[0-9a-f]{6}$/i).optional(),
   name: z.string().max(80),
   diagnosis: z.string().max(400).nullable().optional(),
   advice: z.string().max(2000).nullable().optional(),
@@ -49,6 +51,12 @@ export function registerRxTemplateRoutes(app: AppInstance, service: RxTemplateSe
   app.post("/rx-templates", { schema: { body, response: { 200: template } } }, async (request) =>
     service.create(await actor(request.headers.authorization), request.body as RxTemplateInput),
   );
+
+  app.post("/rx-templates/preview.pdf", { schema: { body } }, async (request, reply) => {
+    const pdf = await service.previewPdf(await actor(request.headers.authorization), request.body as RxTemplateInput);
+    return reply.type("application/pdf").header("Cache-Control", "private, no-store")
+      .header("Content-Disposition", 'attachment; filename="prescription-preview.pdf"').send(pdf);
+  });
 
   app.put(
     "/rx-templates/:id",
@@ -81,6 +89,7 @@ export function registerRxTemplateRoutes(app: AppInstance, service: RxTemplateSe
                 visitDate: z.string(),
                 doctorName: z.string().nullable(),
                 rx: z.object({
+                  accentColor: z.string().optional(),
                   diagnosis: z.string().nullable().optional(),
                   advice: z.string().nullable().optional(),
                   followUpDays: z.number().nullable().optional(),
