@@ -15,6 +15,7 @@ jobs:
         ports: ["6379:6379"]
     env:
       NODE_ENV: test
+      REDISMS_DISABLE_POSTINSTALL: "1"
       REDIS_URL: redis://127.0.0.1:6379
     steps:
       - uses: actions/checkout@v4
