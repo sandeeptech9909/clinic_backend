@@ -1,4 +1,5 @@
-name: Deploy to AWS
+# The production server is Oracle Cloud Mumbai since 16 Dec 2026 (the file keeps its old name).
+name: Deploy to production
 on:
   workflow_run:
     workflows: [CI]
@@ -9,7 +10,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: production-aws
+  group: production
   cancel-in-progress: false
 
 jobs:
@@ -49,12 +50,12 @@ jobs:
           hosts="$RUNNER_TEMP/release_hosts"
           printf '%s\n' "$RELEASE_KEY" > "$key"
           unset RELEASE_KEY
-          echo '16.4.90.225 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIF4NpRAg6zjT1I686oTVrwoPG0zi0G9UdNNIXiBs+9D4' > "$hosts"
+          echo '130.210.15.28 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAl/fAPq5bQl83pDMWhIwCPcYw2ru8OZtgWPHfGoeLQf' > "$hosts"
           git archive --format=tar.gz "$REVISION" > "$RUNNER_TEMP/release.tgz"
           for attempt in 1 2 3; do
             if ssh -T -i "$key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
               -o UserKnownHostsFile="$hosts" -o ConnectTimeout=15 -o ServerAliveInterval=20 \
-              ubuntu@16.4.90.225 "release $REVISION $CI_NUMBER" < "$RUNNER_TEMP/release.tgz"; then
+              ubuntu@130.210.15.28 "release $REVISION $CI_NUMBER" < "$RUNNER_TEMP/release.tgz"; then
               exit 0
             else
               status=$?
