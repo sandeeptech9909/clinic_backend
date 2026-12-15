@@ -8,7 +8,6 @@ export type VisitCard = { patient: string; doctor: string; date: string; queueNo
 
 type Messages = {
   chooseDoctor: string;
-  replyNumber: (max: number) => string;
   dayPrompt: (doctor: string) => string;
   noDays: (doctor: string) => string;
   dayNotOpen: string;
@@ -75,6 +74,19 @@ type Messages = {
   textOnly: string;
   /** The menu for a patient who already has a visit booked. */
   menuPrompt: (clinic: string) => string;
+  /** A reply the current question could not use; the question follows again. */
+  notUnderstood: string;
+  /** Headings and labels of the clinic's address, timings, fees and doctors. */
+  info: {
+    location: string; address: string; directions: string; emergency: string;
+    timings: string; closed: string; open24: string; closedOn: string; askReception: (phone: string) => string;
+    fees: string; doctors: string; qualification: string; consultation: string; followUp: string; askClinic: string; payment: string;
+    noDoctors: string; experience: (years: number) => string; room: string; fee: string;
+    facilities: string;
+    days: string[];
+  };
+  /** What is about to be booked, shown above the consent question so a mistake is caught in time. */
+  review: (v: { patient: string; age: number; doctor: string; date: string }) => string;
   menuButton: string;
   chooseButton: string;
   footer: string;
@@ -133,7 +145,6 @@ export type ChatVisit = { patient: string; doctor: string; date: string; time: s
 const messages: Record<BotLanguage, Messages> = {
   en: {
     chooseDoctor: "*Book a visit*\n\nWhich doctor would you like to see?",
-    replyNumber: (max) => `Please reply with a number from 1 to ${max}.`,
     dayPrompt: (doctor) => `*Choose a day*\n\n${doctor} is available on these days. Tap a day below.`,
     noDays: (doctor) => `${doctor} has no open day coming up right now.\n\nReply *MENU* to start again.`,
     dayNotOpen: "That day is not open for booking. Please choose another day.",
@@ -144,13 +155,13 @@ const messages: Record<BotLanguage, Messages> = {
     changeStopped: (date) => `OK, nothing was changed. Your visit stays on *${date}*.`,
     stopHint: "_To stop booking, reply CANCEL._",
     labBookOnline: (lab, link) => `*Book tests at ${lab}* 🧪\n\nChoose your tests, at the lab or *home sample collection*, and a time here:\n${link}\n\nYour confirmation, with the price and how to prepare, comes here on WhatsApp.`,
-    pickTimeOnline: (link) => `📅 *Book online* Choose your visit day. Check in on arrival with your token:\n${link}`,
+    pickTimeOnline: (link) => `📅 *Or book online here:*\n${link}`,
     askName: "*Patient details*\n\nWhat is the patient's full name?\n\n_To stop booking, reply CANCEL._",
     nameAgain: "Please send the patient's full name.",
     askGender: "What is the patient's gender?",
     genders: ["Male", "Female", "Other"],
     askAge: "What is the patient's age (in years)?",
-    ageAgain: "Please reply with an age from 0 to 120.",
+    ageAgain: "Please send the age as a number, like *34*. For a baby under 1 year, send *0*.",
     askGuardian: "A parent or guardian must book for a patient under 18.\n\nWhat is the parent or guardian's name?",
     guardianAgain: "Please send the parent or guardian's name.",
     consent: (clinic) =>
@@ -194,7 +205,19 @@ const messages: Record<BotLanguage, Messages> = {
     languageHint: "हिंदी के लिए HINDI लिखें",
     textOnly:
       "Thank you, the clinic team can see your message.\n\nThis booking line reads text only. Please choose an option below, or call the clinic for anything else.",
-    menuPrompt: (clinic) => `*${clinic}*\n\nHow can we help you today?`,
+    menuPrompt: (clinic) => `Welcome to *${clinic}* 🙏\n\nHow can we help you today?`,
+    info: {
+      location: "Location", address: "Address", directions: "Directions", emergency: "Emergency phone",
+      timings: "Timings", closed: "Closed", open24: "Open 24 hours", closedOn: "Closed on:",
+      askReception: (phone) => `Please check with the clinic reception${phone ? ` at ${phone}` : ""}.`,
+      fees: "Doctors & fees", doctors: "Doctors", qualification: "Qualification", consultation: "Consultation", followUp: "Follow-up",
+      askClinic: "please ask the clinic", payment: "Payment at the desk: cash, UPI, or QR.",
+      noDoctors: "Please contact the clinic reception for details.", experience: (years) => `${years}+ years exp`, room: "OPD Room", fee: "Fee",
+      facilities: "Facilities",
+      days: ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"],
+    },
+    notUnderstood: "Sorry, we could not understand that.",
+    review: (v) => `*Please check*\n\nPatient: ${v.patient}, ${v.age === 0 ? "under 1 year" : v.age === 1 ? "1 year" : `${v.age} years`}\nDoctor: ${v.doctor}\nDate: ${v.date}\n\n_To correct something, reply BACK._`,
     menuButton: "Options",
     chooseButton: "Choose",
     footer: "Reply MENU any time",
@@ -257,7 +280,6 @@ const messages: Record<BotLanguage, Messages> = {
   },
   hi: {
     chooseDoctor: "*विज़िट बुक करें*\n\nआप किस डॉक्टर से मिलना चाहते हैं?",
-    replyNumber: (max) => `कृपया 1 से ${max} के बीच नंबर भेजें।`,
     dayPrompt: (doctor) => `*दिन चुनें*\n\n${doctor} इन दिनों उपलब्ध हैं। नीचे दिन पर टैप करें।`,
     noDays: (doctor) => `${doctor} अभी किसी आने वाले दिन उपलब्ध नहीं हैं।\n\nदोबारा शुरू करने के लिए *MENU* भेजें।`,
     dayNotOpen: "उस दिन बुकिंग उपलब्ध नहीं है। कृपया दूसरा दिन चुनें।",
@@ -268,13 +290,13 @@ const messages: Record<BotLanguage, Messages> = {
     changeStopped: (date) => `ठीक है, कुछ नहीं बदला। आपकी विज़िट *${date}* को ही है।`,
     stopHint: "_बुकिंग रोकने के लिए CANCEL भेजें।_",
     labBookOnline: (lab, link) => `*${lab} में टेस्ट बुक करें* 🧪\n\nटेस्ट, लैब पर या *घर से सैंपल*, और समय यहाँ चुनें:\n${link}\n\nकीमत और तैयारी के साथ पुष्टि यहीं WhatsApp पर आएगी।`,
-    pickTimeOnline: (link) => `📅 *ऑनलाइन बुक करें* तारीख चुनें और पहुँचकर अपने टोकन से चेक इन करें।\n${link}`,
+    pickTimeOnline: (link) => `📅 *या यहाँ ऑनलाइन बुक करें:*\n${link}`,
     askName: "*मरीज़ की जानकारी*\n\nमरीज़ का पूरा नाम क्या है?\n\n_बुकिंग रोकने के लिए CANCEL भेजें।_",
     nameAgain: "कृपया मरीज़ का पूरा नाम भेजें।",
     askGender: "मरीज़ का लिंग क्या है?",
     genders: ["पुरुष", "महिला", "अन्य"],
     askAge: "मरीज़ की उम्र (साल में) क्या है?",
-    ageAgain: "कृपया 0 से 120 के बीच उम्र भेजें।",
+    ageAgain: "कृपया उम्र नंबर में भेजें, जैसे *34*। 1 साल से छोटे बच्चे के लिए *0* भेजें।",
     askGuardian: "18 साल से कम उम्र के मरीज़ की बुकिंग माता-पिता या अभिभावक को करनी होगी।\n\nउनका नाम क्या है?",
     guardianAgain: "कृपया अभिभावक का नाम भेजें।",
     consent: (clinic) =>
@@ -315,7 +337,19 @@ const messages: Record<BotLanguage, Messages> = {
     resumed: "*रिमाइंडर फिर से चालू* ✅",
     languageHint: "For English send ENGLISH",
     textOnly: "धन्यवाद, क्लिनिक आपका संदेश देख सकता है।\n\nयह बुकिंग लाइन सिर्फ़ टेक्स्ट पढ़ती है। नीचे कोई विकल्प चुनें, या बाकी बातों के लिए क्लिनिक को कॉल करें।",
-    menuPrompt: (clinic) => `*${clinic}*\n\nहम आपकी क्या मदद कर सकते हैं?`,
+    menuPrompt: (clinic) => `*${clinic}* में आपका स्वागत है 🙏\n\nहम आपकी क्या मदद कर सकते हैं?`,
+    info: {
+      location: "पता", address: "पता", directions: "रास्ता", emergency: "इमरजेंसी फ़ोन",
+      timings: "समय", closed: "बंद", open24: "24 घंटे खुला", closedOn: "इन दिनों बंद:",
+      askReception: (phone) => `कृपया क्लिनिक के रिसेप्शन से पूछ लें${phone ? `: ${phone}` : ""}।`,
+      fees: "डॉक्टर और फ़ीस", doctors: "डॉक्टर", qualification: "योग्यता", consultation: "परामर्श फ़ीस", followUp: "फ़ॉलो-अप",
+      askClinic: "कृपया क्लिनिक से पूछें", payment: "भुगतान डेस्क पर: नकद, UPI या QR।",
+      noDoctors: "जानकारी के लिए कृपया क्लिनिक के रिसेप्शन से संपर्क करें।", experience: (years) => `${years}+ साल का अनुभव`, room: "OPD कमरा", fee: "फ़ीस",
+      facilities: "सुविधाएँ",
+      days: ["रवि", "सोम", "मंगल", "बुध", "गुरु", "शुक्र", "शनि"],
+    },
+    notUnderstood: "माफ़ कीजिए, हम यह समझ नहीं पाए।",
+    review: (v) => `*कृपया जाँच लें*\n\nमरीज़: ${v.patient}, ${v.age === 0 ? "1 साल से कम" : `${v.age} साल`}\nडॉक्टर: ${v.doctor}\nतारीख: ${v.date}\n\n_कुछ सुधारना हो तो BACK भेजें।_`,
     menuButton: "विकल्प",
     chooseButton: "चुनें",
     footer: "कभी भी MENU भेजें",
@@ -513,9 +547,71 @@ const KEYWORDS: Record<string, BotKeyword> = {
 export function botKeyword(text: string): BotKeyword | null {
   const word = text.trim().toLowerCase();
   if (KEYWORD_NAMES.has(word)) return word as BotKeyword;
-  return KEYWORDS[word] ?? (TEMPLATE_BUTTON_KEYWORDS[word] as BotKeyword | undefined) ?? ACTION_TITLES.get(word) ?? null;
+  return KEYWORDS[word] ?? (TEMPLATE_BUTTON_KEYWORDS[word] as BotKeyword | undefined) ?? ACTION_TITLES.get(word) ?? (isGreeting(text) ? "menu" : null);
 }
 
+/** Lower case, without punctuation or emoji: "Hi!! 🙏" and "hi" are the same message. */
+function plainWords(text: string): string {
+  return text.toLowerCase().replace(/[^\p{L}\p{M}\p{N}\s]/gu, " ").replace(/\s+/g, " ").trim();
+}
+
+/** Only a greeting ("hii", "namaste ji", "good morning doctor"), with no request in it. */
+export function isGreeting(text: string): boolean {
+  return /^(hi+|he+y+|hello+|helo|hlo|hallo|namaste|namaskar|pranam|ram ram|jai (shree|shri) krishna|kem cho|salaam|salam|good (morning|afternoon|evening)|नमस्ते|नमस्कार|प्रणाम|हैलो|हेलो|हाय|राम राम|નમસ્તે|કેમ છો)( (ji|sir|madam|mam|maam|doctor|dr|there|जी|सर|मैडम|डॉक्टर))*$/.test(plainWords(text));
+}
+
+/** "Back" during a booking: the question before this one. */
+export function isBack(text: string): boolean {
+  return /^(back|go back|wapas|peeche|piche|वापस|पीछे)$/.test(plainWords(text));
+}
+
+/** "Late ho jaunga", "running late": their own delay, not a remark about the clinic's. */
+export function saysRunningLate(text: string): boolean {
+  return /( late ho (jaunga|jaungi|jayenge|jayega|jaega|raha|rahi|gaya|gayi)| (late|der se) (aaunga|aaungi|aunga|aungi|aayenge|ayenge|pahunch|pahuch)| der ho (jayegi|jaegi|rahi|gayi)| running late| (will be|ll be|am|m) late |लेट हो|लेट आऊँ|लेट आऊं|देर हो (जाएगी|रही)|देर से (आऊँ|आऊं|पहुँ|पहुं))/.test(` ${plainWords(text)} `);
+}
+
+/** "Call me", "baat karni hai", "talk to doctor": they want a person, not the bot. */
+export function wantsPerson(text: string): boolean {
+  return /( call me | call back | callback | call kar| phone kar| baat kar| (speak|talk) (to|with) |कॉल कर|फ़ोन कर|फोन कर|बात कर)/.test(` ${plainWords(text)} `);
+}
+
+/**
+ * Reads like a question, so it is never saved as a patient's name. "Kahan" and "Kab" alone are not
+ * enough: Kahan Singh is a name, "clinic kahan hai" is a question.
+ */
+export function isQuestion(text: string): boolean {
+  const t = ` ${plainWords(text)} `;
+  return (
+    text.includes("?") ||
+    /( (kitna|kitni|kitne|kya|kaise|where|what|when|how|which) | कितन| क्या )/.test(t) ||
+    (/( (kahan|kaha|kab) | कहाँ | कहां | कब )/.test(t) && /( (hai|he|h|hain|aana|khul\w*|milega|milenge) | है | हैं | आना )/.test(t))
+  );
+}
+
+/** "34", "34 years", "6 saal", "८ साल", and "8 months" (a baby: 0). Null when it is not an age. */
+export function parseAge(text: string): number | null {
+  const t = plainWords(text.replace(/[०-९]/g, (digit) => String(digit.charCodeAt(0) - 0x0966)));
+  const match = t.match(/^(?:age |umar |umra |उम्र )?(\d{1,3})(?: ?([\p{L}\p{M}]+(?: (?:old|ka|ki|का|की))?))?$/u);
+  if (!match || /\d[.,]\d/.test(text)) return null;
+  const count = Number(match[1]);
+  const unit = match[2] ?? "";
+  if (/^(months?|mahin[ae]|mahine ka|mahine ki|महीन[ाे]|days?|din|दिन|weeks?|hafte)/.test(unit)) {
+    return /^(month|mahin|महीन)/.test(unit) ? Math.floor(count / 12) : 0;
+  }
+  if (unit && !/^(y|yr|yrs|years?|saal|sal|baras|varsh|साल|वर्ष|बरस)( |$)/.test(unit)) return null;
+  return count <= 120 ? count : null;
+}
+
+/** The patient's gender from a tap, a number, or the word they use at home. */
+export function parseGender(text: string): "male" | "female" | "other" | null {
+  const choice = parseChoice(text);
+  if (choice !== null) return choice === 1 ? "male" : choice === 2 ? "female" : choice === 3 ? "other" : null;
+  const word = plainWords(text).split(" ")[0] ?? "";
+  if (/^(m|male|man|boy|gents|purush|aadmi|admi|mard|ladka|पुरुष|आदमी|लड़का|लड़का)$/.test(word)) return "male";
+  if (/^(f|female|woman|lady|ladies|girl|mahila|aurat|stri|ladki|महिला|औरत|स्त्री|लड़की|लड़की)$/.test(word)) return "female";
+  if (/^(o|other|others|anya|अन्य)$/.test(word)) return "other";
+  return null;
+}
 /** The bot's own button titles, in every language, typed instead of tapped ("तारीख बदलें"). */
 const ACTION_TITLES = new Map<string, BotKeyword>(
   (Object.keys(messages) as BotLanguage[]).flatMap((language) =>
@@ -537,6 +633,10 @@ export function isToday(text: string) {
 
 export function isTomorrow(text: string) {
   return ["tomorrow", "kal", "kale", "कल", "કાલે"].includes(text.trim().toLowerCase());
+}
+
+export function isDayAfterTomorrow(text: string) {
+  return ["day after tomorrow", "parso", "parson", "परसों"].includes(text.trim().toLowerCase());
 }
 
 /** The number at the start of a reply: "2" or a tapped "2. Tue 3 Nov". */

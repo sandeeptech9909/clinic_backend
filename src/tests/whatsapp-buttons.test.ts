@@ -410,7 +410,7 @@ describe("WhatsApp buttons against a database", () => {
     await send("BOOK city-clinic");
     // Booking: the doctor list and the day list both have a way out; the date format is shown.
     const doctorList = await send("english");
-    assert.match(doctorList, /Book online[\s\S]*\/book\/city-clinic/, "the chat also offers the booking page to pick a visit day");
+    assert.match(doctorList, /book online[\s\S]*\/book\/city-clinic/, "the chat also offers the booking page to pick a visit day");
     assert.equal(ids(await lastReply(phone)).at(-1), "do:stop");
     const days = await send("1");
     assert.match(days, /like \*20\/11\*, \*20 Nov\*/);
@@ -628,6 +628,53 @@ describe("WhatsApp buttons against a database", () => {
     } finally {
       await setDoctorDuty(clinicId, mehtaId, true);
     }
+  });
+
+  test("a greeting always gets the menu with the clinic's name; a QR scan still opens booking", async () => {
+    const phone = nextPhone();
+    const send = say(phone);
+    await send("BOOK city-clinic");
+    assert.match(await send("english"), /Which doctor/, "the QR's booking opens once the language is chosen");
+    for (const hello of ["hi", "Hii 🙏", "namaste ji", "Good morning doctor", "menu"]) {
+      assert.match(await send(hello), /Welcome to \*City Clinic\*[\s\S]*How can we help/, hello);
+    }
+    assert.deepEqual(ids(await lastReply(phone)), ["kw:book", "kw:timings", "kw:fees", "kw:location", "kw:help", "kw:language"], "no rows about a visit they do not have");
+    assert.match(await send("BOOK city-clinic"), /Which doctor/);
+  });
+
+  test("a booking understands how patients write, shows the details before consent, and goes back", async () => {
+    const phone = nextPhone();
+    const send = say(phone);
+    await send("BOOK city-clinic");
+    await send("english");
+    assert.match(await send("bukhar hai"), /could not understand[\s\S]*Which doctor/);
+    assert.match(await send("Dr Mehta"), /Dr\. Mehta is available/);
+    assert.match(await send("parso"), /full name/);
+    assert.match(await send("fees kitni hai"), /Doctors & fees[\s\S]*full name/, "a question is answered, never saved as the name");
+    assert.match(await send("Kahan Singh"), /gender/);
+    assert.match(await send("mahila"), /age/);
+    assert.match(await send("thirty"), /as a number/);
+    assert.match(await send("6 saal"), /guardian/);
+    assert.match(await send("Meena Singh"), /Patient: Kahan Singh, 6 years[\s\S]*Do you agree/);
+    await send("back");
+    assert.match(await send("back"), /age/);
+    assert.match(await send("34 years"), /Kahan Singh, 34 years/);
+    assert.match(await send("haan"), /Booking confirmed/);
+    const visit = (await activeAppointmentsForPhone(phone))[0];
+    assert.equal(visit?.visitDate, addDays(today, 2));
+  });
+
+  test("\"late ho jaunga\" and \"baat karni hai\" are acted on, and a hello to the desk stays with the desk", async () => {
+    const phone = nextPhone();
+    const send = say(phone);
+    await book(addDays(today, 12), "Late Patient", phone);
+    assert.match(await send("kal nahi aa paunga"), /Cancel this visit/);
+    assert.ok(ids(await lastReply(phone))?.some((id) => id?.startsWith("do:change:")), "another day is offered before cancelling");
+    assert.match(await send("late ho jaunga"), /running late/);
+    assert.match(await send("doctor se baat karni hai"), /A person at the desk/);
+    assert.match(await send("hello"), /the clinic has your message/);
+    assert.match(await send("menu"), /How can we help/);
+    assert.match(await say(nextPhone())("late"), /Send BOOK/);
   });
 
   test("a new number chooses its language once, with buttons; the menu has a language row", async () => {

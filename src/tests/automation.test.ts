@@ -339,7 +339,7 @@ describe("automation against a database", () => {
     await send("BOOK city-clinic");
     await send("english"); // a new number is asked its language once
     await collection<{ phoneE164: string; state: string }>("conversations").updateOne({ phoneE164: phone }, { $set: { state: "START" } });
-    assert.match(await send("2"), /Which doctor/);
+    assert.match(await send("2"), /How can we help/);
     assert.equal(await collection("inbox_items").countDocuments({ title: "Low patient rating" }), 0);
   });
 

@@ -178,7 +178,7 @@ describe("clinic behaviour", () => {
     await send("Consent Person");
     await send("1");
     const consent = await send("35");
-    assert.match(consent, /^\*Your consent\*\n\nSunrise Care will store/);
+    assert.match(consent, /^\*Please check\*\n\nPatient: Consent Person, 35 years[\s\S]*\*Your consent\*\n\nSunrise Care will store/);
     assert.doesNotMatch(consent, /City Clinic/);
     assert.match(await send("Yes."), /Booking confirmed/, "ordinary punctuation is still a yes");
     await updateClinic(clinicId, { name: "City Clinic" });
@@ -197,7 +197,7 @@ describe("clinic behaviour", () => {
     await send("BOOK city-clinic");
     await send("english"); // a new number is asked its language once
     assert.match(await send("change"), /no upcoming visit/i);
-    assert.match(await send("menu"), /Which doctor/);
+    assert.match(await send("menu"), /How can we help/);
   });
 
   test("the bot does not invent hours or facilities", async () => {
