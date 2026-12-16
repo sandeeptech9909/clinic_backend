@@ -1,7 +1,8 @@
-import { S3Client, PutObjectCommand, DeleteObjectCommand, DeleteObjectsCommand, ListObjectsV2Command } from "@aws-sdk/client-s3";
+import { S3Client, GetObjectCommand, PutObjectCommand, DeleteObjectCommand, DeleteObjectsCommand, ListObjectsV2Command } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { mkdirSync, writeFileSync, unlinkSync, existsSync, rmSync } from "node:fs";
 import { join, dirname } from "node:path";
+import type { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import type { Env } from "../../config/env.ts";
 import { AppError } from "../../lib/errors.ts";
@@ -29,9 +30,19 @@ export interface StorageService {
     doctorId?: string,
     extension?: string,
   ): Promise<{ uploadUrl: string; publicUrl: string; key: string }>;
+  /** A stored image from R2, or null when there is none (or R2 is off): served by GET /uploads/*. */
+  openImage(key: string): Promise<{ body: Readable; bytes: number | undefined } | null>;
   deleteFile(keyOrUrl: string): Promise<void>;
   /** Every file stored for one clinic (logo, banner, doctor and staff photos): for a permanent delete. */
   deleteClinicFiles(clinicId: string): Promise<void>;
+}
+
+/** Only the images this file writes: a clinic's logo and banner, and its doctors' and staff's photos. */
+const IMAGE_KEY = /^clinics\/[\w-]+\/(?:doctors\/[\w-]+\/)?[\w-]+\.(?:jpe?g|png|webp|gif)$/i;
+
+/** R2's S3 address needs a signature, so a browser can never open an image from it. */
+function opensInBrowser(base: string | undefined): base is string {
+  return Boolean(base) && !/\.r2\.cloudflarestorage\.com(?:[:/]|$)/i.test(base!);
 }
 
 export function createStorageService(env: Env): StorageService {
@@ -69,14 +80,10 @@ export function createStorageService(env: Env): StorageService {
   }
 
   function getPublicUrl(key: string): string {
-    if (isR2) {
-      if (env.R2_PUBLIC_URL) {
-        const base = env.R2_PUBLIC_URL.replace(/\/$/, "");
-        return `${base}/${key}`;
-      }
-      return `https://${env.R2_BUCKET_NAME}.${env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com/${key}`;
+    if (isR2 && opensInBrowser(env.R2_PUBLIC_URL)) {
+      return `${env.R2_PUBLIC_URL.replace(/\/$/, "")}/${key}`;
     }
-    // Local fallback URL served by Fastify /uploads/ route
+    // The bucket stays private (or the file is on this disk): the API's own /uploads/ route serves it.
     return `${env.API_PUBLIC_URL.replace(/\/$/, "")}/uploads/${key}`;
   }
 
@@ -165,6 +172,17 @@ export function createStorageService(env: Env): StorageService {
 
       // There is no direct-upload endpoint without R2. Use the validated JSON upload routes instead.
       throw new AppError(501, "Direct upload needs Cloudflare R2 to be configured");
+    },
+
+    async openImage(key: string) {
+      if (!s3 || !IMAGE_KEY.test(key)) return null;
+      try {
+        const file = await s3.send(new GetObjectCommand({ Bucket: env.R2_BUCKET_NAME!, Key: key }));
+        return file.Body ? { body: file.Body as Readable, bytes: file.ContentLength } : null;
+      } catch (error) {
+        if (error instanceof Error && (error.name === "NoSuchKey" || error.name === "NotFound")) return null;
+        throw error;
+      }
     },
 
     async deleteFile(keyOrUrl: string) {

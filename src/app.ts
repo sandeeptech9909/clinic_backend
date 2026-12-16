@@ -190,7 +190,8 @@ export async function buildApp(env: Env) {
     maxAge: 7200,
   });
 
-  // Local static file serving for image uploads when R2 is not enabled.
+  // Clinic images: from the private R2 bucket, or from this disk when R2 is not set.
+  const storage = createStorageService(env);
   const uploadsRoot = resolve(fileURLToPath(new URL("../data/uploads", import.meta.url)));
   app.get("/uploads/*", async (request, reply) => {
     const fileRelPath = (request.params as { "*": string })["*"];
@@ -198,14 +199,18 @@ export async function buildApp(env: Env) {
     // Resolve first, then require the result to stay inside the uploads folder.
     const inside = fullPath.startsWith(uploadsRoot + sep);
     const type = contentTypeForExtension(fullPath.split(".").pop() ?? "");
-    if (!inside || !type || !existsSync(fullPath) || !statSync(fullPath).isFile()) {
+    if (!inside || !type) return reply.status(404).send({ error: "File not found" });
+    const stored = await storage.openImage(fileRelPath);
+    if (!stored && (!existsSync(fullPath) || !statSync(fullPath).isFile())) {
       return reply.status(404).send({ error: "File not found" });
     }
     reply.header("Content-Type", type);
     reply.header("Content-Security-Policy", "default-src 'none'; sandbox");
     reply.header("Cross-Origin-Resource-Policy", "cross-origin");
-    reply.header("Cache-Control", "public, max-age=86400");
-    return reply.send(createReadStream(fullPath));
+    // A new upload gets a new name, so a browser may keep the old one.
+    reply.header("Cache-Control", stored ? "public, max-age=31536000, immutable" : "public, max-age=86400");
+    if (stored?.bytes !== undefined) reply.header("Content-Length", stored.bytes);
+    return reply.send(stored ? stored.body : createReadStream(fullPath));
   });
 
   await ensureLocalRedis(env.REDIS_URL);
@@ -239,7 +244,6 @@ export async function buildApp(env: Env) {
     apiPublicUrl: env.API_PUBLIC_URL,
   });
   const bot = createBotService(booking, notifications);
-  const storage = createStorageService(env);
   // A permanent clinic delete also removes its stored files (logo, banner, photos).
   setClinicFileRemover((clinicId) => storage.deleteClinicFiles(clinicId));
 
