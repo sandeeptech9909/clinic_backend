@@ -1,3 +1,4 @@
+import { readTogether } from "../../db/database.ts";
 import { type CreditPackId, type StaffRecord } from "../../domain.ts";
 import { metaFundsView } from "./meta-funds.service.ts";
 import { ownLineLive } from "../../lib/whatsapp-line.ts";
@@ -61,11 +62,13 @@ async function balance(clinic: CreditClinic) {
 /** Whether one more automatic message may go out. A blocked message is counted for the clinic. */
 export async function creditGate(clinic: CreditClinic, template: string): Promise<boolean> {
   if (sendsFromOwnNumber(clinic)) return true;
-  const { month, available } = await balance(clinic);
   // Credits are charged only when Meta accepts a message, so messages still in the queue have
   // not been charged yet. Count them as spent, or a burst of bookings with one credit left
   // would all pass this gate and overspend.
-  const pending = await countQueuedTemplates(clinic.id);
+  const [{ month, available }, pending] = await readTogether(
+    () => balance(clinic),
+    () => countQueuedTemplates(clinic.id),
+  );
   if (available - pending >= (await templateCreditCost(template))) return true;
   await recordBlocked(clinic.id, month);
   await alertOwner(clinic, true, 0);

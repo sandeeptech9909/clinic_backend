@@ -3,7 +3,7 @@ import { needsCall, signupStage } from "../../lib/signup-stage.ts";
 import { assertSeatFree } from "../../lib/seat-use.ts";
 import { randomUUID } from "node:crypto";
 import { isValidUpiVpa } from "../../lib/upi-pay.ts";
-import { DENTAL_LAB_TRIAL_DAYS, isBillingPeriodMonths, planExpiresAtFromMonths, type BillingPeriodMonths, type ClinicPlan, type ClinicStatus, type StaffRecord, planLimitsFor } from "../../domain.ts";
+import { DENTAL_LAB_TRIAL_DAYS, PLAN_LIMITS, planHasTrial, TRIAL_DAYS, isBillingPeriodMonths, planExpiresAtFromMonths, type BillingPeriodMonths, type ClinicPlan, type ClinicStatus, type StaffRecord, planLimitsFor } from "../../domain.ts";
 import { isDuplicateKey, transaction } from "../../db/database.ts";
 import { AppError } from "../../lib/errors.ts";
 import { AWAITING_EMAIL_REASON } from "../clinic/auth.service.ts";
@@ -443,7 +443,7 @@ export function createAdminClinicService(doctors?: ReturnType<typeof createDocto
               trialEndsAt: null,
               trialDays: 0,
               billingPeriodMonths: input.billingMonths as BillingPeriodMonths,
-              // Paying for Pro during the free trial keeps the rest of the trial.
+              // Paying during the free trial keeps the rest of the trial.
               planExpiresAt: planExpiresAtFromMonths(input.billingMonths as BillingPeriodMonths, paidPeriodStart(existingClinic, nextPlan).from),
               planRequest: null as null,
             }
@@ -826,7 +826,7 @@ export function createAdminClinicService(doctors?: ReturnType<typeof createDocto
         location?: ClinicLocationInput;
         phone: string | null;
         plan?: "solo" | "starter" | "pro" | "enterprise";
-        /** Required for Starter/Enterprise (and paid Pro). Omit only to start a Pro trial. */
+        /** Required for a paid plan. Omit only to start the free trial (Solo, Starter or Pro). */
         billingMonths?: BillingPeriodMonths;
         startProTrial?: boolean;
         /** A dental lab: plan "pro" under the hood, ₹1,500/month or ₹15,000/year. */
@@ -881,17 +881,17 @@ export function createAdminClinicService(doctors?: ReturnType<typeof createDocto
       const dentalLab = input.kind === "dental_lab";
       const labAccess = dentalLab ? (input.labAccess ?? "trial") : null;
       const plan: ClinicPlan = dentalLab ? "pro" : input.plan || "starter";
-      const startProTrial = dentalLab ? labAccess === "trial" : plan === "pro" && (input.startProTrial !== false) && !input.billingMonths;
+      const startProTrial = dentalLab ? labAccess === "trial" : planHasTrial(plan) && (input.startProTrial ?? plan === "pro") && !input.billingMonths;
       const freeMonths = labAccess === "free" ? input.freeMonths : undefined;
       if (labAccess === "free" && (!freeMonths || freeMonths < 1 || freeMonths > 36)) throw new AppError(400, "Give 1 to 36 free months.");
       if (!startProTrial && !freeMonths && (input.billingMonths === undefined || !isBillingPeriodMonths(input.billingMonths))) {
-        throw new AppError(400, "Pick 1 month or 1 year for Starter, Enterprise, or paid Pro. Only Pro can start a free 2-month trial.");
+        throw new AppError(400, "Pick 1 month or 1 year for a paid plan, or start the free 2-month trial (Solo, Starter or Pro).");
       }
       const gstin = input.gstin?.trim().toUpperCase() || null;
       if (gstin && !/^[0-9]{2}[A-Z0-9]{13}$/.test(gstin)) throw new AppError(400, "GSTIN is 15 letters and numbers, like 24ABCDE1234F1Z5.");
       const upiId = input.upiId?.trim() || null;
       if (upiId && !isValidUpiVpa(upiId)) throw new AppError(400, "Enter a UPI ID like riyadental@okicici.");
-      const trialDays = dentalLab ? DENTAL_LAB_TRIAL_DAYS : 60;
+      const trialDays = dentalLab ? DENTAL_LAB_TRIAL_DAYS : TRIAL_DAYS;
       const periodEnd = freeMonths
         ? addMonthsIso(new Date(), freeMonths)
         : input.billingMonths
@@ -981,7 +981,7 @@ export function createAdminClinicService(doctors?: ReturnType<typeof createDocto
               ? `the Dental Lab plan (${freeMonths} month${freeMonths > 1 ? "s" : ""} free from ClinicTurn)`
               : `the Dental Lab plan (${input.billingMonths === 12 ? "1 year" : "1 month"})`
           : startProTrial
-            ? "a 2-month Pro trial"
+            ? `a 2-month free ${PLAN_LIMITS[plan].label} trial`
             : `${plan[0]!.toUpperCase()}${plan.slice(1)} (${input.billingMonths === 12 ? "1 year" : "1 month"})`,
       });
       if (!delivery.sent) {
@@ -1010,7 +1010,7 @@ export function createAdminClinicService(doctors?: ReturnType<typeof createDocto
         to: record.email,
         clinicName: clinic.name,
         ownerName: record.name,
-        planLabel: clinic.plan === "pro" && clinic.subscriptionStatus === "trialing" ? "a 2-month Pro trial" : `${(clinic.plan || "starter")[0]!.toUpperCase()}${(clinic.plan || "starter").slice(1)}`,
+        planLabel: planHasTrial(clinic.plan) && clinic.subscriptionStatus === "trialing" ? `a 2-month free ${PLAN_LIMITS[clinic.plan || "starter"].label} trial` : `${(clinic.plan || "starter")[0]!.toUpperCase()}${(clinic.plan || "starter").slice(1)}`,
       });
       if (!delivery.sent) throw new AppError(503, `The invite email to ${record.email} could not be sent. Try again in a minute.`, "email_failed");
       return { ok: true as const, email: record.email, ...(delivery.preview ? { devInviteUrl: delivery.preview.url } : {}) };

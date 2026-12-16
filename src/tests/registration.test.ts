@@ -105,11 +105,42 @@ describe("clinic registration", () => {
     assert.equal(before.clinic?.needsPlanChoice, true);
     assert.equal(before.clinic?.subscriptionStatus, "trialing");
 
-    // Asking for Starter is a request; the trial keeps the desk open until ClinicTurn confirms.
+    // Starter has the same 2 months free as Pro: no request to approve, and the trial end stays.
+    const trialEnd = (await findClinicBySlug(result.slug))?.trialEndsAt;
     const after = await auth.choosePlan(owner, "starter");
     assert.equal(after.clinic?.needsPlanChoice, false);
-    assert.equal(after.clinic?.planRequest?.plan, "starter");
-    assert.equal(after.clinic?.plan, "pro");
+    assert.equal(after.clinic?.planRequest ?? null, null);
+    assert.equal(after.clinic?.plan, "starter");
+    assert.equal(after.clinic?.subscriptionStatus, "trialing");
+    assert.equal(after.clinic?.isTrialExpired, false);
+    assert.ok((after.clinic?.trialDaysRemaining ?? 0) >= 59);
+
+    const clinic = (await findClinicBySlug(result.slug))!;
+    assert.equal(clinic.trialEndsAt, trialEnd);
+    assert.equal(clinic.requiresAdminApproval, true, "ClinicTurn still opens the desk");
+    const { isTrialExpired, assertActiveSubscription, planAccessBlockedMessage } = await import("../lib/subscription.ts");
+    assert.doesNotThrow(() => assertActiveSubscription({ ...clinic, requiresAdminApproval: false }));
+    const later = new Date(new Date(trialEnd!).getTime() + 60_000);
+    assert.equal(isTrialExpired(clinic, later), true);
+    assert.match(planAccessBlockedMessage(clinic), /free Starter trial has ended/);
+
+    // Paying early keeps the free days: the paid month starts when the trial ends.
+    const { paidPeriodStart } = await import("../services/clinic/plan-activation.ts");
+    assert.equal(paidPeriodStart(clinic, "starter").from.toISOString(), trialEnd);
+  });
+
+  test("Solo starts on the free trial too; Enterprise stays a request", async () => {
+    for (const plan of ["solo", "enterprise"] as const) {
+      const input = fresh();
+      const result = await auth.registerClinic(input);
+      const verified = await auth.verifyEmailCode(input.ownerEmail, result.devCode ?? "");
+      if (!("passwordRequired" in verified) || !verified.setupToken) throw new Error("expected a password step");
+      const owner = await auth.requireStaff(`Bearer ${(await auth.setupPassword(verified.setupToken, "PlanPick@2026")).token}`);
+      const after = await auth.choosePlan(owner, plan);
+      assert.equal(after.clinic?.subscriptionStatus, "trialing");
+      assert.equal(after.clinic?.plan, plan === "solo" ? "solo" : "pro");
+      assert.equal(after.clinic?.planRequest?.plan ?? null, plan === "solo" ? null : "enterprise");
+    }
   });
 
   test("choosing Pro at the last step starts the trial and stops asking", async () => {

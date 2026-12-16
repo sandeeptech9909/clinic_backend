@@ -292,6 +292,15 @@ export async function updateDoctor(input: {
   );
 }
 
+/** Saves the medical council number typed while writing a prescription; never replaces one already there. */
+export async function setDoctorRegistration(clinicId: string, doctorId: string, registrationNumber: string) {
+  await collection<DoctorDoc>("doctors").updateOne(
+    { _id: doctorId, clinicId, $or: [{ registrationNumber: null }, { registrationNumber: "" }] },
+    { $set: { registrationNumber } },
+    mongoOptions(),
+  );
+}
+
 /** Keep selected doctors active; deactivate every other doctor in the clinic. */
 export async function enforceDoctorActiveSeats(clinicId: string, keepActiveIds: string[]) {
   const keep = new Set(keepActiveIds);

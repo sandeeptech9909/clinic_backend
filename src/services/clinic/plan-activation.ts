@@ -1,4 +1,4 @@
-import { PLAN_LIMITS, planExpiresAtFromMonths, TRIAL_DAYS, type BillingPeriodMonths, type ClinicPlan, type SeatCounts } from "../../domain.ts";
+import { PLAN_LIMITS, planExpiresAtFromMonths, planHasTrial, TRIAL_DAYS, type BillingPeriodMonths, type ClinicPlan, type SeatCounts } from "../../domain.ts";
 import { collection } from "../../db/database.ts";
 import { AppError } from "../../lib/errors.ts";
 import { applyPlanCompliance } from "../../lib/plan-compliance.ts";
@@ -11,9 +11,9 @@ export type PaymentRecord = { amount: number; ref: string };
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-/** The end of the clinic's free Pro trial, when that trial is still running. */
-export function runningProTrialEnd(clinic: Pick<ClinicRecord, "plan" | "subscriptionStatus" | "trialEndsAt" | "trialDays" | "createdAt">, now = Date.now()) {
-  if ((clinic.plan || "starter") !== "pro" || clinic.subscriptionStatus !== "trialing") return null;
+/** The end of the clinic's free trial, when that trial is still running. */
+export function runningTrialEnd(clinic: Pick<ClinicRecord, "plan" | "subscriptionStatus" | "trialEndsAt" | "trialDays" | "createdAt">, now = Date.now()) {
+  if (!planHasTrial(clinic.plan) || clinic.subscriptionStatus !== "trialing") return null;
   const end = clinic.trialEndsAt
     ? new Date(clinic.trialEndsAt)
     : clinic.createdAt
@@ -23,14 +23,14 @@ export function runningProTrialEnd(clinic: Pick<ClinicRecord, "plan" | "subscrip
 }
 
 /**
- * When a newly paid period starts. Paying for Pro during the free Pro trial keeps the rest of the
- * trial: the paid time starts when the trial ends. Renewing the same plan early adds to the time
+ * When a newly paid period starts. Paying for Solo, Starter or Pro during the free trial keeps the rest
+ * of the trial: the paid time starts when the trial ends. Renewing the same plan early adds to the time
  * already paid for. Anything else (an upgrade, a switch) starts now.
  */
 export function paidPeriodStart(clinic: ClinicRecord, plan: ClinicPlan, now = new Date()): { from: Date; trialUntil: Date | null } {
   const paidUntil = clinic.plan === plan && clinic.subscriptionStatus === "active" && clinic.planExpiresAt ? new Date(clinic.planExpiresAt) : null;
   if (paidUntil && paidUntil.getTime() > now.getTime()) return { from: paidUntil, trialUntil: null };
-  const trialEnd = plan === "pro" ? runningProTrialEnd(clinic, now.getTime()) : null;
+  const trialEnd = planHasTrial(plan) ? runningTrialEnd(clinic, now.getTime()) : null;
   if (trialEnd) return { from: trialEnd, trialUntil: trialEnd };
   return { from: now, trialUntil: null };
 }

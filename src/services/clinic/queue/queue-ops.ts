@@ -1,5 +1,5 @@
 import { cachedRead } from "../../../lib/sync-cache.ts";
-import { transaction } from "../../../db/database.ts";
+import { readTogether, transaction } from "../../../db/database.ts";
 import { type ApptPriority, type ApptStatus, type PatientVitals, type StaffRecord, doctorNameWithoutTitle } from "../../../domain.ts";
 import { clinicOf } from "../../../lib/access.ts";
 import { runsDeskAlone } from "../auth.service.ts";
@@ -217,9 +217,11 @@ export function createQueueOps(ctx: QueueContext) {
 
 
     async setStatus(staff: StaffRecord, appointmentId: string, status: ApptStatus, expectedStatus?: "booked") {
-      const clinic = await findClinicById(clinicOf(staff));
+      const [clinic, appointment] = await readTogether(
+        () => findClinicById(clinicOf(staff)),
+        () => findAppointment(clinicOf(staff), appointmentId),
+      );
       if (clinic) assertActiveSubscription(clinic);
-      const appointment = await findAppointment(clinicOf(staff), appointmentId);
       if (!appointment) throw new AppError(404, "Visit not found");
       await doctorForStaff(staff, appointment.doctorId);
       if (expectedStatus && appointment.status !== expectedStatus) {
@@ -235,10 +237,12 @@ export function createQueueOps(ctx: QueueContext) {
       }
       if (status === "in_consultation") {
         // Off duty means not seeing new patients: the one in the room can be finished, nobody new is called in.
-        if ((await findDoctor(clinicOf(staff), appointment.doctorId))?.onDuty === false) throw new AppError(409, OFF_DUTY_CALL);
-        const serving = (await listDayAppointments(appointment.doctorId, appointment.visitDate)).find(
-          (row) => row.status === "in_consultation",
+        const [doctor, dayRows] = await readTogether(
+          () => findDoctor(clinicOf(staff), appointment.doctorId),
+          () => listDayAppointments(appointment.doctorId, appointment.visitDate),
         );
+        if (doctor?.onDuty === false) throw new AppError(409, OFF_DUTY_CALL);
+        const serving = dayRows.find((row) => row.status === "in_consultation");
         if (serving) throw new AppError(409, "Finish the current consultation first");
       }
       const now = new Date().toISOString();
@@ -505,26 +509,31 @@ export function createQueueOps(ctx: QueueContext) {
 
 
     async nextPatient(staff: StaffRecord, doctorId: string) {
-      const clinic = await findClinicById(clinicOf(staff));
+      const [clinic, scoped] = await Promise.all([findClinicById(clinicOf(staff)), doctorForStaff(staff, doctorId)]);
       if (clinic) assertActiveSubscription(clinic);
-      const scoped = await doctorForStaff(staff, doctorId);
       const today = getClinicToday(clinic?.timezone || "Asia/Kolkata");
-      if (await getPause(scoped, today)) {
+      const [pause, doctor, dayRows, solo] = await Promise.all([
+        getPause(scoped, today),
+        findDoctor(clinicOf(staff), scoped),
+        listDayAppointments(scoped, today),
+        // A doctor working alone has nobody to fetch a patient from outside (used below).
+        clinic ? runsDeskAlone(clinic.id) : false,
+      ]);
+      if (pause) {
         throw new AppError(409, "The queue is paused. Resume it to call the next patient.");
       }
       // Checked before the visit in the room is closed, so a refused call changes nothing.
-      if ((await findDoctor(clinicOf(staff), scoped))?.onDuty === false) throw new AppError(409, OFF_DUTY_CALL);
+      if (doctor?.onDuty === false) throw new AppError(409, OFF_DUTY_CALL);
       const clock = queueClock(clinic?.timezone || "Asia/Kolkata");
-      const rows = orderedActive(await listDayAppointments(scoped, today), clock);
+      const rows = orderedActive(dayRows, clock);
       const current = rows.find((row) => row.status === "in_consultation");
       if (current) await this.setStatus(staff, current.id, "done");
       // Next is the first patient who can be seen now: checked in, or due. A timed appointment later
       // in the day is not called early just because the room is free.
-      const line = orderedActive(await listDayAppointments(scoped, today), clock);
+      const line = current ? orderedActive(await listDayAppointments(scoped, today), clock) : rows;
       const callable = line.filter((row) => callableNow(row, clock));
-      // A doctor working alone has nobody to fetch a patient from outside: someone already in the
-      // waiting room goes first, and a booked patient not here yet keeps their place for later.
-      const solo = clinic ? await runsDeskAlone(clinic.id) : false;
+      // Working alone: someone already in the waiting room goes first, and a booked patient not here
+      // yet keeps their place for later.
       const next = (solo ? callable.find((row) => row.status === "arrived") : undefined) ?? callable[0];
       if (!next) {
         // Nobody can be seen now. Say when the next booked patient is due, so the doctor knows why.
@@ -624,6 +633,7 @@ export function createQueueOps(ctx: QueueContext) {
             clinicId: clinicOf(staff),
             appointmentId: appointment.id,
             template: "delay_notice_v2",
+            ...(clinic ? { known: { clinic, noWhatsApp: appointment.noWhatsApp === true } } : {}),
             to: appointment.patientPhone,
             params: [doctor.name, String(minutes), String(appointment.tokenNo)],
           });

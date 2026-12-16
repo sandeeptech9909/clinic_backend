@@ -5,8 +5,9 @@ import { addDays, getClinicToday } from "../../../lib/dates.ts";
 import { longestCourseDays, readRxToken } from "../../../lib/rx-link.ts";
 import { findAppointment, findAppointmentById, recordFollowUp, savePrescription, scheduleRefill } from "../../../repositories/appointment.repository.ts";
 import { afterVisitChanged, prescriptionChanged } from "../after-visit.ts";
+import { writeAudit } from "../../../repositories/audit.repository.ts";
 import { findClinicById } from "../../../repositories/clinic.repository.ts";
-import { findDoctor } from "../../../repositories/doctor.repository.ts";
+import { findDoctor, findDoctorByRegistration, setDoctorRegistration } from "../../../repositories/doctor.repository.ts";
 import { findPatient } from "../../../repositories/patient.repository.ts";
 import { renderPrescriptionPdf } from "../rx-pdf.service.ts";
 import { dosePlan } from "../../../lib/dose-schedule.ts";
@@ -28,6 +29,7 @@ export function createRxOps(ctx: QueueContext) {
         medicines: PrescriptionItem[];
         language?: RxLanguage;
         doseReminders?: boolean;
+        registrationNumber?: string;
       },
     ) {
       // A prescription carries the doctor's name, so reception may print one but never write it.
@@ -43,6 +45,17 @@ export function createRxOps(ctx: QueueContext) {
       }
 
       const doctor = await findDoctor(clinicOf(staff), appointment.doctorId);
+      // The medical council number typed in the prescription window is kept on the doctor's profile.
+      // It is optional: a prescription without one is still saved.
+      const typed = rxInput.registrationNumber?.trim() ?? "";
+      if (typed && doctor && !doctor.registrationNumber?.trim()) {
+        if (!/\d/.test(typed)) throw new AppError(400, "Enter the registration number as given by the medical council, such as G-45213.");
+        if (await findDoctorByRegistration(clinicOf(staff), typed, { excludeDoctorId: appointment.doctorId })) {
+          throw new AppError(409, "Another doctor in this clinic already has this registration number.");
+        }
+        await setDoctorRegistration(clinicOf(staff), appointment.doctorId, typed);
+        await writeAudit({ clinicId: clinicOf(staff), actor: staff.id, action: "set_registration_number", entity: "doctor", entityId: appointment.doctorId });
+      }
       const rx: DigitalRx = {
         rxId: crypto.randomUUID(),
         accentColor: rxInput.accentColor?.toUpperCase() ?? appointment.digitalRx?.accentColor,

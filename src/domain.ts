@@ -12,7 +12,7 @@ export type ClinicCountry = "IN";
 export type ClinicCurrency = "INR";
 export type ClinicDateFormat = "DD/MM/YYYY";
 
-/** Self-serve Pro trial. One per owner email and one per clinic mobile. */
+/** The free trial on Solo, Starter and Pro. One per owner email and one per clinic mobile. */
 export const TRIAL_DAYS = 60;
 
 /** Paid plan periods an admin can approve (months). */
@@ -138,6 +138,12 @@ export type ClinicKind = "clinic" | "lab" | "dental_lab";
  */
 export const CLINIC_PLANS = ["solo", "starter", "pro", "enterprise"] as const;
 export type ClinicPlan = (typeof CLINIC_PLANS)[number];
+
+/** Plans that start with the 2-month free trial: Pro and every plan below it. Enterprise is paid from day one. */
+const TRIAL_PLANS: readonly ClinicPlan[] = ["solo", "starter", "pro"];
+export function planHasTrial(plan: ClinicPlan | null | undefined) {
+  return TRIAL_PLANS.includes(plan || "starter");
+}
 /** Plans a diagnostic lab can be on (Solo is for one doctor working alone). */
 export const LAB_PLANS = ["solo", "starter", "pro", "enterprise"] as const satisfies readonly ClinicPlan[];
 export type ClinicSubscriptionStatus = "trialing" | "active" | "past_due" | "cancelled";

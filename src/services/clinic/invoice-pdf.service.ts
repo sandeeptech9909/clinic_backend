@@ -30,6 +30,8 @@ export function renderInvoicePdf(input: {
   documentNo?: string | null;
   /** Original invoice number when rendering a credit note. */
   relatesToDocumentNo?: string | null;
+  /** Printed under the doctor's name: money receipts must show it too (IMC Regulations 2002, 1.4.1). */
+  registrationNumber?: string | null;
 }): Promise<Buffer> {
   const { clinic, appointment, lines, totalInr, paymentMode } = input;
   const kind = input.kind ?? "full";
@@ -100,6 +102,7 @@ export function renderInvoicePdf(input: {
     doc.moveDown(0.5);
     write(`Patient: ${appointment.patientName}${appointment.patientAge !== null ? `, ${appointment.patientAge} yrs` : ""}`);
     write(`Doctor / counter: ${appointment.doctorName}`);
+    if (input.registrationNumber?.trim()) write(`Reg. No. ${input.registrationNumber.trim()}`, 10, "#5b6f6a");
     if (paymentMode) write(`Payment mode: ${paymentMode.toUpperCase()}`);
 
     doc.moveDown(0.8);

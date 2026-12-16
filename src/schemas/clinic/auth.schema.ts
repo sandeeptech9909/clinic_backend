@@ -232,7 +232,7 @@ export const registerClinicBodySchema = z.object({
   dateFormat: z.enum(["DD/MM/YYYY"]).optional(),
   timezone: timeZoneField.optional(),
   phoneCountryCode: z.string().regex(/^\+\d{1,4}$/).optional(),
-  /** Self-serve register is Pro trial only. Starter/Enterprise go through admin. */
+  /** Every signup starts on the Pro trial; the plan itself is chosen at the last step. */
   plan: z.literal("pro").optional(),
 });
 

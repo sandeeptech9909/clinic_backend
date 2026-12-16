@@ -1,5 +1,5 @@
 import type { ClinicRecord } from "../repositories/clinic.repository.ts";
-import { PLATFORM_APPROVAL_CONTACT, type ClinicSubscriptionStatus } from "../domain.ts";
+import { PLAN_LIMITS, PLATFORM_APPROVAL_CONTACT, planHasTrial, type ClinicSubscriptionStatus } from "../domain.ts";
 import { getClinicToday } from "./dates.ts";
 import { AppError } from "./errors.ts";
 
@@ -37,28 +37,24 @@ export function calendarDaysUntil(endIso: string, timeZone: string, now = new Da
   return Math.round((end - start) / MS_PER_DAY);
 }
 
-/** Days left on a Pro trial, in the clinic's own calendar. Null when this clinic is not on a trial. */
+/** Days left on the free trial, in the clinic's own calendar. Null when this clinic is not on a trial. */
 export function daysUntilTrialEnd(clinic: ClinicRecord, now = new Date()): number | null {
-  if ((clinic.plan || "starter") !== "pro" || clinic.subscriptionStatus !== "trialing") return null;
+  if (!planHasTrial(clinic.plan) || clinic.subscriptionStatus !== "trialing") return null;
   const end = trialEndMs(clinic);
   if (end === null) return null;
   return calendarDaysUntil(new Date(end).toISOString(), clinic.timezone || "Asia/Kolkata", now);
 }
 
-function isProPlan(clinic: ClinicRecord): boolean {
-  return (clinic.plan || "starter") === "pro";
-}
-
 /**
  * True when desk login / queue ops must stop until ClinicTurn admin approves a plan period.
- * Covers: cancelled, past_due, expired Pro trial, expired paid planExpiresAt.
+ * Covers: cancelled, past_due, expired free trial, expired paid planExpiresAt.
  */
 export function isTrialExpired(clinic: ClinicRecord, now = new Date()): boolean {
   if (clinic.subscriptionStatus === "past_due" || clinic.subscriptionStatus === "cancelled") {
     return true;
   }
   if (clinic.subscriptionStatus === "trialing") {
-    if (!isProPlan(clinic)) return true;
+    if (!planHasTrial(clinic.plan)) return true;
     const expiresAt = trialEndMs(clinic);
     return expiresAt !== null && expiresAt < now.getTime();
   }
@@ -69,7 +65,7 @@ export function isTrialExpired(clinic: ClinicRecord, now = new Date()): boolean 
   return false;
 }
 
-/** Days left on a Pro free trial from the real end date. */
+/** Days left on the free trial from the real end date. */
 export function getTrialDaysRemaining(clinic: ClinicRecord, now = new Date()): number {
   const days = daysUntilTrialEnd(clinic, now);
   if (days === null) return 0;
@@ -95,8 +91,8 @@ export function planAccessBlockedMessage(clinic: ClinicRecord): string {
       ? "Your 10-day Dental Lab trial has ended. Pay ₹15,000 for a year or ₹1,500 for a month to open the lab desk again."
       : "Your Dental Lab plan has ended. Pay ₹15,000 for a year or ₹1,500 for a month to open the lab desk again.";
   }
-  if (clinic.subscriptionStatus === "trialing" || (clinic.plan === "pro" && clinic.trialEndsAt && !clinic.planExpiresAt)) {
-    return "Your 2-month Pro trial has ended. Contact ClinicTurn admin to approve a paid plan (1 month or 1 year) before signing in.";
+  if (clinic.subscriptionStatus === "trialing" || (planHasTrial(clinic.plan) && clinic.trialEndsAt && !clinic.planExpiresAt)) {
+    return `Your 2-month free ${PLAN_LIMITS[clinic.plan || "starter"].label} trial has ended. Contact ClinicTurn admin to approve a paid plan (1 month or 1 year) before signing in.`;
   }
   return "This clinic’s plan period has ended. Contact ClinicTurn admin to renew (1 month or 1 year) before signing in.";
 }
@@ -121,8 +117,8 @@ export function assertActiveSubscription(clinic: ClinicRecord): void {
   if (requiresAdminApproval(clinic)) {
     throw new AppError(403, adminApprovalBlockedMessage(), "admin_approval_required");
   }
-  if (clinic.subscriptionStatus === "trialing" && !isProPlan(clinic)) {
-    throw new AppError(403, "A free trial is only available on the Pro plan. Contact ClinicTurn admin for Starter or Enterprise.");
+  if (clinic.subscriptionStatus === "trialing" && !planHasTrial(clinic.plan)) {
+    throw new AppError(403, "Enterprise has no free trial. Contact ClinicTurn admin to start it.");
   }
   if (isTrialExpired(clinic)) {
     throw new AppError(403, planAccessBlockedMessage(clinic));

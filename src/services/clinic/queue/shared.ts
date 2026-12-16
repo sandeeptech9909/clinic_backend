@@ -204,6 +204,7 @@ export async function buildInvoicePdf(
 ) {
   const { findLabVisit } = await import("../../../repositories/lab.repository.ts");
   const { renderInvoicePdf } = await import("../invoice-pdf.service.ts");
+  const registrationNumber = (await findDoctor(clinic.id, appointment.doctorId))?.registrationNumber ?? null;
   if (kind === "advance") {
     const advance = appointment.advancePaidInr ?? 0;
     const pdf = await renderInvoicePdf({
@@ -213,6 +214,7 @@ export async function buildInvoicePdf(
       totalInr: advance,
       paymentMode: "upi",
       kind: "advance",
+      registrationNumber,
     });
     const prefix = (clinic.invoicePrefix?.trim() || "INV").replace(/[^A-Za-z0-9-]/g, "").slice(0, 12) || "INV";
     return { pdf, fileName: `${prefix}-${appointment.visitDate}-${appointment.tokenNo}-advance.pdf` };
@@ -270,6 +272,7 @@ export async function buildInvoicePdf(
     paymentMode: appointment.paymentMode ?? null,
     kind: "full",
     documentNo,
+    registrationNumber,
   });
   return { pdf, fileName: `${documentNo}.pdf` };
 }
@@ -603,6 +606,7 @@ export async function tellPaused(notifications: NotificationService, clinic: Cli
       clinicId: clinic.id,
       appointmentId: row.id,
       template: "queue_paused",
+      known: { clinic, noWhatsApp: row.noWhatsApp === true },
       to: row.patientPhone,
       params: [
         row.patientName.split(" ")[0] ?? row.patientName,

@@ -12,7 +12,7 @@ import type {
   RoleAccess,
   ClinicAi,
 } from "../domain.ts";
-import { effectiveAutomation, type ClinicKind, type ClinicSeatOverrides, type SeatCounts } from "../domain.ts";
+import { effectiveAutomation, planHasTrial, TRIAL_DAYS, type ClinicKind, type ClinicSeatOverrides, type SeatCounts } from "../domain.ts";
 
 export type { ClinicPlan, ClinicStatus, ClinicCountry, ClinicCurrency, ClinicDateFormat, ClinicSubscriptionStatus };
 export type WhatsAppChannelType = "shared" | "dedicated";
@@ -74,7 +74,7 @@ export type ClinicRecord = {
   subscriptionStatus: ClinicSubscriptionStatus;
   trialEndsAt: string | null;
   trialDays: number;
-  /** End of admin-approved paid period (1 month / 1 year). Null on Pro trial or legacy unlimited. */
+  /** End of admin-approved paid period (1 month / 1 year). Null on the free trial or legacy unlimited. */
   planExpiresAt: string | null;
   /** 1 or 12 when admin last approved a paid period. */
   billingPeriodMonths: number | null;
@@ -570,14 +570,13 @@ export async function insertClinic(input: {
   const timezone = input.timezone || "Asia/Kolkata";
   const plan = input.plan || "starter";
   let subscriptionStatus = input.subscriptionStatus || (plan === "pro" ? "trialing" : "active");
-  if (subscriptionStatus === "trialing" && plan !== "pro") subscriptionStatus = "active";
-  const proTrial = plan === "pro" && subscriptionStatus === "trialing";
-  // Keep in sync with domain TRIAL_DAYS (60). Admin/self-serve Pro trials must match product rules.
-  const trialDays = proTrial ? (input.trialDays ?? 60) : 0;
+  if (subscriptionStatus === "trialing" && !planHasTrial(plan)) subscriptionStatus = "active";
+  const onTrial = subscriptionStatus === "trialing";
+  const trialDays = onTrial ? (input.trialDays ?? TRIAL_DAYS) : 0;
   const defaultTrialEndsAt = new Date(Date.now() + Math.max(trialDays, 1) * 24 * 60 * 60 * 1000).toISOString();
-  const trialEndsAt = proTrial ? (input.trialEndsAt !== undefined ? input.trialEndsAt : defaultTrialEndsAt) : null;
-  const planExpiresAt = proTrial ? null : (input.planExpiresAt ?? null);
-  const billingPeriodMonths = proTrial ? null : (input.billingPeriodMonths ?? null);
+  const trialEndsAt = onTrial ? (input.trialEndsAt !== undefined ? input.trialEndsAt : defaultTrialEndsAt) : null;
+  const planExpiresAt = onTrial ? null : (input.planExpiresAt ?? null);
+  const billingPeriodMonths = onTrial ? null : (input.billingPeriodMonths ?? null);
   const requiresAdminApproval = input.requiresAdminApproval === true;
 
   await collection<ClinicDoc & { createdAt: string }>("clinics").insertOne(
@@ -599,7 +598,7 @@ export async function insertClinic(input: {
       timezone,
       defaultLanguage: "en",
       turnAlertAhead: 2,
-      retentionDays: 365,
+      retentionDays: 1096,
       plan,
       status: input.status || "active",
       statusReason: input.statusReason ?? null,

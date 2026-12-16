@@ -169,6 +169,8 @@ export const savePrescriptionBodySchema = z.object({
   medicines: z.array(prescriptionItemSchema).max(30),
   language: z.enum(["en", "hi", "gu"]).optional(),
   doseReminders: z.boolean().optional(),
+  /** Optional: the doctor's medical council number, when the profile has none yet. */
+  registrationNumber: z.string().trim().max(64).optional(),
 });
 
 export const appointmentItemSchema = z.object({

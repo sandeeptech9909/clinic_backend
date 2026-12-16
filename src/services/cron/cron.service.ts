@@ -421,8 +421,14 @@ export function createCronService(
   };
 }
 
-async function purgeClinicRetention(clinicId: string, retentionDays: number, now: Date) {
-  const days = Number.isFinite(retentionDays) && retentionDays > 0 ? retentionDays : 365;
+/**
+ * Doctors must keep patient records for 3 years (Indian Medical Council Regulations 2002, 1.3.1), so
+ * no clinic's setting may delete a visit, its prescription or its messages sooner. 3 years with a leap day.
+ */
+export const MIN_RECORD_DAYS = 3 * 365 + 1;
+
+export async function purgeClinicRetention(clinicId: string, retentionDays: number, now: Date) {
+  const days = Math.max(Number.isFinite(retentionDays) ? retentionDays : 0, MIN_RECORD_DAYS);
   const cutoff = new Date(now.getTime() - days * 24 * 60 * 60 * 1000);
   const cutoffDate = cutoff.toISOString().slice(0, 10);
   const cutoffIso = cutoff.toISOString();

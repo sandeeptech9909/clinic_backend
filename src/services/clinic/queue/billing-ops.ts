@@ -9,6 +9,7 @@ import { writeAudit } from "../../../repositories/audit.repository.ts";
 import { findClinicById } from "../../../repositories/clinic.repository.ts";
 import { afterVisitChanged } from "../after-visit.ts";
 import { clearAdvancePaymentReceipt } from "../../../repositories/message.repository.ts";
+import { findDoctor } from "../../../repositories/doctor.repository.ts";
 import { assertDesk, assertDeskPaymentMode, buildInvoicePdf, doctorForStaff, issueCreditNoteForRefund, latestOutboundDelivery, paymentReminderSent, receiptSent, refundMoneyOnVisit, type QueueContext } from "./shared.ts";
 
 /** Fees at the desk: payment status, payment reminders, receipts, invoice lines, invoice and credit-note PDFs. */
@@ -120,10 +121,12 @@ export function createBillingOps(ctx: QueueContext) {
       appointmentId: string,
       payment: { consultationFee?: number | null; paymentStatus: PaymentStatus; paymentMode?: PaymentMode | null },
     ) {
-      const appointment = await findAppointment(clinicOf(staff), appointmentId);
+      const [appointment, payClinic] = await Promise.all([
+        findAppointment(clinicOf(staff), appointmentId),
+        findClinicById(clinicOf(staff)),
+      ]);
       if (!appointment) throw new AppError(404, "Visit not found");
       await doctorForStaff(staff, appointment.doctorId);
-      const payClinic = await findClinicById(clinicOf(staff));
       assertDeskPaymentMode(payClinic?.plan, payClinic?.country, payment.paymentStatus, payment.paymentMode);
       // Closing a Due visit that already took an online advance: keep advance on the row for the
       // collection strip (Online + desk remainder), mark source desk only when there was no advance.
@@ -140,7 +143,8 @@ export function createBillingOps(ctx: QueueContext) {
           : {}),
       });
       // Snapshot tax invoice / receipt for the GST register (Enterprise CSV).
-      if (payClinic && (payment.paymentStatus === "paid" || payment.paymentStatus === "free")) {
+      const saveTaxDocument = async () => {
+        if (!payClinic || (payment.paymentStatus !== "paid" && payment.paymentStatus !== "free")) return;
         try {
           const refreshed = (await findAppointment(clinicOf(staff), appointmentId)) ?? appointment;
           const fee = payment.consultationFee ?? refreshed.consultationFee ?? 0;
@@ -184,17 +188,20 @@ export function createBillingOps(ctx: QueueContext) {
         } catch {
           // Payment is saved; register snapshot must not undo the desk action.
         }
-      }
+      };
       // Auto WhatsApp receipt when the desk marks Paid/Free (idempotent once per visit).
       // If an online advance already sent a receipt, clear it so the final amount goes out.
-      if (
-        (payment.paymentStatus === "paid" || payment.paymentStatus === "free") &&
-        payClinic &&
-        effectiveAutomation(payClinic.plan, payClinic.automation).paymentReceipt &&
-        appointment.patientPhone &&
-        !appointment.noWhatsApp &&
-        options.invoiceLink
-      ) {
+      const sendReceiptMessage = async () => {
+        if (
+          (payment.paymentStatus !== "paid" && payment.paymentStatus !== "free") ||
+          !payClinic ||
+          !effectiveAutomation(payClinic.plan, payClinic.automation).paymentReceipt ||
+          !appointment.patientPhone ||
+          appointment.noWhatsApp ||
+          !options.invoiceLink
+        ) {
+          return;
+        }
         try {
           await clearAdvancePaymentReceipt(appointment.id);
           // The bill goes with the prescription as one message when both are ready (after-visit.ts).
@@ -202,7 +209,9 @@ export function createBillingOps(ctx: QueueContext) {
         } catch {
           // Payment is saved; WhatsApp failure must not undo the desk action.
         }
-      }
+      };
+      // Neither needs the other, so the desk waits for the longer one, not for both in turn.
+      await Promise.all([saveTaxDocument(), sendReceiptMessage()]);
       return { ok: true as const, appointmentId, payment };
     },
 
@@ -385,6 +394,7 @@ export function createBillingOps(ctx: QueueContext) {
         totalInr: Math.abs(note.totalInr),
         paymentMode: note.paymentMode,
         kind: "credit_note",
+        registrationNumber: (await findDoctor(clinic.id, appointment.doctorId))?.registrationNumber ?? null,
         documentNo: note.documentNo,
         relatesToDocumentNo: note.relatesToDocumentNo ?? sale?.documentNo ?? null,
       });

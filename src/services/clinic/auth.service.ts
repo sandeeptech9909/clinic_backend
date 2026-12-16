@@ -9,7 +9,8 @@ import { orgSeatUse } from "../../lib/seat-use.ts";
 import { createHmac, randomUUID } from "node:crypto";
 import { safeEqual } from "../../lib/crypto.ts";
 import { currentPricing, plansFor } from "../pricing/pricing.service.ts";
-import { TRIAL_DAYS, type ClinicAutomation, type ClinicPlan, type StaffRecord, type ClinicKind, DENTAL_LAB_PRICES, PLAN_LIMITS, planLimitsFor } from "../../domain.ts";
+import { planHasTrial, TRIAL_DAYS, type ClinicAutomation, type ClinicPlan, type StaffRecord, type ClinicKind, DENTAL_LAB_PRICES, PLAN_LIMITS, planLimitsFor } from "../../domain.ts";
+import { applyPlanCompliance } from "../../lib/plan-compliance.ts";
 import { createPaymentLink, onlinePaymentAvailable } from "./payment.service.ts";
 import { assertPlanFitsClinic } from "./plan-fit.ts";
 export { assertPlanFitsClinic };
@@ -1024,7 +1025,7 @@ export function createAuthService(secret: string) {
 
       const clinicId = randomUUID();
       const ownerId = randomUUID();
-      // Self-serve register is always a Pro trial — never trust a client-sent starter/enterprise unlock.
+      // Every signup starts on a Pro trial; the owner picks the real plan as the last step (choosePlan).
       const plan: ClinicPlan = "pro";
       const trialDays = TRIAL_DAYS;
       const trialEndsAt = new Date(Date.now() + trialDays * 24 * 60 * 60 * 1000).toISOString();
@@ -1191,7 +1192,7 @@ export function createAuthService(secret: string) {
       // A self-serve owner still has to pick the plan; that step sends the right welcome email.
       if (clinic && !clinic.needsPlanChoice) {
         try {
-          if (clinic.plan === "pro" && clinic.subscriptionStatus === "trialing") {
+          if (planHasTrial(clinic.plan) && clinic.subscriptionStatus === "trialing") {
             await sendClinicWelcomeEmail({
               clinic,
               ownerName: latest.name,
@@ -1302,7 +1303,13 @@ export function createAuthService(secret: string) {
       const claimed = await claimPlanChoice(clinic.id);
       if (!claimed) return this.settings(staff);
       const adminUrl = `${(process.env.ADMIN_APP_URL || "http://localhost:3003").replace(/\/$/, "")}/clinics/${clinic.id}`;
-      const opsStatus = plan === "pro" ? ("pro_trial_started" as const) : ("plan_requested" as const);
+      const startsTrial = planHasTrial(plan) && clinic.subscriptionStatus === "trialing";
+      // Solo, Starter and Pro all begin with the free trial that started at signup, on their own limits.
+      if (startsTrial && clinic.plan !== plan) {
+        await updateClinic(clinic.id, { plan, planRequest: null });
+        await applyPlanCompliance(clinic.id);
+      }
+      const opsStatus = startsTrial ? ("trial_started" as const) : ("plan_requested" as const);
       const needsApproval = clinic.requiresAdminApproval === true;
       const planLabel = PLAN_LIMITS[plan].label;
       // The admin console inbox too, so a signup is seen even if the mail is lost.
@@ -1337,10 +1344,10 @@ export function createAuthService(secret: string) {
       } catch (err) {
         console.error("[AUTH SERVICE] Could not dispatch ops new-clinic email:", err);
       }
-      if (plan === "pro") {
+      if (startsTrial) {
         try {
           await sendClinicWelcomeEmail({
-            clinic,
+            clinic: { ...clinic, plan },
             ownerName: staff.name,
             ownerEmail: staff.email,
             phone: clinic.phone || "",

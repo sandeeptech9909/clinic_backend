@@ -1,4 +1,4 @@
-import { collection, mongoOptions } from "../../db/database.ts";
+import { collection, mongoOptions, readTogether } from "../../db/database.ts";
 import { chargeOwnNumberMessage, ownNumberPaymentBlocked } from "../clinic/meta-funds.service.ts";
 import { ownLineLive } from "../../lib/whatsapp-line.ts";
 import type { InteractiveReply } from "../../whatsapp/provider.ts";
@@ -60,8 +60,23 @@ export function createNotificationService(
       template: string;
       params: string[];
       to: string;
+      /** Already loaded by a caller telling several patients at once, so it is not read again for each one. */
+      known?: { clinic: ClinicRecord; noWhatsApp: boolean };
     }): Promise<{ id: string | null; created: boolean; skipped?: "off" | "credits" | "inactive" }> {
-      const clinic = await findClinicById(input.clinicId);
+      const { known } = input;
+      const visitId = input.appointmentId;
+      const [clinic, visit] = known
+        ? [known.clinic, { noWhatsApp: known.noWhatsApp }]
+        : await readTogether(
+            () => findClinicById(input.clinicId),
+            async () =>
+              visitId
+                ? collection<{ _id: string; noWhatsApp?: boolean }>("appointments").findOne(
+                    { _id: visitId },
+                    { projection: { noWhatsApp: 1 }, ...mongoOptions() },
+                  )
+                : null,
+          );
       // Suspended, archived, deleted or plan lapsed: the clinic sends nothing to patients.
       if (!clinicMaySend(clinic)) return { id: null, created: false, skipped: "inactive" };
       // A lab sends its own twin of a clinic template, in a lab's words.
@@ -77,13 +92,7 @@ export function createNotificationService(
         return { id: null, created: false, skipped: "off" };
       }
       // A walk-in who asked for no WhatsApp messages about this visit gets none.
-      if (input.appointmentId) {
-        const visit = await collection<{ _id: string; noWhatsApp?: boolean }>("appointments").findOne(
-          { _id: input.appointmentId },
-          { projection: { noWhatsApp: 1 }, ...mongoOptions() },
-        );
-        if (visit?.noWhatsApp) return { id: null, created: false, skipped: "off" };
-      }
+      if (visit?.noWhatsApp) return { id: null, created: false, skipped: "off" };
       if (clinic && !(await creditGate(clinic, logical))) {
         return { id: null, created: false, skipped: "credits" };
       }

@@ -1,4 +1,4 @@
-import { transaction } from "../../db/database.ts";
+import { readTogether, transaction } from "../../db/database.ts";
 import { recordConsent } from "./patient-privacy.service.ts";
 import {
   CONSENT_VERSION,
@@ -706,8 +706,10 @@ export async function queueTurnAlerts(
   doctorId: string,
   visitDate: string,
 ) {
-  const clinic = await findClinicById(clinicId);
-  const doctor = await findDoctor(clinicId, doctorId);
+  const [clinic, doctor] = await readTogether(
+    () => findClinicById(clinicId),
+    () => findDoctor(clinicId, doctorId),
+  );
   if (!clinic || !doctor) return [];
   // "Head to the clinic" only makes sense on the day. Sending it early also uses up the once-only
   // alert, so the patient would hear nothing when their turn really comes.
@@ -729,6 +731,7 @@ export async function queueTurnAlerts(
       clinicId,
       appointmentId: appointment.id,
       template: "turn_alert",
+      known: { clinic, noWhatsApp: appointment.noWhatsApp === true },
       to: appointment.patientPhone,
       params: [
         appointment.patientName,
@@ -889,13 +892,19 @@ const learnedMinutes = createTtlCache<number | null>(10 * 60_000, 2_000);
 
 export async function describeDay(clinicId: string, doctorId: string, visitDate: string) {
   const found = await requireDoctor(clinicId, doctorId);
+  // Everything else at once: the desk waits for this list after every button.
+  const [learned, delay, paused, dayRows, clinic] = await Promise.all([
+    learnedMinutes.get(found.id, () => learnedConsultMinutes(found.id)),
+    getDelay(found.id, visitDate),
+    getPause(found.id, visitDate),
+    listDayAppointments(found.id, visitDate),
+    findClinicById(clinicId),
+  ]);
   // Real visit lengths replace the number typed into the doctor's profile once there are enough.
-  const avgConsultMinutes =
-    (await learnedMinutes.get(found.id, () => learnedConsultMinutes(found.id))) ?? found.avgConsultMinutes;
+  const avgConsultMinutes = learned ?? found.avgConsultMinutes;
   const doctor = { ...found, avgConsultMinutes };
-  const [delay, paused] = await Promise.all([getDelay(doctor.id, visitDate), getPause(doctor.id, visitDate)]);
-  const rows = (await listDayAppointments(doctor.id, visitDate)).map((row) => ({ ...row, avgConsultMinutes }));
-  const clock = queueClock((await findClinicById(clinicId))?.timezone || "Asia/Kolkata");
+  const rows = dayRows.map((row) => ({ ...row, avgConsultMinutes }));
+  const clock = queueClock(clinic?.timezone || "Asia/Kolkata");
   const active = orderedActive(rows, clock);
   const serving = active.find((row) => row.status === "in_consultation") ?? null;
   return { doctor, delay, paused, rows, serving, clock };

@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
-import { PLAN_LIMITS } from "../../domain.ts";
+import { PLAN_LIMITS, planLimitsFor } from "../../domain.ts";
 import type { ClinicRecord } from "../../repositories/clinic.repository.ts";
 import {
   claimDueFailedEmail,
@@ -77,7 +77,8 @@ export async function sendClinicWelcomeEmail(params: SendClinicWelcomeEmailParam
 }> {
   const { clinic, ownerName, ownerEmail, trialEndsAt } = params;
   const expiryFormatted = formatTrialExpiry(trialEndsAt, clinic.dateFormat, clinic.timezone || "Asia/Kolkata");
-  const subject = `Welcome to ClinicTurn — the 2-month Pro trial for ${singleLine(clinic.name)} is on`;
+  const limits = planLimitsFor(clinic);
+  const subject = `Welcome to ClinicTurn — the 2-month free ${limits.label} trial for ${singleLine(clinic.name)} is on`;
 
   // The reception desk lives in the clinic app; the TV display lives in the landing app.
   const deskUrl = process.env.CLINIC_APP_URL || "http://localhost:3002";
@@ -132,13 +133,13 @@ export async function sendClinicWelcomeEmail(params: SendClinicWelcomeEmailParam
 
     <div class="content">
       <div style="text-align: center;">
-        <span class="trial-pill">✨ 2-month Pro trial active</span>
+        <span class="trial-pill">✨ 2-month free ${limits.label} trial active</span>
       </div>
 
       <div class="salutation">Welcome, ${escapeHtml(ownerName)}.</div>
       <p class="lead-text">
         Your medical practice <strong>${escapeHtml(clinic.name)}</strong> is now officially provisioned on ClinicTurn. 
-        You have complete, unrestricted access to the Reception Desk, Live Smart TV Lobby, and WhatsApp automated queue tokens for the next 60 days.
+        You have everything in the ${limits.label} plan${limits.allowTvDisplay ? ", including the Smart TV waiting room" : ""}, with WhatsApp queue tokens, free for the first 60 days.
       </p>
 
       <a href="${escapeHtml(deskUrl)}/login" class="action-btn">
@@ -172,24 +173,24 @@ export async function sendClinicWelcomeEmail(params: SendClinicWelcomeEmailParam
       <div class="links-box">
         <div style="font-weight: 800; font-size: 13px; margin-bottom: 6px;">Your Dedicated Live Access Links:</div>
         <div>• <strong>Reception Desk:</strong> <a href="${escapeHtml(deskUrl)}/login">${escapeHtml(deskUrl)}/login</a></div>
-        <div>• <strong>Smart TV Waiting Room:</strong> <a href="${escapeHtml(tvUrl)}">${escapeHtml(tvUrl)}</a></div>
+        ${limits.allowTvDisplay ? `<div>• <strong>Smart TV Waiting Room:</strong> <a href="${escapeHtml(tvUrl)}">${escapeHtml(tvUrl)}</a></div>` : ""}
         ${waBookingUrl ? `<div>• <strong>WhatsApp Booking Link:</strong> <a href="${escapeHtml(waBookingUrl)}">${escapeHtml(waBookingUrl)}</a></div>` : ""}
       </div>
 
       <div style="font-weight: 800; font-size: 13px; color: #0f172a; margin-bottom: 12px; text-transform: uppercase; letter-spacing: 0.5px;">
-        3 Steps to Launch Today:
+        ${limits.allowTvDisplay ? 3 : 2} Steps to Launch Today:
       </div>
       <div class="steps-list">
         <div class="step-item">
           <div class="step-num">1</div>
           <div><strong>Add doctors from the desk:</strong> The clinic starts empty. Add each doctor inside ClinicTurn. Their own login password is emailed to them.</div>
         </div>
-        <div class="step-item">
+        ${limits.allowTvDisplay ? `<div class="step-item">
           <div class="step-num">2</div>
           <div><strong>Turn on Waiting Room TV:</strong> Open your TV browser at <code>${escapeHtml(tvUrl)}</code> with volume on for real-time sound chime callouts.</div>
-        </div>
+        </div>` : ""}
         <div class="step-item">
-          <div class="step-num">3</div>
+          <div class="step-num">${limits.allowTvDisplay ? 3 : 2}</div>
           <div><strong>Issue Walk-in Tokens:</strong> Receptionists can register walk-in patients in 5 seconds with zero paperwork.</div>
         </div>
       </div>
@@ -211,7 +212,7 @@ export async function sendClinicWelcomeEmail(params: SendClinicWelcomeEmailParam
 
   const contentText = `
 Welcome to ClinicTurn, ${ownerName}.
-Your 2-month free trial is active.
+Your 2-month free ${limits.label} trial is active.
 
 Practice Name: ${clinic.name}
 WhatsApp Booking Code: BOOK ${clinic.slug}
@@ -221,13 +222,11 @@ Trial Valid Until: ${expiryFormatted} (60 days)
 
 Live Access URLs:
 - Reception Desk: ${deskUrl}/login
-- Smart TV Lobby: ${tvUrl}
-${waBookingUrl ? `- WhatsApp Booking: ${waBookingUrl}` : ""}
+${limits.allowTvDisplay ? `- Smart TV Lobby: ${tvUrl}\n` : ""}${waBookingUrl ? `- WhatsApp Booking: ${waBookingUrl}` : ""}
 
 Quick Launch Steps:
 1. Log in with the clinic email, then add doctors from the desk. Each doctor gets a separate login by email.
-2. Open ${tvUrl} on any waiting room TV or tablet.
-3. Start issuing walk-in patient queue passes.
+${limits.allowTvDisplay ? `2. Open ${tvUrl} on any waiting room TV or tablet.\n3` : "2"}. Start issuing walk-in patient queue passes.
 
 Need help? Contact ${SUPPORT_EMAIL} or reply directly to this email.
 © ${new Date().getFullYear()} ClinicTurn Technologies.
@@ -655,7 +654,7 @@ export async function sendNewClinicSignupOpsEmail(input: {
   ownerEmail: string;
   phone: string;
   plan: "solo" | "starter" | "pro" | "enterprise";
-  status: "pro_trial_started" | "plan_requested" | "paid_online";
+  status: "trial_started" | "plan_requested" | "paid_online";
   /** The desk is still locked until ClinicTurn admin presses Approve (self-serve signup). */
   needsApproval?: boolean;
   adminUrl: string;
@@ -663,10 +662,10 @@ export async function sendNewClinicSignupOpsEmail(input: {
   const label = PLAN_LIMITS[input.plan].label;
   const needsApproval = input.needsApproval === true && input.status !== "paid_online";
   const statusLine =
-    input.status === "pro_trial_started"
+    input.status === "trial_started"
       ? needsApproval
-        ? "Pro trial chosen — the desk is LOCKED until you press Approve access in admin."
-        : "Pro trial started — desk is open."
+        ? `${label} trial chosen — the desk is LOCKED until you press Approve access in admin.`
+        : `${label} trial started — desk is open.`
       : input.status === "paid_online"
         ? `${label} paid online — plan is active.`
         : needsApproval
@@ -777,10 +776,10 @@ export async function sendTrialEndingEmail(input: {
     : `Your ClinicTurn trial ends ${when}`;
   const html = input.audience === "admin"
     ? `<p><strong>${escapeHtml(input.clinicName)}</strong> trial ends ${when} (${escapeHtml(input.endsOn)}).</p><p>Owner: ${escapeHtml(input.ownerName)} (${escapeHtml(input.ownerEmail)})<br/>Mobile: ${escapeHtml(input.phone || "not set")}</p><p>Renew, upgrade, and downgrade stay with you. Accept the request in admin after they ask.</p><p><a href="${escapeHtml(input.adminUrl)}">Open this clinic</a></p>`
-    : `<p>Hello ${escapeHtml(input.ownerName)},</p><p>The Pro trial for <strong>${escapeHtml(input.clinicName)}</strong> ends ${when} (${escapeHtml(input.endsOn)}).</p><p>Open Settings in the clinic desk and ask to renew, upgrade, or downgrade. ClinicTurn will email you when it is accepted.</p>`;
+    : `<p>Hello ${escapeHtml(input.ownerName)},</p><p>The free trial for <strong>${escapeHtml(input.clinicName)}</strong> ends ${when} (${escapeHtml(input.endsOn)}).</p><p>Open Settings in the clinic desk and ask to renew, upgrade, or downgrade. ClinicTurn will email you when it is accepted.</p>`;
   const text = input.audience === "admin"
     ? `${input.clinicName} trial ends ${when} (${input.endsOn}). Owner ${input.ownerName} <${input.ownerEmail}>, mobile ${input.phone || "not set"}. ${input.adminUrl}`
-    : `Hello ${input.ownerName}, the Pro trial for ${input.clinicName} ends ${when} (${input.endsOn}). Ask from Settings to renew, upgrade, or downgrade.`;
+    : `Hello ${input.ownerName}, the free trial for ${input.clinicName} ends ${when} (${input.endsOn}). Ask from Settings to renew, upgrade, or downgrade.`;
   return dispatchMail({
     clinicId: null,
     to: input.to,
@@ -1060,7 +1059,7 @@ export async function sendSetupReminderEmail(input: {
   const clinic = singleLine(input.clinicName);
   const place = input.kind === "lab" ? "lab" : "clinic";
   const words: Record<(typeof input.gaps)[number], string> = {
-    plan: "Choose a plan. Pro is free for 2 months, no card needed.",
+    plan: "Choose a plan. Solo, Starter and Pro are free for 2 months, no card needed.",
     address: `Add your ${place}'s address.`,
     hours: `Set your ${place}'s opening hours.`,
     doctor: input.kind === "lab" ? "Set your lab hours so patients can book tests." : "Add your first doctor, with their days and fee.",

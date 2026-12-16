@@ -122,6 +122,32 @@ describe("clinic behaviour", () => {
     assert.notEqual(mother.patientId, son.patientId);
   });
 
+  test("the nightly clean-up keeps visits and prescriptions for 3 years, whatever the clinic's setting", async () => {
+    const recent = await book(mehtaId, today, "Two Years Ago");
+    const old = await book(mehtaId, today, "Four Years Ago");
+    const visits = collection<{ _id: string; visitDate: string; status: string; digitalRx?: unknown }>("appointments");
+    await visits.updateOne({ _id: recent.id }, { $set: { visitDate: addDays(today, -1000), status: "done", digitalRx: { medicines: [], advice: "Rest" } } });
+    await visits.updateOne({ _id: old.id }, { $set: { visitDate: addDays(today, -1200), status: "done" } });
+    await collection("clinics").updateOne({ _id: clinicId } as never, { $set: { retentionDays: 365 } });
+    await cron.run(morning);
+    assert.ok((await visits.findOne({ _id: recent.id }))?.digitalRx, "a visit under 3 years old stays, with its prescription");
+    assert.equal(await visits.findOne({ _id: old.id }), null, "an older visit is removed");
+  });
+
+  test("a doctor's registration number is optional on a prescription, and kept once typed", async () => {
+    const doctors = collection<{ _id: string; registrationNumber?: string | null }>("doctors");
+    await doctors.updateOne({ _id: mehtaId }, { $set: { registrationNumber: null } });
+    const visit = await book(mehtaId, today, "Reg Number");
+    const rx = { advice: "Drink water", medicines: [{ medicineName: "Dolo 650", dosage: "", duration: "3 days", instruction: "" }] };
+    const save = (registrationNumber?: string) => queue.savePrescription(owner, visit.id, { ...rx, ...(registrationNumber ? { registrationNumber } : {}) } as never);
+    assert.equal((await save()).ok, true, "saved without a number");
+    await assert.rejects(save("none"), /registration number/);
+    await save("G-45213");
+    assert.equal((await doctors.findOne({ _id: mehtaId }))?.registrationNumber, "G-45213");
+    await save("G-99999");
+    assert.equal((await doctors.findOne({ _id: mehtaId }))?.registrationNumber, "G-45213", "a saved number is changed only in the doctor's profile");
+  });
+
   test("the same name on the same phone stays one patient", async () => {
     const phone = nextPhone();
     const first = await book(mehtaId, addDays(today, 1), "Meera Nair", phone);
