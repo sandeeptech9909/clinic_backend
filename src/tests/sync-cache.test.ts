@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import { closeDatabase, collection, openDatabase, seedIfEmpty } from "../db/database.ts";
 import { addDays, kolkataToday } from "../lib/dates.ts";
-import { cachedRead, clinicVersions, resetSyncMemory } from "../lib/sync-cache.ts";
+import { bumpClinic, bumpEveryone, cachedRead, clinicVersions, releaseSyncWaiters, configureSyncRedis, resetSyncMemory, versionsAfter } from "../lib/sync-cache.ts";
 import { findClinicBySlug } from "../repositories/clinic.repository.ts";
 import { deleteLeave, insertLeave, listDoctors, replaceSchedules } from "../repositories/doctor.repository.ts";
 import { createBookingService } from "../services/clinic/booking.service.ts";
@@ -81,5 +81,60 @@ describe("lists are refetched only when their data changed", () => {
     await read();
     assert.equal(loads, 2);
     feed = startChangeFeed();
+  });
+});
+
+describe("one question stays open until something changes", () => {
+  const ask = (scope: string, since?: string, holdMs = 5_000, signal?: AbortSignal) => versionsAfter(scope, since, { holdMs, signal });
+
+  test("the first question is answered at once", async () => {
+    const started = Date.now();
+    const first = await ask("hold-1");
+    assert.ok(first.stamp && Date.now() - started < 200);
+  });
+
+  test("the next one waits, and a change answers it at once", async () => {
+    const { stamp, queue } = await ask("hold-2");
+    const started = Date.now();
+    setTimeout(() => void bumpClinic("hold-2", ["queue"]), 100);
+    const next = await ask("hold-2", stamp);
+    assert.equal(next.queue, queue + 1);
+    assert.notEqual(next.stamp, stamp);
+    assert.ok(Date.now() - started < 1_000);
+  });
+
+  test("another clinic's change does not answer it, and a quiet wait ends by itself", async () => {
+    const { stamp } = await ask("hold-3");
+    setTimeout(() => void bumpClinic("hold-other", ["queue"]), 50);
+    const started = Date.now();
+    assert.equal((await ask("hold-3", stamp, 400)).stamp, stamp);
+    assert.ok(Date.now() - started >= 380);
+  });
+
+  test("a change missed between two questions is told at once", async () => {
+    const { stamp } = await ask("hold-4");
+    await bumpClinic("hold-4", ["inbox"]);
+    const started = Date.now();
+    assert.notEqual((await ask("hold-4", stamp)).stamp, stamp);
+    assert.ok(Date.now() - started < 500);
+  });
+
+  test("everyone is told when the feed restarts; a closed tab and a stopping server are let go", async () => {
+    const { stamp } = await ask("hold-5");
+    setTimeout(() => void bumpEveryone(), 50);
+    assert.notEqual((await ask("hold-5", stamp)).stamp, stamp);
+
+    const now = (await ask("hold-5")).stamp;
+    const tab = new AbortController();
+    setTimeout(() => tab.abort(), 50);
+    let started = Date.now();
+    await ask("hold-5", now, 5_000, tab.signal);
+    assert.ok(Date.now() - started < 1_000);
+
+    setTimeout(releaseSyncWaiters, 50);
+    started = Date.now();
+    await ask("hold-5", now);
+    assert.ok(Date.now() - started < 1_000);
+    configureSyncRedis(undefined);
   });
 });

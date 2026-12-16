@@ -16,6 +16,8 @@ let redis: Redis | null = null;
  * the scheduler would not move a version. Off (read straight from the database) until it starts.
  */
 let cacheLive = false;
+/** Set while the server stops: no request may be held open any more. */
+let stopping = false;
 
 export function setCacheLive(live: boolean) {
   cacheLive = live;
@@ -29,6 +31,7 @@ const GLOBAL = "__global__";
 export const PLATFORM_SCOPE = "__platform__";
 
 export function configureSyncRedis(redisUrl: string | undefined) {
+  stopping = false;
   if (redis) {
     void redis.quit().catch(() => undefined);
     redis = null;
@@ -54,6 +57,73 @@ async function ready() {
   }
 }
 
+/** Requests held open until something changes, by scope. */
+const waiting = new Map<string, Set<() => void>>();
+
+function wake(scope: string) {
+  const scopes = scope === GLOBAL ? [...waiting.keys()] : [scope];
+  for (const key of scopes) for (const done of [...(waiting.get(key) ?? [])]) done();
+}
+
+/** Answers every held request at once (the server is stopping). */
+export function releaseSyncWaiters() {
+  stopping = true;
+  wake(GLOBAL);
+}
+
+/** Resolves on the next change in this scope, after `ms`, or when the caller goes away. */
+function nextChange(scope: string, ms: number, signal?: AbortSignal) {
+  return new Promise<void>((resolve) => {
+    const row = waiting.get(scope) ?? new Set<() => void>();
+    waiting.set(scope, row);
+    const done = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", done);
+      row.delete(done);
+      if (row.size === 0 && waiting.get(scope) === row) waiting.delete(scope);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    row.add(done);
+    if (signal?.aborted) done();
+    else signal?.addEventListener("abort", done, { once: true });
+  });
+}
+
+export type SyncAnswer = SyncVersions & { stamp: string };
+
+async function syncAnswer(scope: string): Promise<SyncAnswer> {
+  const versions = await clinicVersions(scope);
+  return { ...versions, stamp: [scope, versions.epoch, ...SYNC_TOPICS.map((topic) => versions[topic])].join(".") };
+}
+
+/** Another API instance's change is only in Redis, so a held request looks there this often. */
+const RECHECK_MS = 5_000;
+/** One save moves several versions a moment apart: wait for them, so the desk is told once. */
+const SETTLE_MS = 150;
+
+/**
+ * The versions of a scope. With `since` (the `stamp` of the last answer) the answer waits until
+ * something changed or `holdMs` passed, so an open desk hears of a change at once without asking
+ * again and again.
+ */
+export async function versionsAfter(scope: string, since: string | undefined, options: { holdMs: number; signal?: AbortSignal }): Promise<SyncAnswer> {
+  const end = Date.now() + options.holdMs;
+  for (;;) {
+    const left = end - Date.now();
+    // Listen before reading, so a change between the two is not missed.
+    const change = since && left > 0 ? nextChange(scope, Math.min(left, RECHECK_MS), options.signal) : null;
+    const answer = await syncAnswer(scope);
+    if (!change) return answer;
+    if (answer.stamp !== since) {
+      await new Promise((resolve) => setTimeout(resolve, SETTLE_MS));
+      return syncAnswer(scope);
+    }
+    await change;
+    if (options.signal?.aborted || stopping) return answer;
+  }
+}
+
 function bumpMemory(scope: string, topics: readonly string[]) {
   const row = memoryVersions.get(scope) ?? new Map<string, number>();
   for (const topic of topics) row.set(topic, (row.get(topic) ?? 0) + 1);
@@ -65,7 +135,7 @@ export async function bumpClinic(clinicId: string, topics: readonly SyncTopic[])
   if (!clinicId || topics.length === 0) return;
   bumpMemory(clinicId, topics);
   const client = await ready();
-  if (!client) return;
+  if (!client) return wake(clinicId);
   try {
     const pipeline = client.pipeline();
     for (const topic of topics) pipeline.hincrby(`sync:${clinicId}`, topic, 1);
@@ -74,6 +144,7 @@ export async function bumpClinic(clinicId: string, topics: readonly SyncTopic[])
   } catch {
     // Memory still moved, so this instance's readers see the change.
   }
+  wake(clinicId);
 }
 
 /** Every clinic refetches everything once (used after the change feed reconnects). */
@@ -81,6 +152,7 @@ export async function bumpEveryone() {
   bumpMemory(GLOBAL, ["epoch"]);
   const client = await ready();
   await client?.hincrby(`sync:${GLOBAL}`, "epoch", 1).catch(() => undefined);
+  wake(GLOBAL);
 }
 
 export async function clinicVersions(clinicId: string): Promise<SyncVersions> {
