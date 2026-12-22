@@ -64,7 +64,12 @@ export type AppointmentRecord = {
   patientReply?: PatientReply | null;
   patientReplyAt?: string | null;
   arrivedAt?: string | null;
+  /** Checked in on time by the clock of that moment (the doctor was late or away): not "late" any more. */
+  slotKept?: boolean;
+  /** Marked missed, then came later the same day: placed in the line by this moment, not by number. */
+  cameBackAt?: string | null;
   startedAt?: string | null;
+  completedAt?: string | null;
   /** The patient booked it themselves on the booking page (not the desk). */
   online?: boolean;
   /** Online bookings: whether the patient was checked (an emailed code, or a WhatsApp link). null for older rows. */
@@ -108,6 +113,8 @@ type AppointmentDoc = {
   source: ApptSource;
   status: ApptStatus;
   arrivedAt: string | null;
+  cameBackAt?: string | null;
+  slotKept?: boolean;
   startedAt: string | null;
   completedAt: string | null;
   createdAt: string;
@@ -265,6 +272,9 @@ async function hydrate(rows: AppointmentDoc[]): Promise<AppointmentRecord[]> {
         patientReply: row.patientReply ?? null,
         patientReplyAt: row.patientReplyAt ?? null,
         arrivedAt: row.arrivedAt ?? null,
+        slotKept: row.slotKept === true,
+        cameBackAt: row.cameBackAt ?? null,
+        completedAt: row.completedAt ?? null,
         startedAt: row.startedAt ?? null,
         online: row.online === true,
         phoneVerified: row.phoneVerified ?? null,
@@ -781,6 +791,20 @@ export async function updateStatus(
   const filter = expectedStatus ? { _id: appointmentId, status: expectedStatus } : { _id: appointmentId };
   const result = await collection<AppointmentDoc>("appointments").updateOne(filter, { $set: set }, mongoOptions());
   return result.matchedCount > 0;
+}
+
+/** A missed patient came after all. False when someone else changed the visit meanwhile. */
+export async function returnMissedToLine(appointmentId: string, arrivedAt: string, cameBackAt: string | null) {
+  const result = await collection<AppointmentDoc>("appointments").updateOne(
+    { _id: appointmentId, status: "no_show" },
+    { $set: { status: "arrived", arrivedAt, cameBackAt, startedAt: null, completedAt: null, isHold: false, holdReason: null } },
+    mongoOptions(),
+  );
+  return result.matchedCount > 0;
+}
+
+export async function markSlotKept(ids: string[]) {
+  await collection<AppointmentDoc>("appointments").updateMany({ _id: { $in: ids } }, { $set: { slotKept: true } }, mongoOptions());
 }
 
 export async function activeAppointmentsForPhone(phone: string) {

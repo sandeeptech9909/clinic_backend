@@ -1,10 +1,11 @@
 import { z } from "zod/v4";
 import type { AppInstance } from "../types.ts";
-import type { StaffRecord } from "../../domain.ts";
+import { planLimitsFor, type StaffRecord } from "../../domain.ts";
 import { AppError } from "../../lib/errors.ts";
 import { getClinicToday, weekdayOf } from "../../lib/dates.ts";
 import { maskPhone } from "../../lib/phone.ts";
-import { findClinicById } from "../../repositories/clinic.repository.ts";
+import { writeAudit } from "../../repositories/audit.repository.ts";
+import { findClinicById, updateClinic } from "../../repositories/clinic.repository.ts";
 import { findLeave, listDoctors, listSchedules } from "../../repositories/doctor.repository.ts";
 import { listClinicAppointments } from "../../repositories/appointment.repository.ts";
 import { listMessages, requeueFailedMessages } from "../../repositories/message.repository.ts";
@@ -103,6 +104,21 @@ export function registerAdminClinicSupportRoutes(
       const rows = (await listMessages(clinic.id)).filter((row) => status === "all" || row.status === status);
       // Support sees the delivery state and the error, never a patient's full number.
       return { items: rows.map((row) => ({ ...row, to: row.to ? maskPhone(row.to) : null })) };
+    },
+  );
+
+  // The desk may type its own WhatsApp messages only once ClinicTurn allows it. Until then the chat
+  // shows the patient and the bot; every automatic message still goes.
+  app.patch(
+    "/admin/clinics/:clinicId/chat-replies",
+    { schema: { params, body: z.object({ allowed: z.boolean() }), response: { 200: z.object({ ok: z.literal(true), allowed: z.boolean() }) } } },
+    async (request) => {
+      const { staff, clinic } = await clinicFor(request.headers.authorization, request.params.clinicId);
+      const { allowed } = request.body;
+      if (allowed && !planLimitsFor(clinic).allowDedicatedWhatsApp) throw new AppError(409, "WhatsApp chats are on Pro and Enterprise. Change the plan first.");
+      await updateClinic(clinic.id, { chatRepliesAllowed: allowed });
+      await writeAudit({ clinicId: clinic.id, actor: staff.id, action: allowed ? "chat_replies.allowed" : "chat_replies.stopped", entity: "clinic", entityId: clinic.id });
+      return { ok: true as const, allowed };
     },
   );
 

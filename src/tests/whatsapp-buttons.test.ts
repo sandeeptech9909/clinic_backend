@@ -3,7 +3,7 @@ import { after, before, describe, test } from "node:test";
 import { closeDatabase, collection, openDatabase, seedIfEmpty } from "../db/database.ts";
 import { botKeyword } from "../lib/bot-i18n.ts";
 import { addDays, kolkataToday } from "../lib/dates.ts";
-import { findClinicBySlug, insertClinic } from "../repositories/clinic.repository.ts";
+import { findClinicBySlug, insertClinic, updateClinic } from "../repositories/clinic.repository.ts";
 import { enqueueOutbound } from "../repositories/message.repository.ts";
 import { activeAppointmentsForPhone } from "../repositories/appointment.repository.ts";
 import { listDoctors, replaceSchedules } from "../repositories/doctor.repository.ts";
@@ -106,6 +106,7 @@ describe("WhatsApp buttons against a database", () => {
     clinicId = (await findClinicBySlug("city-clinic"))!.id;
     mehtaId = (await listDoctors(clinicId)).find((doctor) => doctor.name.includes("Mehta"))!.id;
     await replaceSchedules(mehtaId, [0, 1, 2, 3, 4, 5, 6].map((weekday) => ({ weekday, startTime: "00:00", endTime: "23:59", maxTokens: 100 })));
+    await updateClinic(clinicId, { chatRepliesAllowed: true });
   });
   after(async () => closeDatabase());
 
@@ -133,10 +134,15 @@ describe("WhatsApp buttons against a database", () => {
     const before = { late: await inbox("Patient running late"), help: await inbox("Patient wants to talk"), way: await inbox("Patient is on the way") };
     assert.match(await say(phone)("On my way"), /knows you are coming/);
     assert.match(await say(phone)("Running late"), /running late/);
+    // The desk cannot type in the chat until ClinicTurn approves it, so the bot promises no reply here.
+    await updateClinic(clinicId, { chatRepliesAllowed: false });
+    assert.match(await say(phone)("Ask the clinic"), /does not reply in this chat/);
+    assert.match(await say(phone)("Is parking available?"), /the clinic has your message[\s\S]*call/);
+    await updateClinic(clinicId, { chatRepliesAllowed: true });
     assert.match(await say(phone)("Ask the clinic"), /A person at the desk will reply/);
     assert.equal(await inbox("Patient is on the way"), before.way + 1);
     assert.equal(await inbox("Patient running late"), before.late + 1);
-    assert.equal(await inbox("Patient wants to talk"), before.help + 1);
+    assert.equal(await inbox("Patient wants to talk"), before.help + 2);
   });
 
   test("feedback buttons: a happy tap thanks them, an unhappy one tells the desk", async () => {
@@ -222,14 +228,14 @@ describe("WhatsApp buttons against a database", () => {
     // Their own words reach the change flow, not the menu.
     for (const words of ["Date change", "reschedule", "date badalni hai", "I want to change my appointment", "तारीख बदलें"]) {
       await collection("conversations").deleteMany({ phoneE164: phone } as never);
-      assert.match(await send(words), /Change date|तारीख बदलें/, words);
+      assert.match(await send(words), /Change date|तारीख या समय बदलें/, words);
     }
     await collection("conversations").deleteMany({ phoneE164: phone } as never);
     await send("english");
     const confirm = await send("change");
     assert.match(confirm, /Asha Patel · Dr\. Mehta/, "names the visit being changed");
     assert.match(confirm, /What would you like to change\? Your visit stays booked/);
-    assert.deepEqual(ids(await lastReply(phone)), [`do:otherday:${first}`, "do:keep"]);
+    assert.deepEqual(ids(await lastReply(phone)), [`do:sametime:${first}`, `do:otherday:${first}`, "do:keep"]);
     // A list from an old message (before this flow) still works: cancel, then the booking link.
     const legacy = await book(day(3), "Old Message", phone);
     const done = await send(`do:changego:${legacy}`);
@@ -321,7 +327,7 @@ describe("WhatsApp buttons against a database", () => {
     assert.notEqual(now[0]!.visitDate, visitDay);
   });
 
-  test("a signed link moves a daily token without offering times or losing the original on failure", async () => {
+  test("a signed link moves a daily token, to a time or in queue order, without losing it on failure", async () => {
     const previous = process.env.SESSION_SECRET;
     process.env.SESSION_SECRET = "test-secret-test-secret-test-secret";
     try {
@@ -335,10 +341,10 @@ describe("WhatsApp buttons against a database", () => {
       assert.ok(link);
       const token = decodeURIComponent(link[1]!);
       const info = await changes.info(token);
-      assert.ok(!info.days.some(row => row.date === day));
-      const target = info.days[0]!.date;
-      assert.deepEqual((await changes.slots(token, target)).slots, []);
-      await assert.rejects(changes.change(token, { visitDate: target, timeSlot: "10:00 AM - 10:15 AM" }), /without a fixed time/);
+      assert.equal(info.days.find((row) => row.date === day)?.current, true, "its own day is offered for a time");
+      const target = info.days.find((row) => !row.current)!.date;
+      assert.ok((await changes.slots(token, day)).slots.length > 0);
+      await assert.rejects(changes.change(token, { visitDate: target, timeSlot: "3:07 AM - 3:11 AM" }), /just taken/);
       assert.equal((await changes.info(token)).visit.visitDate, day);
       const moved = await changes.change(token, { visitDate: target, timeSlot: null });
       assert.equal(moved.visit.timeSlot, null);
@@ -537,7 +543,6 @@ describe("WhatsApp buttons against a database", () => {
   });
 
   test("timings show the clinic's own weekly hours and the next closed day", async () => {
-    const { updateClinic } = await import("../repositories/clinic.repository.ts");
     const hours = [0, 1, 2, 3, 4, 5, 6].map((weekday) => ({
       weekday,
       closed: weekday === 0,
@@ -575,7 +580,7 @@ describe("WhatsApp buttons against a database", () => {
     const tapped = await bot.handle(phone.slice(1), "Change date or time", `wamid.${crypto.randomUUID()}`, { replyTo: sent });
     assert.doesNotMatch(tapped, /Which visit would you like to change/);
     assert.match(tapped, /Vidhi Shah/, "names the visit whose message was tapped");
-    assert.deepEqual(ids(await lastReply(phone)), [`do:otherday:${second}`, "do:keep"]);
+    assert.deepEqual(ids(await lastReply(phone)), [`do:sametime:${second}`, `do:otherday:${second}`, "do:keep"]);
     // Typed, or tapped on a message we cannot match, it still asks which visit.
     await send("do:keep");
     assert.match(await send("change"), /Which visit would you like to change/);

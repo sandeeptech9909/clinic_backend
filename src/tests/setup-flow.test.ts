@@ -7,10 +7,12 @@ import { addDays, kolkataToday } from "../lib/dates.ts";
 import { findClinicById, findClinicBySlug, updateClinic } from "../repositories/clinic.repository.ts";
 import { findDoctor, listDoctors, replaceSchedules } from "../repositories/doctor.repository.ts";
 import { registerAdminClinicCareRoutes } from "../routes/admin/admin-clinic-care.route.ts";
+import { registerAdminClinicSupportRoutes } from "../routes/admin/admin-clinic-support.route.ts";
 import { createAdminClinicService } from "../services/admin/admin-clinic.service.ts";
 import { createAuthService } from "../services/clinic/auth.service.ts";
 import { createBookingService } from "../services/clinic/booking.service.ts";
 import { createDoctorService } from "../services/clinic/doctor.service.ts";
+import { createQueueService } from "../services/clinic/queue.service.ts";
 import { createNotificationService } from "../services/whatsapp/notification.service.ts";
 import type { WhatsAppProvider } from "../whatsapp/provider.ts";
 
@@ -95,6 +97,33 @@ describe("first-run setup and support-run clinic care", () => {
     assert.equal(off.statusCode, 200, off.body);
     assert.equal((await findDoctor(clinicId, mehtaId))!.onDuty, false);
     await app.inject({ method: "PATCH", url: `/admin/clinics/${clinicId}/doctors/${mehtaId}/duty`, headers: { authorization: "admin" }, payload: { onDuty: true } });
+    await app.close();
+  });
+
+  test("only ClinicTurn lets a clinic type its own WhatsApp messages; a new clinic starts without it", async () => {
+    const app = Fastify().withTypeProvider<ZodTypeProvider>();
+    app.setValidatorCompiler(validatorCompiler);
+    app.setSerializerCompiler(serializerCompiler);
+    const boss = await owner();
+    const admin = { ...boss, role: "superadmin" as const, clinicId: null };
+    registerAdminClinicSupportRoutes(app, { queue: createQueueService(booking, notifications), notifications, actor: async (header) => (header === "admin" ? admin : boss) });
+    await app.ready();
+    const set = (who: string, allowed: boolean) => app.inject({ method: "PATCH", url: `/admin/clinics/${clinicId}/chat-replies`, headers: { authorization: who }, payload: { allowed } });
+    const shown = async () => (await auth.settings(boss)).clinic?.chatRepliesAllowed;
+    const plan = (await findClinicById(clinicId))!.plan;
+    await updateClinic(clinicId, { plan: "pro" });
+    assert.equal(await shown(), false);
+    assert.equal((await set("owner", true)).statusCode, 403);
+    assert.equal(await shown(), false);
+    assert.equal((await set("admin", true)).statusCode, 200);
+    assert.equal(await shown(), true);
+    assert.ok(await collection("audits").countDocuments({ clinicId, action: "chat_replies.allowed" } as never));
+    // On Starter there is no chat to type in, approved or not.
+    await updateClinic(clinicId, { plan: "starter" });
+    assert.equal(await shown(), false);
+    await set("admin", false);
+    assert.equal((await set("admin", true)).statusCode, 409);
+    await updateClinic(clinicId, { plan });
     await app.close();
   });
 

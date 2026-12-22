@@ -111,6 +111,10 @@ type Messages = {
   help: string;
   /** The first message after "Talk to the clinic": it reached a person. */
   deskGotIt: string;
+  /** The same two, and the menu line, for a clinic whose desk cannot type in the chat: never promise a reply here. */
+  helpNoReply: (phone: string | null) => string;
+  deskGotItNoReply: (phone: string | null) => string;
+  helpHintNoReply: string;
   followUpNone: string;
   withDoctorNow: string;
   withDoctorNowCancel: string;
@@ -155,7 +159,7 @@ const messages: Record<BotLanguage, Messages> = {
     changeStopped: (date) => `OK, nothing was changed. Your visit stays on *${date}*.`,
     stopHint: "_To stop booking, reply CANCEL._",
     labBookOnline: (lab, link) => `*Book tests at ${lab}* 🧪\n\nChoose your tests, at the lab or *home sample collection*, and a time here:\n${link}\n\nYour confirmation, with the price and how to prepare, comes here on WhatsApp.`,
-    pickTimeOnline: (link) => `📅 *Or book online here:*\n${link}`,
+    pickTimeOnline: (link) => `📅 *Or book online here, with a fixed time if you like:*\n${link}`,
     askName: "*Patient details*\n\nWhat is the patient's full name?\n\n_To stop booking, reply CANCEL._",
     nameAgain: "Please send the patient's full name.",
     askGender: "What is the patient's gender?",
@@ -245,9 +249,12 @@ const messages: Record<BotLanguage, Messages> = {
     onWay: "*Thank you* 🙏\n\nThe clinic knows you are coming. Please show your queue number at the desk.",
     atClinic: (names) => `*Thank you* 🙏\n\n${names}: marked as at the clinic. Please wait in the waiting room; you will be called in.\n\nWe will not send more queue messages now. The prescription and bill come here after the visit.`,
     notToday: "You have no visit booked for today at this clinic.",
-    late: "*Thank you for letting us know*\n\nThe desk has been told you are running late. If your turn comes before you arrive, you will be called next when you reach.",
+    late: "*Thank you for letting us know*\n\nThe desk has been told you are running late. If you reach after your booked time or turn, check in at the desk and you join the line from then. Coming much later? Ask the desk for a new time.",
     help: "*Message sent to the clinic*\n\nA person at the desk will reply to you here soon. Please type your question below.",
     deskGotIt: "Thank you, the clinic has your message. A person at the desk will reply here.\n\nReply *MENU* to book or check your visit.",
+    helpNoReply: (phone) => `*Your message goes to the clinic*\n\nPlease type it below. The clinic can read it, but does not reply in this chat.${phone ? ` For an answer, call ${phone}.` : " For an answer, please call the clinic."}`,
+    deskGotItNoReply: (phone) => `Thank you, the clinic has your message. ${phone ? `For an answer, call ${phone}.` : "For an answer, please call the clinic."}\n\nReply *MENU* to book or check your visit.`,
+    helpHintNoReply: "Leave a message for the clinic",
     bookedCard: (v) =>
       `*Booking confirmed* ✅\n\nPatient: ${v.patient}\nDoctor: ${v.doctor}\nDate: ${v.date}${v.time ? `\nTime: ${v.time}` : ""}\nQueue no.: ${v.queueNo}\n\nLive queue:\n${v.link}\n\nPlease arrive 10 minutes early.`,
     movedCard: (v) =>
@@ -260,7 +267,7 @@ const messages: Record<BotLanguage, Messages> = {
     slotDropped: "Your earlier time is taken on the new day, so you will be seen in queue order.",
     confirmedComing: "*Thank you for confirming* ✅\n\nWe will see you at your visit. Please show your queue number at the desk.",
     rescheduleAsk: (visit, time) =>
-      `*Change date*\n\n${visit}\nTime: ${time ?? "in queue order"}\n\nWhat would you like to change? Your visit stays booked until you pick the new one.`,
+      `*Change date or time*\n\n${visit}\nTime: ${time ?? "in queue order"}\n\nWhat would you like to change? Your visit stays booked until you pick the new one.`,
     sameDayTime: "Other time, same day",
     anotherDay: "Another day",
     anyTimeQueue: "Any time (join queue)",
@@ -275,7 +282,7 @@ const messages: Record<BotLanguage, Messages> = {
     slotTakenNow: "That time was just taken by someone else. Please choose another time.",
     slotNotOffered: "That time is not free. Please choose one of the times above.",
     changeLink: (visit, time, link) =>
-      `*Change date*\n\n${visit}\nTime: ${time ?? "in queue order"}\n\nPick your new visit day here. Your visit stays booked until you confirm the new one:\n${link}`,
+      `*Change date or time*\n\n${visit}\nTime: ${time ?? "in queue order"}\n\nPick your new day here, with a time or in queue order. Your visit stays booked until you confirm the new one:\n${link}`,
     futureOnly: "Please choose a day after today.",
   },
   hi: {
@@ -290,7 +297,7 @@ const messages: Record<BotLanguage, Messages> = {
     changeStopped: (date) => `ठीक है, कुछ नहीं बदला। आपकी विज़िट *${date}* को ही है।`,
     stopHint: "_बुकिंग रोकने के लिए CANCEL भेजें।_",
     labBookOnline: (lab, link) => `*${lab} में टेस्ट बुक करें* 🧪\n\nटेस्ट, लैब पर या *घर से सैंपल*, और समय यहाँ चुनें:\n${link}\n\nकीमत और तैयारी के साथ पुष्टि यहीं WhatsApp पर आएगी।`,
-    pickTimeOnline: (link) => `📅 *या यहाँ ऑनलाइन बुक करें:*\n${link}`,
+    pickTimeOnline: (link) => `📅 *या यहाँ ऑनलाइन बुक करें, चाहें तो तय समय के साथ:*\n${link}`,
     askName: "*मरीज़ की जानकारी*\n\nमरीज़ का पूरा नाम क्या है?\n\n_बुकिंग रोकने के लिए CANCEL भेजें।_",
     nameAgain: "कृपया मरीज़ का पूरा नाम भेजें।",
     askGender: "मरीज़ का लिंग क्या है?",
@@ -377,9 +384,12 @@ const messages: Record<BotLanguage, Messages> = {
     onWay: "*धन्यवाद* 🙏\n\nक्लिनिक को पता है कि आप आ रहे हैं। डेस्क पर अपना कतार नंबर बताएँ।",
     atClinic: (names) => `*धन्यवाद* 🙏\n\n${names}: क्लिनिक पर पहुँचने की जानकारी दर्ज हो गई। कृपया वेटिंग रूम में बैठें, आपको अंदर बुलाया जाएगा।\n\nअब कतार के और संदेश नहीं आएँगे। विज़िट के बाद पर्ची और बिल यहीं आएँगे।`,
     notToday: "इस क्लिनिक में आज आपकी कोई विज़िट बुक नहीं है।",
-    late: "*बताने के लिए धन्यवाद*\n\nडेस्क को बता दिया गया है कि आपको देर हो रही है। आपकी बारी निकल जाए तो पहुँचने पर आपको अगला बुलाया जाएगा।",
+    late: "*बताने के लिए धन्यवाद*\n\nडेस्क को बता दिया गया है कि आपको देर हो रही है। तय समय या बारी निकलने के बाद पहुँचें तो डेस्क पर चेक इन करें, आप उसी समय से कतार में जुड़ेंगे। ज़्यादा देर हो तो डेस्क से नया समय माँगें।",
     help: "*संदेश क्लिनिक को भेज दिया गया*\n\nडेस्क से कोई जल्दी ही यहीं जवाब देगा। अपना सवाल नीचे लिखें।",
     deskGotIt: "धन्यवाद, आपका संदेश क्लिनिक तक पहुँच गया है। डेस्क से कोई यहीं जवाब देगा।\n\nबुकिंग या विज़िट देखने के लिए *MENU* भेजें।",
+    helpNoReply: (phone) => `*आपका संदेश क्लिनिक तक पहुँचेगा*\n\nअपना संदेश नीचे लिखें। क्लिनिक इसे पढ़ सकता है, पर इस चैट में जवाब नहीं देता।${phone ? ` जवाब के लिए ${phone} पर कॉल करें।` : " जवाब के लिए क्लिनिक को कॉल करें।"}`,
+    deskGotItNoReply: (phone) => `धन्यवाद, आपका संदेश क्लिनिक तक पहुँच गया है। ${phone ? `जवाब के लिए ${phone} पर कॉल करें।` : "जवाब के लिए क्लिनिक को कॉल करें।"}\n\nबुकिंग या विज़िट देखने के लिए *MENU* भेजें।`,
+    helpHintNoReply: "क्लिनिक के लिए संदेश छोड़ें",
     bookedCard: (v) =>
       `*बुकिंग पक्की हो गई* ✅\n\nमरीज़: ${v.patient}\nडॉक्टर: ${v.doctor}\nतारीख: ${v.date}${v.time ? `\nसमय: ${v.time}` : ""}\nकतार नंबर: ${v.queueNo}\n\nलाइव कतार:\n${v.link}\n\nकृपया 10 मिनट पहले पहुँचें।`,
     movedCard: (v) =>
@@ -392,7 +402,7 @@ const messages: Record<BotLanguage, Messages> = {
     slotDropped: "नए दिन पर आपका पुराना समय खाली नहीं है, इसलिए आपको कतार के क्रम में देखा जाएगा।",
     confirmedComing: "*पुष्टि के लिए धन्यवाद* ✅\n\nविज़िट पर मिलते हैं। डेस्क पर अपना कतार नंबर बताएँ।",
     rescheduleAsk: (visit, time) =>
-      `*तारीख बदलें*\n\n${visit}\nसमय: ${time ?? "कतार के क्रम में"}\n\nक्या बदलना है? नई चुनने तक आपकी विज़िट बुक रहेगी।`,
+      `*तारीख या समय बदलें*\n\n${visit}\nसमय: ${time ?? "कतार के क्रम में"}\n\nक्या बदलना है? नई चुनने तक आपकी विज़िट बुक रहेगी।`,
     sameDayTime: "उसी दिन दूसरा समय",
     anotherDay: "दूसरा दिन",
     anyTimeQueue: "कोई भी समय (कतार)",
@@ -407,7 +417,7 @@ const messages: Record<BotLanguage, Messages> = {
     slotTakenNow: "वह समय अभी किसी और ने ले लिया। कृपया दूसरा समय चुनें।",
     slotNotOffered: "वह समय खाली नहीं है। कृपया ऊपर दिए समय में से चुनें।",
     changeLink: (visit, time, link) =>
-      `*तारीख बदलें*\n\n${visit}\nसमय: ${time ?? "कतार के क्रम में"}\n\nयहाँ नई तारीख चुनें। नया पक्का होने तक आपकी विज़िट बुक रहेगी:\n${link}`,
+      `*तारीख या समय बदलें*\n\n${visit}\nसमय: ${time ?? "कतार के क्रम में"}\n\nयहाँ नया दिन चुनें, समय के साथ या कतार के क्रम में। नया पक्का होने तक आपकी विज़िट बुक रहेगी:\n${link}`,
     futureOnly: "कृपया आज के बाद का दिन चुनें।",
   },
 };

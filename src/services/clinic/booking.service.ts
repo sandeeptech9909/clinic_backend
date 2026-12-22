@@ -23,6 +23,7 @@ import {
   learnedConsultMinutes,
   linkReschedule,
   listDayAppointments,
+  markSlotKept,
   nextToken,
   updateStatus,
   updateTimeSlot,
@@ -110,6 +111,11 @@ export type BookingInput = {
   referredBy?: { name: string; phone: string | null } | null;
   vitals?: PatientVitals | null;
 };
+
+/** Cancelled, missed, moved, or already seen (early): the booked time is free for someone else. */
+function holdsTime(row: AppointmentRecord) {
+  return Boolean(row.timeSlot) && !["cancelled", "no_show", "done"].includes(row.status) && !row.rescheduledToDate;
+}
 
 async function bookInside(notifications: NotificationService, input: BookingInput) {
   if (!input.consent) throw new AppError(400, "Consent is required before a visit can be saved");
@@ -285,11 +291,7 @@ async function bookInside(notifications: NotificationService, input: BookingInpu
     const dayAppts = await listDayAppointments(doctor.id, input.visitDate);
     const existingConflict = dayAppts.find(
       (row) =>
-        row.timeSlot &&
-        row.status !== "cancelled" &&
-        row.status !== "no_show" &&
-        !row.rescheduledToDate &&
-        isSlotConflict(input.timeSlot!, row.timeSlot),
+        holdsTime(row) && isSlotConflict(input.timeSlot!, row.timeSlot!),
     );
     if (existingConflict) {
       throw new AppError(
@@ -434,9 +436,19 @@ export function createBookingService(notifications: NotificationService) {
       // Round to 5-minute steps, at least 10 minutes, so patients see 10:00, 10:15, not 10:08.
       const length = Math.max(10, Math.ceil((doctor.avgConsultMinutes || 15) / 5) * 5);
       const now = getClinicTimeParts(clinic.timezone || "Asia/Kolkata");
-      const earliest = visitDate === now.date ? now.minutes + 10 : visitDate < now.date ? Number.POSITIVE_INFINITY : 0;
-      const taken = (await listDayAppointments(doctor.id, visitDate))
-        .filter((row) => row.timeSlot && row.status !== "cancelled" && row.status !== "no_show" && !row.rescheduledToDate)
+      const dayRows = await listDayAppointments(doctor.id, visitDate);
+      // Today, the next slots belong to the people already waiting: a time is offered only from when
+      // the walk-in line is through, so a new booking never jumps ahead of the waiting room.
+      let lead = 10;
+      if (visitDate === now.date && clinic.kind !== "lab") {
+        const [delay, paused] = await Promise.all([getDelay(doctor.id, visitDate), getPause(doctor.id, visitDate)]);
+        const clock = doctorClock(clinic.timezone, delay, paused);
+        const walkIns = dayRows.filter((row) => row.status === "in_consultation" || row.status === "arrived");
+        lead = Math.max(lead, walkInWait(orderedActive(walkIns, clock), clock, doctor.avgConsultMinutes || 15, delay));
+      }
+      const earliest = visitDate === now.date ? now.minutes + lead : visitDate < now.date ? Number.POSITIVE_INFINITY : 0;
+      const taken = dayRows
+        .filter((row) => holdsTime(row))
         .map((row) => parseSlotRange(row.timeSlot!))
         .filter((range): range is [number, number] => Boolean(range));
       const slots: Array<{ slot: string; start: string; free: boolean }> = [];
@@ -475,7 +487,7 @@ export function createBookingService(notifications: NotificationService) {
         // "Taken" may only be this visit's own time overlapping the new one.
         if (!target.free) {
           const others = (await listDayAppointments(appointment.doctorId, appointment.visitDate)).filter(
-            (row) => row.id !== appointment.id && row.timeSlot && row.status !== "cancelled" && row.status !== "no_show" && !row.rescheduledToDate && isSlotConflict(target.slot, row.timeSlot),
+            (row) => row.id !== appointment.id && holdsTime(row) && isSlotConflict(target.slot, row.timeSlot!),
           );
           if (others.length) throw new AppError(409, "That time was just taken. Please choose another time.");
         }
@@ -639,6 +651,10 @@ export function createBookingService(notifications: NotificationService) {
           vitals: appointment.vitals ?? null,
           online: appointment.online === true,
           phoneVerified: appointment.phoneVerified ?? null,
+          email: appointment.email ?? null,
+          referredBy: appointment.referredBy ?? null,
+          // "No WhatsApp messages" holds for the visit on its new day too.
+          noWhatsApp: appointment.noWhatsApp === true,
         });
         // A lab visit keeps its tests, address and price on the new day; the collector is chosen again.
         const lab = await findLabVisit(clinicId, appointment.id);
@@ -714,7 +730,7 @@ export async function queueTurnAlerts(
   // "Head to the clinic" only makes sense on the day. Sending it early also uses up the once-only
   // alert, so the patient would hear nothing when their turn really comes.
   if (visitDate !== getClinicToday(clinic.timezone)) return [];
-  const clock = queueClock(clinic.timezone);
+  const clock = await readDoctorClock(clinic.timezone, doctorId, visitDate);
   const active = orderedActive(await listDayAppointments(doctorId, visitDate), clock);
   const ids: string[] = [];
   for (const [index, appointment] of active.entries()) {
@@ -749,7 +765,9 @@ export async function queueTurnAlerts(
  * How a timed appointment stands against the clock. A booked time is held from a little before it
  * starts until a grace period after: in that window the patient goes ahead of the walk-in line.
  * Before it ("early") they wait for their time; after it ("late") the time is lost and, once they
- * check in, they wait like a walk-in from the moment they arrived.
+ * check in, they join the walk-in line from the moment they arrived: behind everyone already there,
+ * ahead of everyone who comes later. When the doctor runs late (or paused), the time is held that
+ * much longer: the patient was told to come later.
  */
 export const SLOT_EARLY_MINUTES = 15;
 export const SLOT_GRACE_MINUTES = 15;
@@ -757,11 +775,40 @@ export const SLOT_GRACE_MINUTES = 15;
 export const SLOT_ALERT_LEAD_MINUTES = 45;
 
 export type SlotState = "none" | "early" | "due" | "late";
-export type QueueClock = { date: string; minutes: number; timeZone: string };
+/** `behind`: minutes the doctor is running late, or has been away on a pause. */
+export type QueueClock = { date: string; minutes: number; timeZone: string; behind?: number };
 
 export function queueClock(timeZone = "Asia/Kolkata", now = new Date()): QueueClock {
   const parts = getClinicTimeParts(timeZone, now);
   return { date: parts.date, minutes: parts.minutes, timeZone };
+}
+
+/** The clock for one doctor's line: a late or paused doctor holds the booked times longer. */
+export function doctorClock(timeZone: string | undefined, delay: number, paused: { since: string } | null, now = new Date()): QueueClock {
+  const away = paused ? Math.max(0, Math.floor((now.getTime() - new Date(paused.since).getTime()) / 60_000)) : 0;
+  return { ...queueClock(timeZone || "Asia/Kolkata", now), behind: delay + (Number.isFinite(away) ? away : 0) };
+}
+
+export async function readDoctorClock(timeZone: string | undefined, doctorId: string, visitDate: string, now = new Date()) {
+  const [delay, paused] = await Promise.all([getDelay(doctorId, visitDate), getPause(doctorId, visitDate)]);
+  return doctorClock(timeZone, delay, paused, now);
+}
+
+/** The clinic minute after which a booked time is lost (late), or null for a visit without one. */
+export function slotLostAfter(row: Pick<AppointmentRecord, "timeSlot" | "source">, clock: QueueClock) {
+  const range = row.source === "walkin" || !row.timeSlot ? null : parseSlotRange(row.timeSlot);
+  return range ? Math.max(range[0] + SLOT_GRACE_MINUTES, range[1]) + (clock.behind ?? 0) : null;
+}
+
+/**
+ * The delay was corrected or the pause ended: patients who came in time by the old clock keep their
+ * place, instead of turning "late" while sitting in the waiting room.
+ */
+export async function keepBookedTimes(doctorId: string, visitDate: string, before: QueueClock, after: QueueClock) {
+  const rows = (await listDayAppointments(doctorId, visitDate)).filter(
+    (row) => row.status === "arrived" && slotState(row, after) === "late" && slotState(row, before) !== "late",
+  );
+  if (rows.length > 0) await markSlotKept(rows.map((row) => row.id));
 }
 
 /** Minutes after midnight (clinic time) the patient checked in, or null. */
@@ -775,7 +822,7 @@ function arrivedMinutes(row: Pick<AppointmentRecord, "arrivedAt">, clock: QueueC
 }
 
 export function slotState(
-  row: Pick<AppointmentRecord, "timeSlot" | "source" | "visitDate" | "status" | "arrivedAt">,
+  row: Pick<AppointmentRecord, "timeSlot" | "source" | "visitDate" | "status" | "arrivedAt" | "slotKept">,
   clock: QueueClock,
 ): SlotState {
   // A walk-in has no booked time to keep, whatever slot the desk noted.
@@ -787,10 +834,10 @@ export function slotState(
   const due = clock.minutes >= start - SLOT_EARLY_MINUTES;
   // A booked time is kept until it ends (a 30-minute visit, a lab's 8–10 window), and at least the
   // grace period after it starts.
-  const keptUntil = Math.max(start + SLOT_GRACE_MINUTES, end);
+  const keptUntil = slotLostAfter(row, clock) ?? end;
   if (row.status === "arrived") {
     const arrived = arrivedMinutes(row, clock);
-    if (arrived !== null && arrived > keptUntil) return "late";
+    if (!row.slotKept && arrived !== null && arrived > keptUntil) return "late";
     return due ? "due" : "early";
   }
   if (clock.minutes > keptUntil) return "late";
@@ -810,8 +857,9 @@ export function callableNow(row: AppointmentRecord, clock: QueueClock) {
 /**
  * The line in calling order. In the room first, then emergency and high priority. Then:
  *   1. checked in, booked time now (by booked time),
- *   2. checked in walk-ins and untimed bookings (by queue number),
- *   3. checked in before their time, or after losing it (by booked time / arrival),
+ *   2. checked in walk-ins and untimed bookings (by queue number); a patient who lost their booked
+ *      time, or was marked missed and then came, stands here too, right after everyone who was already waiting when they arrived,
+ *   3. checked in before their time (by booked time),
  *   4. not here yet, booked time now (by booked time),
  *   5. not here yet, untimed (by queue number),
  *   6. not here yet, time already passed (late),
@@ -824,13 +872,26 @@ export function orderedActive<T extends AppointmentRecord>(rows: T[], clock: Que
     if (p === "high") return 1;
     return 2;
   };
-  const place = (row: T): [number, number] => {
+  const arrivedAt = (row: T) => (row.arrivedAt ? Date.parse(row.arrivedAt) || 0 : 0);
+  // The walk-in line by priority, for placing a late patient by the moment they arrived.
+  const walkInLine = rows
+    .filter((row) => row.status === "arrived" && slotState(row, clock) === "none" && !row.cameBackAt)
+    .map((row) => ({ rank: priorityRank(row.priority), token: row.tokenNo, at: arrivedAt(row) }));
+  const lateAfterToken = (row: T) => {
+    const rank = priorityRank(row.priority);
+    const at = arrivedAt(row);
+    const before = walkInLine.filter((other) => other.rank === rank && other.at <= at).map((other) => other.token);
+    return Math.max(0, ...before) + 0.5;
+  };
+  const place = (row: T): [number, number, number?] => {
     const state = slotState(row, clock);
     const start = slotStartMinutes(row.timeSlot) ?? 0;
     if (row.status === "arrived") {
       if (state === "due") return [1, start];
-      if (state === "none") return [2, row.tokenNo];
-      return [3, state === "late" ? (arrivedMinutes(row, clock) ?? start) : start];
+      if (state === "none" && !row.cameBackAt) return [2, row.tokenNo];
+      // Lost their time, or marked missed and came later: from the moment they arrived.
+      if (state === "none" || state === "late") return [2, lateAfterToken(row), arrivedAt(row)];
+      return [3, start];
     }
     if (state === "due") return [4, start];
     if (state === "none") return [5, row.tokenNo];
@@ -845,9 +906,103 @@ export function orderedActive<T extends AppointmentRecord>(rows: T[], clock: Que
       if (b.row.status === "in_consultation" && a.row.status !== "in_consultation") return 1;
       const rankDiff = priorityRank(a.row.priority) - priorityRank(b.row.priority);
       if (rankDiff !== 0) return rankDiff;
-      return a.at[0] - b.at[0] || a.at[1] - b.at[1] || a.row.tokenNo - b.row.tokenNo;
+      return a.at[0] - b.at[0] || a.at[1] - b.at[1] || (a.at[2] ?? 0) - (b.at[2] ?? 0) || a.row.tokenNo - b.row.tokenNo;
     })
     .map((entry) => entry.row);
+}
+
+/** Minutes the visit in the room still needs: long visits run over, so it is never counted as over. */
+function minutesLeftInRoom(row: AppointmentRecord, avgMinutes: number, nowMs: number) {
+  const started = row.startedAt ? Date.parse(row.startedAt) : Number.NaN;
+  if (Number.isNaN(started)) return avgMinutes;
+  const spent = Math.max(0, (nowMs - started) / 60_000);
+  return Math.round(Math.max(avgMinutes - spent, avgMinutes / 3));
+}
+
+/**
+ * Minutes until each waiting patient is likely called, by walking the line the way the doctor will:
+ * booked patients go in at their time, and walk-ins fill the time around them. So a walk-in's wait
+ * counts the booked patients who will go first, and a 5 PM patient is not told "16 minutes" at 1 PM.
+ */
+export function estimateTurns<T extends AppointmentRecord>(active: T[], clock: QueueClock, avgMinutes: number, delay = 0, nowMs = Date.now()) {
+  const turns = new Map<string, number>();
+  const serving = active.find((row) => row.status === "in_consultation");
+  let at = delay + (serving ? minutesLeftInRoom(serving, avgMinutes, nowMs) : 0);
+  if (serving) turns.set(serving.id, 0);
+  const line: T[] = [];
+  const timed: Array<{ row: T; start: number; from: number }> = [];
+  for (const row of active) {
+    if (row.status === "in_consultation") continue;
+    const state = slotState(row, clock);
+    const start = slotStartMinutes(row.timeSlot) ?? 0;
+    // On hold: nobody waits for them, and they are called when the desk lifts it.
+    if (row.isHold) turns.set(row.id, at);
+    else if (state === "early") {
+      timed.push({ row, start: start - clock.minutes, from: start - clock.minutes - (row.status === "arrived" ? SLOT_EARLY_MINUTES : 0) });
+    } else if (state === "due" && row.status === "booked") {
+      timed.push({ row, start: Math.max(0, start - clock.minutes), from: Math.max(0, start - clock.minutes) });
+    } else line.push(row);
+  }
+  timed.sort((a, b) => a.start - b.start);
+  const urgent = (row: T | undefined) => row !== undefined && ((row.priority ?? "normal") !== "normal" || slotState(row, clock) === "due");
+  while (line.length > 0 || timed.length > 0) {
+    const next = timed[0];
+    if (next && (line.length === 0 || (next.from <= at && !urgent(line[0])))) {
+      timed.shift();
+      // Already here with an empty room: called at once. On the way: not before their time.
+      const turn = next.row.status === "arrived" ? at : Math.max(at, next.start);
+      turns.set(next.row.id, turn);
+      at = turn + avgMinutes;
+    } else {
+      turns.set(line.shift()!.id, at);
+      at += avgMinutes;
+    }
+  }
+  return turns;
+}
+
+/** How long a walk-in who joins this line now would wait. */
+export function walkInWait<T extends AppointmentRecord>(active: T[], clock: QueueClock, avgMinutes: number, delay = 0) {
+  const joining = {
+    id: "joining-now", tokenNo: Number.MAX_SAFE_INTEGER, status: "arrived", source: "walkin", priority: "normal",
+    visitDate: clock.date, timeSlot: null, arrivedAt: new Date().toISOString(), isHold: false,
+  } as unknown as T;
+  return estimateTurns(orderedActive([...active, joining], clock), clock, avgMinutes, delay).get("joining-now") ?? 0;
+}
+
+/** Seconds until a booked time starts or stops counting, when the line changes with no one touching it. */
+export function secondsToNextChange(rows: AppointmentRecord[], clock: QueueClock) {
+  let next = Number.POSITIVE_INFINITY;
+  for (const row of rows) {
+    if (row.visitDate !== clock.date || row.source === "walkin" || !row.timeSlot || (row.status !== "booked" && row.status !== "arrived")) continue;
+    const range = parseSlotRange(row.timeSlot);
+    if (!range) continue;
+    const lost = Math.max(range[0] + SLOT_GRACE_MINUTES, range[1]) + (clock.behind ?? 0) + 1;
+    for (const minute of row.status === "booked" ? [range[0] - SLOT_EARLY_MINUTES, lost] : [range[0] - SLOT_EARLY_MINUTES]) {
+      if (minute > clock.minutes) next = Math.min(next, (minute - clock.minutes) * 60);
+    }
+  }
+  return Number.isFinite(next) ? next : null;
+}
+
+/**
+ * Called when a patient checks in. Past their time, but the doctor is still on (or has waiting)
+ * someone with the same or an earlier booked time: their turn has not been missed, so they keep it.
+ * A long visit before them must never cost a patient their place.
+ */
+export async function keepTimeIfDoctorBehind(appointment: AppointmentRecord, timeZone: string | undefined) {
+  const start = appointment.source === "walkin" ? null : slotStartMinutes(appointment.timeSlot);
+  if (start === null) return;
+  const clock = await readDoctorClock(timeZone, appointment.doctorId, appointment.visitDate);
+  const rows = await listDayAppointments(appointment.doctorId, appointment.visitDate);
+  const own = rows.find((row) => row.id === appointment.id);
+  if (!own || slotState(own, clock) !== "late") return;
+  const stillOnEarlier = rows.some((row) => {
+    if (row.id === own.id || row.source === "walkin" || (row.status !== "in_consultation" && row.status !== "arrived")) return false;
+    const other = slotStartMinutes(row.timeSlot);
+    return other !== null && other <= start && slotState({ ...row, status: "arrived" }, clock) !== "late";
+  });
+  if (stillOnEarlier) await markSlotKept([own.id]);
 }
 
 async function requireDoctor(clinicId: string, doctorId: string): Promise<DoctorRecord> {
@@ -904,7 +1059,7 @@ export async function describeDay(clinicId: string, doctorId: string, visitDate:
   const avgConsultMinutes = learned ?? found.avgConsultMinutes;
   const doctor = { ...found, avgConsultMinutes };
   const rows = dayRows.map((row) => ({ ...row, avgConsultMinutes }));
-  const clock = queueClock(clinic?.timezone || "Asia/Kolkata");
+  const clock = doctorClock(clinic?.timezone, delay, paused);
   const active = orderedActive(rows, clock);
   const serving = active.find((row) => row.status === "in_consultation") ?? null;
   return { doctor, delay, paused, rows, serving, clock };
@@ -970,7 +1125,7 @@ function parseTimeMinutes(str: string): number | null {
   return hours * 60 + minutes;
 }
 
-function parseSlotRange(slotStr: string): [number, number] | null {
+export function parseSlotRange(slotStr: string): [number, number] | null {
   if (!slotStr) return null;
   const parts = slotStr.split("-").map((s) => s.trim());
   if (parts.length >= 2) {

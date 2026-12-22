@@ -58,7 +58,7 @@ import { findConversation, findConversationByPhone, saveConversation, saveConver
 import { findDoctor, findLeave, listDoctors } from "../../repositories/doctor.repository.ts";
 import { findPatientsByPhone, hasMessagingOptOut, setMessagingOptOut } from "../../repositories/patient.repository.ts";
 import { appointmentForSentMessage, claimInbound, latestSenderClinic, releaseInbound } from "../../repositories/message.repository.ts";
-import { slotStartMinutes, type createBookingService } from "../clinic/booking.service.ts";
+import { keepTimeIfDoctorBehind, slotStartMinutes, type createBookingService } from "../clinic/booking.service.ts";
 import type { NotificationService } from "./notification.service.ts";
 import { recordWhatsAppReading } from "../clinic/care.service.ts";
 import { classifyPatientMessage, firstTimeToday, frontDeskText } from "./ai-front-desk.ts";
@@ -385,7 +385,7 @@ async function replyFor(booking: BookingService, clinic: ClinicRecord, phone: st
     await triageLatestInbound(clinic, phone, text);
     if (context.acknowledged) return "";
     await saveConversation({ clinicId: clinic.id, phoneE164: phone, state: "DESK_CHAT", context: { acknowledged: "1" } });
-    return t.deskGotIt;
+    return deskCanReply(clinic) ? t.deskGotIt : t.deskGotItNoReply(clinic.phone);
   }
 
   // After a low rating: this message is what went wrong. It goes to the clinic team, not the bot.
@@ -507,11 +507,16 @@ async function lateReply(clinic: ClinicRecord, phone: string, lang: BotLanguage)
   return withActions(lang, t.late, ["status", "cancel"]);
 }
 
+/** Whether a person at the clinic can type in this chat (plan, and approved by ClinicTurn). */
+function deskCanReply(clinic: ClinicRecord) {
+  return clinic.chatRepliesAllowed && planLimitsFor(clinic).allowDedicatedWhatsApp;
+}
+
 /** The next message is for a person; the bot only says it got there (see DESK_CHAT). */
 async function talkToClinic(clinic: ClinicRecord, phone: string, lang: BotLanguage): Promise<BotReply> {
   await saveConversation({ clinicId: clinic.id, phoneE164: phone, state: "DESK_CHAT", context: {} });
-  await tellDesk(clinic, phone, "Patient wants to talk", "asked to talk to the clinic on WhatsApp. Please reply from Messages.");
-  return botText(lang).help;
+  await tellDesk(clinic, phone, "Patient wants to talk", deskCanReply(clinic) ? "asked to talk to the clinic on WhatsApp. Please reply from Messages." : "asked to talk to the clinic on WhatsApp. Please call them.");
+  return deskCanReply(clinic) ? botText(lang).help : botText(lang).helpNoReply(clinic.phone);
 }
 
 async function doseAnswer(clinic: ClinicRecord, phone: string, taken: boolean) {
@@ -747,7 +752,7 @@ async function startMenu(clinic: ClinicRecord, phone: string, lang: BotLanguage)
     prompt: t.menuPrompt(clinic.name),
     // Language sits in the list as one more choice, instead of a line under every menu.
     options: [
-      ...keys.map((key) => ({ id: `kw:${key}`, title: t.actions[key], description: t.actionHints[key] })),
+      ...keys.map((key) => ({ id: `kw:${key}`, title: t.actions[key], description: key === "help" && !deskCanReply(clinic) ? t.helpHintNoReply : t.actionHints[key] })),
       { id: "kw:language", title: LANGUAGE_ROW.title, description: LANGUAGE_ROW.description },
     ],
     button: t.menuButton,
@@ -1360,7 +1365,7 @@ async function askToMove(booking: BookingService, clinic: ClinicRecord, phone: s
   }
   const today = getClinicToday(clinic.timezone);
   const rows: Row[] = [];
-  if ((visit.timeSlot || clinic.kind === "lab") && visit.status === "booked" && visit.visitDate >= today) {
+  if (visit.status === "booked" && visit.visitDate >= today) {
     rows.push({ id: `do:sametime:${visit.id}`, title: t.sameDayTime, description: visitDay(visit.visitDate, lang) });
   }
   rows.push({ id: `do:otherday:${visit.id}`, title: t.anotherDay }, { id: "do:keep", title: t.cancelKeep });
@@ -1482,7 +1487,6 @@ async function timesOnNewDay(booking: BookingService, clinic: ClinicRecord, phon
     await saveConversation({ clinicId: clinic.id, phoneE164: phone, state: "START", context: {} });
     return withActions(lang, t.noActiveChange, ["book", "help"]);
   }
-  if (!visit.timeSlot && clinic.kind !== "lab") return moveVisit(booking, clinic, phone, context, selected, lang, null);
   const free = (await booking.freeSlots(clinic.id, doctorId, selected)).filter((row) => row.free);
   // A doctor without fixed times that day: the visit joins the queue, as in any booking.
   if (free.length === 0) return moveVisit(booking, clinic, phone, context, selected, lang, null);
@@ -1506,7 +1510,7 @@ async function timesOnNewDay(booking: BookingService, clinic: ClinicRecord, phon
 
 /** The context moveVisit needs, rebuilt from the visit, so an old tapped row still works. */
 function moveContext(clinic: ClinicRecord, visit: ActiveVisit, lang: BotLanguage): Context {
-  return { doctorId: visit.doctorId, rescheduleId: visit.id, moveLabel: visitLine(clinic, visit, lang), moveFrom: visit.visitDate, ...(visit.timeSlot || clinic.kind === "lab" ? { pickTime: "1" } : {}) };
+  return { doctorId: visit.doctorId, rescheduleId: visit.id, moveLabel: visitLine(clinic, visit, lang), moveFrom: visit.visitDate, pickTime: "1" };
 }
 
 /** Every tapped row ("do:…"): its id says what to do and to which visit. */
@@ -1532,7 +1536,6 @@ async function doAction(booking: BookingService, clinic: ClinicRecord, phone: st
     await saveConversation({ clinicId: clinic.id, phoneE164: phone, state: "START", context: {} });
     return withActions(lang, t.noActiveChange, ["book", "help"]);
   }
-  if (!visit.timeSlot && clinic.kind !== "lab" && ["sametime", "settime", "movetime"].includes(action)) return askToMove(booking, clinic, phone, visit, lang);
   if (action === "change") return askToMove(booking, clinic, phone, visit, lang);
   if (action === "sametime") return timesSameDay(booking, clinic, phone, visit, lang);
   if (action === "otherday") {
@@ -1703,7 +1706,9 @@ async function atClinicReply(
   }
   const now = new Date().toISOString();
   for (const visit of visits) {
-    if (visit.status === "booked") await updateStatus(visit.id, "arrived", { arrivedAt: now }, "booked");
+    if (visit.status === "booked" && (await updateStatus(visit.id, "arrived", { arrivedAt: now }, "booked"))) {
+      await keepTimeIfDoctorBehind(visit, clinic.timezone);
+    }
   }
   await bumpClinic(clinic.id, ["queue"]);
   const names = visits.map((visit) => visit.patientName).join(", ");

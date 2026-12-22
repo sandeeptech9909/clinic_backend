@@ -20,6 +20,8 @@ export const adminClinicSchema = z.object({
   pincode: z.string().nullable().optional(),
   phone: z.string().nullable(),
   turnAlertAhead: z.number(),
+  /** The desk may type its own WhatsApp messages. */
+  chatRepliesAllowed: z.boolean().default(false),
   plan: z.enum(["solo", "starter", "pro", "enterprise"]).default("starter"),
   status: z.enum(["active", "inactive", "suspended"]).default("active"),
   statusReason: z.string().nullable().optional(),

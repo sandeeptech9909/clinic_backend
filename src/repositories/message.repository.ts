@@ -18,6 +18,7 @@ const IDEMPOTENT_LOGICAL = new Set([
   "visit_summary",
   "follow_up_recall",
   "no_show_rebook",
+  "time_passed",
   "refill_reminder",
   "your_turn",
   "booking_cancelled",

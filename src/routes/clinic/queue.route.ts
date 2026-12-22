@@ -91,6 +91,18 @@ export function registerQueueRoutes(app: AppInstance, controller: QueueControlle
     async (request) => controller.availableDoctorDays(request.headers.authorization, request.params.doctorId),
   );
 
+  app.get(
+    "/doctors/:doctorId/slots",
+    {
+      schema: {
+        params: z.object({ doctorId: z.string() }),
+        querystring: z.object({ date: dateField }),
+        response: { 200: z.array(z.object({ slot: z.string(), start: z.string(), free: z.boolean() })) },
+      },
+    },
+    async (request) => controller.doctorSlots(request.headers.authorization, request.params.doctorId, request.query.date),
+  );
+
   app.post(
     "/walk-ins",
     {
@@ -115,6 +127,8 @@ export function registerQueueRoutes(app: AppInstance, controller: QueueControlle
           paymentMode: z.enum(["cash", "upi", "card", "other"]).nullable().optional(),
           vitals: vitalsSchema.nullable().optional(),
           seeNow: z.boolean().optional(),
+          /** A walk-in who will come back: a free time later today instead of a place in the line. */
+          timeSlot: z.string().max(40).nullable().optional(),
         }),
         response: { 200: walkInResponseSchema },
       },
@@ -173,7 +187,7 @@ export function registerQueueRoutes(app: AppInstance, controller: QueueControlle
         params: z.object({ appointmentId: z.string() }),
         body: z.object({
           visitDate: dateField,
-          timeSlot: z.null().default(null),
+          timeSlot: z.string().max(40).nullable().default(null),
         }),
         response: { 200: createdResponseSchema },
       },

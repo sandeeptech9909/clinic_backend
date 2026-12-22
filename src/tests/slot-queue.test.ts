@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { callableNow, orderedActive, slotState, type QueueClock } from "../services/clinic/booking.service.ts";
+import { callableNow, estimateTurns, orderedActive, secondsToNextChange, slotState, walkInWait, type QueueClock } from "../services/clinic/booking.service.ts";
 import type { AppointmentRecord } from "../repositories/appointment.repository.ts";
 
 const DATE = "2026-12-07";
@@ -99,4 +99,57 @@ test("a long booked window (a lab's 8–10) is kept until it ends", () => {
   const missed = visit("missed", 2, { timeSlot: "8:00 AM - 10:00 AM" });
   assert.equal(slotState(missed, at(9, 30)), "due");
   assert.equal(slotState(missed, at(10, 5)), "late");
+});
+
+const walkin = (id: string, tokenNo: number, hh: number, mm: number) => visit(id, tokenNo, { source: "walkin", status: "arrived", arrivedAt: iso(hh, mm) });
+
+test("a late patient waits behind those already there, not behind walk-ins who came after", () => {
+  const rows = [
+    walkin("before", 5, 12, 50),
+    visit("late", 2, { timeSlot: "1:00 PM - 1:15 PM", status: "arrived", arrivedAt: iso(13, 30) }),
+    walkin("after", 8, 13, 35),
+    walkin("last", 9, 13, 50),
+  ];
+  assert.deepEqual(orderedActive(rows, at(14, 0)).map((row) => row.id), ["before", "late", "after", "last"]);
+  // Two late patients: whoever came first goes first, whatever their booked times.
+  const two = [...rows, visit("later", 1, { timeSlot: "12:30 PM - 12:45 PM", status: "arrived", arrivedAt: iso(13, 32) })];
+  assert.deepEqual(orderedActive(two, at(14, 0)).map((row) => row.id), ["before", "late", "later", "after", "last"]);
+});
+
+test("a doctor running late, or away, holds the booked time that much longer", () => {
+  const row = visit("appt", 2, { timeSlot: "1:00 PM - 1:15 PM", status: "arrived", arrivedAt: iso(13, 35) });
+  assert.equal(slotState(row, at(13, 40)), "late");
+  assert.equal(slotState(row, { ...at(13, 40), behind: 30 }), "due");
+  assert.equal(slotState({ ...row, slotKept: true }, at(13, 40)), "due", "kept once checked in on time");
+});
+
+test("waits count the booked patients who will go first", () => {
+  const rows = [
+    walkin("a", 1, 12, 50),
+    walkin("b", 2, 12, 55),
+    walkin("c", 3, 12, 58),
+    visit("appt", 4, { timeSlot: "1:10 PM - 1:20 PM" }),
+    visit("evening", 5, { timeSlot: "5:00 PM - 5:10 PM" }),
+  ];
+  const clock = at(13, 0);
+  const turns = estimateTurns(orderedActive(rows, clock), clock, 10);
+  assert.deepEqual(["a", "appt", "b", "c", "evening"].map((id) => turns.get(id)), [0, 10, 20, 30, 240]);
+  assert.equal(walkInWait(orderedActive(rows, clock), clock, 10), 40);
+});
+
+test("a long visit in the room is never counted as over, a short one brings the line forward", () => {
+  const clock = at(13, 0);
+  const next = (startedAt: string) => {
+    const line = orderedActive([visit("room", 1, { status: "in_consultation", startedAt }), walkin("next", 2, 12, 0)], clock);
+    return estimateTurns(line, clock, 15, 0, Date.parse(iso(13, 0))).get("next");
+  };
+  assert.equal(next(iso(13, 0)), 15);
+  assert.equal(next(iso(12, 55)), 10);
+  assert.equal(next(iso(12, 20)), 5, "40 minutes in: a little longer, never zero");
+});
+
+test("the desk is told when a booked time next starts or runs out", () => {
+  assert.equal(secondsToNextChange([visit("appt", 1, { timeSlot: "1:30 PM - 1:40 PM" })], at(13, 0)), 15 * 60);
+  assert.equal(secondsToNextChange([visit("appt", 1, { timeSlot: "1:00 PM - 1:10 PM" })], at(13, 0)), 16 * 60);
+  assert.equal(secondsToNextChange([walkin("w", 1, 12, 0)], at(13, 0)), null);
 });

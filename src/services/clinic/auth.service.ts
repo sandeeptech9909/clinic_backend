@@ -902,6 +902,7 @@ export function createAuthService(secret: string) {
           needsPlanChoice: clinic.needsPlanChoice,
           setupStep,
           allowDedicatedWhatsApp: limits.allowDedicatedWhatsApp,
+          chatRepliesAllowed: limits.allowDedicatedWhatsApp && clinic.chatRepliesAllowed,
           allowTvDisplay: limits.allowTvDisplay,
           allowGoogleReview: limits.allowGoogleReview,
           allowDigitalRx: limits.allowDigitalRx,

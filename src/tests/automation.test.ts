@@ -743,6 +743,65 @@ describe("automation against a database", () => {
     await updateClinic(clinicId, { logoUrl: null, bannerUrl: null });
   });
 
+  test("a booked patient who has not come hears once that their time passed, the same day", async () => {
+    const at = (ist: string) => new Date(new Date(`${today}T${ist}:00.000+05:30`).getTime());
+    // Booked at 10:00; the cron runs at clinic times, whatever the real clock says.
+    const timed = async (name: string, slot = "10:00 AM - 10:10 AM", phone = nextPhone()) => {
+      const visit = await book(mehtaId, today, name, phone);
+      await collection("appointments").updateOne({ _id: visit.id } as never, { $set: { timeSlot: slot } });
+      return { id: visit.id, phone };
+    };
+    const absent = await timed("Absent Patient");
+    const coming = await timed("Coming Patient");
+    const here = await timed("Here Patient");
+    const walkIn = await timed("Walk In Patient");
+    await collection("appointments").updateOne({ _id: walkIn.id } as never, { $set: { source: "walkin" } });
+    await say(coming.phone)("On my way");
+    await updateStatus(here.id, "arrived", { arrivedAt: at("10:05").toISOString() });
+
+    await cron.run(at("10:12"));
+    assert.equal(await count(absent.id, "time_passed"), 0, "the time is still held");
+    await cron.run(at("10:20"));
+    await cron.run(at("10:25"));
+    assert.equal(await count(absent.id, "time_passed"), 1, "once, after the time is lost");
+    const message = await collection<{ templateParams: string[] }>("messages").findOne({ appointmentId: absent.id, template: "time_passed" } as never);
+    assert.deepEqual(message?.templateParams.slice(0, 3), ["Absent Patient", "10:00 AM", "Dr. Mehta"]);
+    assert.match(message?.templateParams[3] ?? "", /\/q\/city-clinic\/.+\?token=\d+$/);
+    assert.equal(await count(coming.id, "time_passed"), 0, "they said they are on the way");
+    assert.equal(await count(here.id, "time_passed"), 0, "already checked in");
+    assert.equal(await count(walkIn.id, "time_passed"), 0, "a walk-in has no booked time");
+
+    // Long after (the cron was down), or after the doctor's day: nothing.
+    const old = await timed("Old Slot", "9:00 AM - 9:10 AM");
+    const lateDay = await timed("Last Slot", "12:40 PM - 12:50 PM");
+    await cron.run(at("10:30"));
+    assert.equal(await count(old.id, "time_passed"), 0, "lost more than an hour ago");
+    await cron.run(at("13:10"));
+    assert.equal(await count(lateDay.id, "time_passed"), 0, "the doctor's shift is over");
+
+    // The clinic's switch turns it off.
+    const off = await timed("Switched Off", "11:00 AM - 11:10 AM");
+    await auth.updateSettings(owner, { name: "City Clinic", address: null, phone: "+917900000000", turnAlertAhead: 2, automation: { timePassed: false } });
+    await cron.run(at("11:20"));
+    assert.equal(await count(off.id, "time_passed"), 0, "switched off");
+    await auth.updateSettings(owner, { name: "City Clinic", address: null, phone: "+917900000000", turnAlertAhead: 2, automation: { timePassed: true } });
+    await cron.run(at("11:21"));
+    assert.equal(await count(off.id, "time_passed"), 1);
+  });
+
+  test("a doctor running late holds the booked time longer before the message", async () => {
+    const { setDelay } = await import("../repositories/doctor.repository.ts");
+    const at = (ist: string) => new Date(`${today}T${ist}:00.000+05:30`);
+    const visit = await book(shahId, today, "Delay Patient");
+    await collection("appointments").updateOne({ _id: visit.id } as never, { $set: { timeSlot: "11:30 AM - 11:40 AM" } });
+    await setDelay(shahId, today, 30);
+    await cron.run(at("11:50"));
+    assert.equal(await count(visit.id, "time_passed"), 0, "held until 12:15 while the doctor is 30 minutes behind");
+    await cron.run(at("12:20"));
+    assert.equal(await count(visit.id, "time_passed"), 1);
+    await setDelay(shahId, today, 0);
+  });
+
   describe("message switches and WhatsApp credits", () => {
     const month = today.slice(0, 7);
     const setCredits = (credits: Record<string, unknown>) =>
@@ -1194,5 +1253,18 @@ test("Meta token errors never come back as 401", async () => {
     await assert.rejects(listMessageTemplates("123", "t"), (error: { statusCode?: number }) => error.statusCode === 400);
   } finally {
     globalThis.fetch = realFetch;
+  }
+});
+
+test("a changed once-only template list replaces the stored index instead of stopping the API", async () => {
+  const { closeDatabase: close, collection: col, ensureOnceOnlyIndex, openDatabase: open } = await import("../db/database.ts");
+  await open({ ephemeral: true });
+  try {
+    await ensureOnceOnlyIndex(["visit_booked"]);
+    await ensureOnceOnlyIndex(["visit_booked", "time_passed"]);
+    const index = (await col("messages").indexes()).find((row) => row.name === "once_per_outbound_appointment_template_v1");
+    assert.deepEqual((index?.partialFilterExpression as { template: { $in: string[] } }).template.$in, ["visit_booked", "time_passed"]);
+  } finally {
+    await close();
   }
 });

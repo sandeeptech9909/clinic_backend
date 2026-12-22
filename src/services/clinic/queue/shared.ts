@@ -12,7 +12,7 @@ import { collection, mongoOptions } from "../../../db/database.ts";
 import { logicalTemplateName, templateNameFamily } from "../../../whatsapp/template-catalog.ts";
 import type { AppointmentRecord } from "../../../repositories/appointment.repository.ts";
 import type { ClinicRecord } from "../../../repositories/clinic.repository.ts";
-import { orderedActive, queueClock, slotState, type QueueClock, type createBookingService } from "../booking.service.ts";
+import { estimateTurns, orderedActive, queueClock, slotState, type QueueClock, type SlotState, type createBookingService } from "../booking.service.ts";
 import type { NotificationService } from "../../whatsapp/notification.service.ts";
 export type BookingService = ReturnType<typeof createBookingService>;
 
@@ -20,7 +20,12 @@ export const transitions: Record<string, ApptStatus[]> = {
   booked: ["arrived", "in_consultation", "no_show", "cancelled"],
   arrived: ["in_consultation", "no_show", "cancelled"],
   in_consultation: ["done", "arrived", "no_show", "cancelled"],
+  // Marked missed, then they came (same day only): back in the line with the same number and payment.
+  no_show: ["arrived"],
 };
+
+/** "Missed" taken back within this time: a mistake, or the patient was just outside. They keep their place. */
+export const MISSED_UNDO_MINUTES = 5;
 
 export type PublicSnapshot = {
   base: {
@@ -53,9 +58,15 @@ export type PublicSnapshot = {
       isHold: boolean;
     }>;
   };
-  rows: Array<{ id: string; tokenNo: number; status: string; activeIndex: number }>;
-  avgConsultMinutes: number;
-  delayMinutes: number;
+  rows: Array<{
+    id: string;
+    tokenNo: number;
+    status: string;
+    activeIndex: number;
+    waitMinutes: number | null;
+    timeSlot: string | null;
+    slotState: SlotState;
+  }>;
 };
 
 /** "Ravi Kumar Sharma" becomes "R. K. S." so a public screen never shows a full patient name. */
@@ -102,9 +113,20 @@ export const REFILL_LEAD_DAYS = 3;
 const ACTIVE_FOR_SLOT = new Set(["booked", "arrived"]);
 
 
+/** One line's estimated turns, worked out once per answer rather than once per card. */
+const turnsByLine = new WeakMap<object, Map<string, number>>();
+function turnsFor<T extends AppointmentRecord & { avgConsultMinutes: number }>(active: T[], delay: number, clock: QueueClock) {
+  let turns = turnsByLine.get(active);
+  if (!turns) {
+    turns = estimateTurns(active, clock, active[0]?.avgConsultMinutes || 8, delay);
+    turnsByLine.set(active, turns);
+  }
+  return turns;
+}
+
 export function toCard<T extends AppointmentRecord & { avgConsultMinutes: number }>(row: T, active: T[], delay: number, clock?: QueueClock) {
   const position = Math.max(0, active.findIndex((item) => item.id === row.id));
-  const minutes = position * row.avgConsultMinutes + delay;
+  const minutes = (clock ? turnsFor(active, delay, clock).get(row.id) : undefined) ?? position * row.avgConsultMinutes + delay;
   // Booked time vs the clock: "due" goes ahead of walk-ins, "late" lost it, "early" waits for it.
   const slot = clock && ACTIVE_FOR_SLOT.has(row.status) ? slotState(row, clock) : "none";
   let waitLabel = position === 0 ? "Now" : `${Math.max(0, Math.round(minutes * 0.7))}–${Math.round(minutes * 1.3)} min`;
@@ -149,6 +171,7 @@ export function toCard<T extends AppointmentRecord & { avgConsultMinutes: number
     patientReply: row.patientReply ?? null,
     patientReplyAt: row.patientReplyAt ?? null,
     arrivedAt: row.arrivedAt ?? null,
+    cameBackAt: row.cameBackAt ?? null,
     startedAt: row.startedAt ?? null,
     online: row.online === true,
     phoneVerified: row.phoneVerified ?? null,

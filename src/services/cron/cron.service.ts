@@ -43,6 +43,7 @@ import { purgeAbandonedUnverifiedSignups } from "./purge-unverified-signups.ts";
 import { runEnterpriseAutomations } from "./enterprise-automations.ts";
 import { sendCareReminders } from "./care-reminders.ts";
 import { sendDoseReminders } from "./dose-reminders.ts";
+import { sendTimePassed } from "./time-passed.ts";
 import { sendFollowUpNudges } from "./follow-up-nudges.ts";
 import { sendFeedbackRequests } from "./feedback-requests.ts";
 import { releaseHeldAfterVisit } from "../clinic/after-visit.ts";
@@ -211,6 +212,7 @@ async function sendClinicMessages(
     recallIds.push(appt.id);
   }
 
+  await sendTimePassed(notifications, clinic, local, now);
   await sendOutreach(notifications, clinic, local);
   await sendCareReminders(notifications, clinic, local);
   await sendDoseReminders(notifications, clinic, local);

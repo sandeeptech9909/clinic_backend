@@ -5,17 +5,20 @@ import { clinicOf } from "../../../lib/access.ts";
 import { runsDeskAlone } from "../auth.service.ts";
 import { AppError } from "../../../lib/errors.ts";
 import { assertActiveSubscription } from "../../../lib/subscription.ts";
-import { addDays, formatClinicDate, getClinicToday, isValidIsoDate, weekdayOf } from "../../../lib/dates.ts";
-import { outreachFlagOn } from "../../../whatsapp/template-catalog.ts";
-import { countActive, countCompletedByDoctorIds, findAppointment, insertAppointment, markFollowUpBooked, listDayAppointments, nextToken, recordFollowUp, updateHold, updatePayment, updatePriority, updateStatus, updateVitals } from "../../../repositories/appointment.repository.ts";
+import { addDays, formatClinicDate, getClinicToday, isValidIsoDate, timeToMinutes, weekdayOf } from "../../../lib/dates.ts";
+import { outreachFlagOn, visitTimeLabel } from "../../../whatsapp/template-catalog.ts";
+import { countActive, countCompletedByDoctorIds, findActiveForPatient, findAppointment, insertAppointment, markFollowUpBooked, markSlotKept, listDayAppointments, nextToken, recordFollowUp, returnMissedToLine, updateHold, updatePayment, updatePriority, updateStatus, updateVitals } from "../../../repositories/appointment.repository.ts";
 import { findClinicById } from "../../../repositories/clinic.repository.ts";
-import { findDoctor, findLeave, getPause, listDoctors, listSchedules, setDelay, setPause } from "../../../repositories/doctor.repository.ts";
+import { findDoctor, findLeave, getDelay, getPause, listDoctors, listSchedules, setDelay, setPause } from "../../../repositories/doctor.repository.ts";
 import { hasMessagingOptOut } from "../../../repositories/patient.repository.ts";
-import { callableNow, describeDay, orderedActive, queueClock, queueTurnAlerts, slotState } from "../booking.service.ts";
-import { CACHE_TTL_MS, assertClinicStaff, autoCloseThrottled, doctorForStaff, reachable, tellPaused, tellResumed, toCard, transitions, turnMessagesFor, type QueueContext } from "./shared.ts";
+import { callableNow, describeDay, doctorClock, keepBookedTimes, keepTimeIfDoctorBehind, orderedActive, parseSlotRange, queueClock, queueTurnAlerts, readDoctorClock, secondsToNextChange, slotState, walkInWait } from "../booking.service.ts";
+import { CACHE_TTL_MS, MISSED_UNDO_MINUTES, assertClinicStaff, autoCloseThrottled, doctorForStaff, reachable, tellPaused, tellResumed, toCard, transitions, turnMessagesFor, type QueueContext } from "./shared.ts";
 
 /** Off duty: the doctor finishes the patient in the room, but nobody new is called in. */
 const OFF_DUTY_CALL = "The doctor is off duty. Go on duty to call the next patient.";
+
+/** Booked times start and end by the clock, so today's cached answer lives no longer than its minute. */
+const minuteKey = (date: string, today: string, timeZone?: string) => (date === today ? `:${queueClock(timeZone).minutes}` : "");
 
 /** The live queue: the doctor's day, statuses, calling next, pauses, delays, vitals, handoffs and reminders. */
 export function createQueueOps(ctx: QueueContext) {
@@ -30,7 +33,7 @@ export function createQueueOps(ctx: QueueContext) {
       }
       const scopedDoctor = await doctorForStaff(staff, doctorId);
       // Same answer for every desk role; served from cache until this clinic's queue changes.
-      return cachedRead(clinicId, ["queue", "doctors"], `queue:${scopedDoctor}:${visitDate}`, CACHE_TTL_MS, async () => {
+      return cachedRead(clinicId, ["queue", "doctors"], `queue:${scopedDoctor}:${visitDate}${minuteKey(visitDate, today, clinic?.timezone)}`, CACHE_TTL_MS, async () => {
       const day = await describeDay(clinicId, scopedDoctor, visitDate);
       const active = orderedActive(day.rows, day.clock);
       const waitingRows = active.filter((row) => row.status === "booked" || row.status === "arrived");
@@ -40,6 +43,8 @@ export function createQueueOps(ctx: QueueContext) {
         doctor: { id: day.doctor.id, name: day.doctor.name },
         delayMinutes: day.delay,
         paused: day.paused,
+        walkInWaitMinutes: walkInWait(active, day.clock, day.doctor.avgConsultMinutes || 8, day.delay),
+        refreshInSeconds: secondsToNextChange(day.rows, day.clock),
         nowServing: day.serving ? toCard(day.serving, active, day.delay, day.clock) : null,
         waiting: waitingRows.map((row) => ({
           ...toCard(row, active, day.delay, day.clock),
@@ -63,7 +68,7 @@ export function createQueueOps(ctx: QueueContext) {
       const date = targetDate || today;
       // A doctor sees only their own lane, so their copy is cached apart from the desk's.
       const scope = staff.role === "doctor" && staff.doctorId ? staff.doctorId : "desk";
-      return cachedRead(clinicId, ["queue", "doctors"], `dashboard:${date}:${scope}`, CACHE_TTL_MS, async () => {
+      return cachedRead(clinicId, ["queue", "doctors"], `dashboard:${date}:${scope}${minuteKey(date, today, clinic?.timezone)}`, CACHE_TTL_MS, async () => {
       const allDoctors = await listDoctors(clinicId);
       const scopedDoctors = allDoctors.filter(
         (doc) => doc.isActive && (staff.role !== "doctor" || !staff.doctorId || doc.id === staff.doctorId),
@@ -141,8 +146,10 @@ export function createQueueOps(ctx: QueueContext) {
 
       const nextUp = waitingCards.slice(0, 6);
 
+      const changes = days.map((day) => (day ? secondsToNextChange(day.rows, day.clock) : null)).filter((value) => value !== null);
       return {
         date,
+        refreshInSeconds: changes.length > 0 ? Math.min(...changes) : null,
         summary: {
           waiting: waitingCount,
           serving: servingCount,
@@ -169,6 +176,13 @@ export function createQueueOps(ctx: QueueContext) {
       assertClinicStaff(staff);
       const scopedDoctor = await doctorForStaff(staff, doctorId);
       return booking.getAvailableDays(clinicOf(staff), scopedDoctor);
+    },
+
+
+    /** The doctor's times on a day, taken ones marked, for booking or moving a visit at the desk. */
+    async doctorSlots(staff: StaffRecord, doctorId: string, date: string) {
+      assertClinicStaff(staff);
+      return booking.freeSlots(clinicOf(staff), await doctorForStaff(staff, doctorId), date);
     },
 
 
@@ -246,14 +260,32 @@ export function createQueueOps(ctx: QueueContext) {
         if (serving) throw new AppError(409, "Finish the current consultation first");
       }
       const now = new Date().toISOString();
+      const returning = appointment.status === "no_show";
+      if (returning) {
+        if (appointment.visitDate !== getClinicToday(clinic?.timezone || "Asia/Kolkata")) {
+          throw new AppError(409, "This visit was missed on another day. Give it a new date.");
+        }
+        if (appointment.rescheduledToDate) throw new AppError(409, "This visit was already moved to a new date.");
+        if (appointment.refundOutsideAt) {
+          throw new AppError(409, "The fee for this visit was refunded. Add the patient as a new walk-in and take the fee again.");
+        }
+      }
+      // Taken back within minutes, they keep the place they had. Later, they join from now.
+      const justMissed = returning && Date.parse(now) - (Date.parse(appointment.completedAt ?? "") || 0) <= MISSED_UNDO_MINUTES * 60_000;
       await transaction(async () => {
+        if (returning && (await findActiveForPatient(appointment.doctorId, appointment.visitDate, appointment.patientId))) {
+          throw new AppError(409, "This patient already has another open visit with this doctor today.");
+        }
         // Only change the row if nobody else moved it since we read it.
-        const changed = await updateStatus(
+        const changed = returning
+          ? await returnMissedToLine(appointment.id, justMissed ? (appointment.arrivedAt ?? now) : now, justMissed ? (appointment.cameBackAt ?? null) : now)
+          : await updateStatus(
           appointment.id,
           status,
           {
             // Called in without checking in first: they arrive as they walk in.
-            arrivedAt: status === "arrived" || (status === "in_consultation" && !appointment.arrivedAt) ? now : null,
+            // Sent back to the waiting room, they keep the time they really came.
+            arrivedAt: (status === "arrived" || status === "in_consultation") && !appointment.arrivedAt ? now : null,
             startedAt: status === "in_consultation" ? now : null,
             completedAt: status === "done" || status === "no_show" || status === "cancelled" ? now : null,
           },
@@ -261,6 +293,7 @@ export function createQueueOps(ctx: QueueContext) {
         );
         if (!changed) throw new AppError(409, "This visit was just updated by someone else. Refresh and try again.");
         if (status === "arrived") {
+          await keepTimeIfDoctorBehind(appointment, clinic?.timezone);
           const { pushClinicInbox, pushDoctorWaiting } = await import("../../inbox.notify.ts");
           await pushClinicInbox({
             clinicId: clinicOf(staff),
@@ -419,6 +452,14 @@ export function createQueueOps(ctx: QueueContext) {
         throw new AppError(409, "The destination doctor's day is full");
       }
 
+      // Already at the clinic: they stay checked in, and go ahead at the new doctor. Still on the way:
+      // they keep their booked time and place, never ahead of the people sitting there.
+      const here = sourceAppt.status !== "booked";
+      const range = sourceAppt.timeSlot ? parseSlotRange(sourceAppt.timeSlot) : null;
+      // The patient was told this time, so it stays even beside another booking; only the hours must fit.
+      const keepsTime =
+        range !== null && daySchedules.some((row) => range[0] >= timeToMinutes(row.startTime) && range[1] <= timeToMinutes(row.endTime));
+
       const newId = crypto.randomUUID();
       const now = new Date().toISOString();
       let token = 0;
@@ -435,15 +476,25 @@ export function createQueueOps(ctx: QueueContext) {
           patientId: sourceAppt.patientId,
           visitDate: today,
           tokenNo: token,
-          priority: "high",
+          priority: sourceAppt.priority === "emergency" ? "emergency" : here ? "high" : sourceAppt.priority,
           source: sourceAppt.source,
           createdAt: now,
+          timeSlot: keepsTime ? sourceAppt.timeSlot : null,
+          online: sourceAppt.online === true,
+          phoneVerified: sourceAppt.phoneVerified ?? null,
+          email: sourceAppt.email ?? null,
+          referredBy: sourceAppt.referredBy ?? null,
+          noWhatsApp: sourceAppt.noWhatsApp === true,
           consultationFee: sourceAppt.consultationFee ?? null,
           paymentStatus: sourceAppt.paymentStatus ?? "pending",
           paymentMode: sourceAppt.paymentMode ?? null,
           vitals: sourceAppt.vitals ?? null,
           followUpNotes: input.notes ? `Referred from Dr. ${doctorNameWithoutTitle(sourceAppt.doctorName)}: ${input.notes}` : null,
         });
+        if (here) {
+          await updateStatus(newId, "arrived", { arrivedAt: sourceAppt.arrivedAt ?? now }, "booked");
+          if (sourceAppt.slotKept) await markSlotKept([newId]);
+        }
         // Move money with the patient — otherwise the cancelled source looks like a refund owed.
         await updatePayment(newId, {
           consultationFee: sourceAppt.consultationFee ?? null,
@@ -463,12 +514,27 @@ export function createQueueOps(ctx: QueueContext) {
           throw new AppError(409, "The destination doctor's day is full");
         }
 
+        // "Go to the consultation room now" is only for someone in the building. The others get the
+        // booking again, with the new doctor, their time and number.
         await notifications.queueTemplate({
           clinicId: clinicOf(staff),
           appointmentId: newId,
-          template: "chamber_handoff_v2",
           to: sourceAppt.patientPhone,
-          params: [sourceAppt.patientName, doctorNameWithoutTitle(sourceAppt.doctorName), targetDoctor.name, String(token)],
+          ...(here
+            ? {
+                template: "chamber_handoff_v2",
+                params: [sourceAppt.patientName, doctorNameWithoutTitle(sourceAppt.doctorName), targetDoctor.name, String(token)],
+              }
+            : {
+                template: "visit_booked",
+                params: [
+                  sourceAppt.patientName,
+                  targetDoctor.name,
+                  formatClinicDate(today, clinic?.dateFormat, { monthStyle: "short" }),
+                  visitTimeLabel(keepsTime ? sourceAppt.timeSlot : null),
+                  String(token),
+                ],
+              }),
         });
       });
 
@@ -512,8 +578,9 @@ export function createQueueOps(ctx: QueueContext) {
       const [clinic, scoped] = await Promise.all([findClinicById(clinicOf(staff)), doctorForStaff(staff, doctorId)]);
       if (clinic) assertActiveSubscription(clinic);
       const today = getClinicToday(clinic?.timezone || "Asia/Kolkata");
-      const [pause, doctor, dayRows, solo] = await Promise.all([
+      const [pause, delay, doctor, dayRows, solo] = await Promise.all([
         getPause(scoped, today),
+        getDelay(scoped, today),
         findDoctor(clinicOf(staff), scoped),
         listDayAppointments(scoped, today),
         // A doctor working alone has nobody to fetch a patient from outside (used below).
@@ -524,7 +591,7 @@ export function createQueueOps(ctx: QueueContext) {
       }
       // Checked before the visit in the room is closed, so a refused call changes nothing.
       if (doctor?.onDuty === false) throw new AppError(409, OFF_DUTY_CALL);
-      const clock = queueClock(clinic?.timezone || "Asia/Kolkata");
+      const clock = doctorClock(clinic?.timezone, delay, null);
       const rows = orderedActive(dayRows, clock);
       const current = rows.find((row) => row.status === "in_consultation");
       if (current) await this.setStatus(staff, current.id, "done");
@@ -573,7 +640,9 @@ export function createQueueOps(ctx: QueueContext) {
         // A new pause: everyone still waiting away from the clinic hears that the doctor stepped out.
         if (!existing && clinic) told = await tellPaused(notifications, clinic, scoped, today, input.backInMinutes ?? null);
       } else {
+        const delay = await getDelay(scoped, today);
         await setPause(scoped, today, null);
+        await keepBookedTimes(scoped, today, doctorClock(clinic?.timezone, delay, existing), doctorClock(clinic?.timezone, delay, null));
         // Back: the patients near the front who were told about the pause are asked to come in now.
         if (existing && clinic) told = await tellResumed(notifications, clinic, scoped, today, existing.since);
       }
@@ -617,8 +686,10 @@ export function createQueueOps(ctx: QueueContext) {
       if (minutes !== 0 && (minutes < 5 || minutes > 180)) throw new AppError(400, "Delay must be between 5 and 180 minutes");
       const clinic = await findClinicById(clinicOf(staff));
       const today = getClinicToday(clinic?.timezone || "Asia/Kolkata");
+      const before = await readDoctorClock(clinic?.timezone, scoped, today);
       if (minutes === 0) {
         await setDelay(scoped, today, 0);
+        await keepBookedTimes(scoped, today, before, await readDoctorClock(clinic?.timezone, scoped, today));
         publicSnapshots.clear();
         return { sent: 0 };
       }
@@ -628,6 +699,7 @@ export function createQueueOps(ctx: QueueContext) {
       const active = orderedActive(await listDayAppointments(scoped, today), queueClock(clinic?.timezone)).filter(reachable);
       await transaction(async () => {
         await setDelay(scoped, today, minutes);
+        await keepBookedTimes(scoped, today, before, await readDoctorClock(clinic?.timezone, scoped, today));
         for (const appointment of active) {
           await notifications.queueTemplate({
             clinicId: clinicOf(staff),

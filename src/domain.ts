@@ -462,6 +462,8 @@ export const AUTOMATION_KEYS = [
   "reminderEvening",
   "reminderMorning",
   "turnAlert",
+  /** A booked time passed and the patient has not come: "still coming?", the same day. */
+  "timePassed",
   "yourTurn",
   "delayNotice",
   "leaveNotice",
@@ -501,6 +503,7 @@ export const STARTER_AUTOMATION: ClinicAutomation = {
   reminderEvening: true,
   reminderMorning: true,
   turnAlert: true,
+  timePassed: true,
   yourTurn: true,
   delayNotice: true,
   leaveNotice: true,

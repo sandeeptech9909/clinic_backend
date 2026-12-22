@@ -23,6 +23,9 @@ export function createChatOps(ctx: QueueContext) {
       if (!clinic || !planLimitsFor(clinic).allowDedicatedWhatsApp) {
         throw new AppError(403, "Replying on WhatsApp is included on Pro and Enterprise plans.");
       }
+      if (!clinic.chatRepliesAllowed) {
+        throw new AppError(403, "Typing messages to patients is off for this clinic until ClinicTurn approves it. Please call the patient.");
+      }
       const since = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
       const phone = (await recentInboundPhones(clinic.id, since)).find((row) => chatThread(clinic.id, row) === input.thread);
       if (!phone) {

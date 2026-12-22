@@ -267,19 +267,7 @@ async function ensureIndexes() {
   await collection<Document & { _id: string }>("conversations").createIndex({ phoneE164: 1, updatedAt: -1 });
   // Live + *_pro + legacy aliases — keep the once-only unique lock when admin activates pro.
   const { IDEMPOTENT_META_TEMPLATE_NAMES } = await import("../whatsapp/template-catalog.ts");
-  await collection<Document & { _id: string }>("messages").createIndex(
-    { appointmentId: 1, template: 1, direction: 1 },
-    {
-      name: "once_per_outbound_appointment_template_v1",
-      unique: true,
-      partialFilterExpression: {
-        direction: "out",
-        template: {
-          $in: IDEMPOTENT_META_TEMPLATE_NAMES,
-        },
-      },
-    },
-  );
+  await ensureOnceOnlyIndex(IDEMPOTENT_META_TEMPLATE_NAMES);
   await collection<Document & { _id: string }>("messages").createIndex(
     { waMessageId: 1 },
     { unique: true, partialFilterExpression: { direction: "in", waMessageId: { $type: "string" } } },
@@ -301,6 +289,36 @@ async function ensureIndexes() {
   await collection<Document & { _id: string }>("inbox_items").createIndex({ audience: 1, clinicId: 1, createdAt: -1 });
   await collection<Document & { _id: string }>("inbox_items").createIndex({ audience: 1, clinicId: 1, readAt: 1 });
   await collection<Document & { _id: string }>("credit_ledger").createIndex({ clinicId: 1, createdAt: -1 });
+}
+
+const ONCE_ONLY_INDEX = "once_per_outbound_appointment_template_v1";
+
+/**
+ * One message of each once-only template per visit. A new template changes the list, and MongoDB
+ * refuses an index that differs from the stored one under the same name (codes 85 and 86): without
+ * this the API would not start. So the old index is replaced. If the new one cannot be built (another
+ * instance is building it at the same moment), the API still starts: the code checks before sending.
+ */
+export async function ensureOnceOnlyIndex(templates: string[]) {
+  const messages = collection<Document & { _id: string }>("messages");
+  const build = () =>
+    messages.createIndex(
+      { appointmentId: 1, template: 1, direction: 1 },
+      { name: ONCE_ONLY_INDEX, unique: true, partialFilterExpression: { direction: "out", template: { $in: templates } } },
+    );
+  try {
+    await build();
+  } catch (error) {
+    const code = (error as { code?: number }).code;
+    if (code !== 85 && code !== 86) throw error;
+    try {
+      await messages.dropIndex(ONCE_ONLY_INDEX).catch(() => undefined);
+      await build();
+      console.warn("[database] Rebuilt the once-only message index for a changed template list");
+    } catch (rebuild) {
+      console.warn(`[database] Could not rebuild the once-only message index: ${rebuild instanceof Error ? rebuild.name : "error"}`);
+    }
+  }
 }
 
 export type SeedOptions = {

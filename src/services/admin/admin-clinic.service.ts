@@ -1070,6 +1070,7 @@ export async function clinicRows(onlyClinicId?: string) {
         pincode: clinic.pincode ?? null,
         phone: clinic.phone,
         turnAlertAhead: clinic.turnAlertAhead,
+        chatRepliesAllowed: clinic.chatRepliesAllowed,
         plan: clinic.plan || "starter",
         status: clinic.status || "active",
         statusReason: clinic.statusReason ?? null,

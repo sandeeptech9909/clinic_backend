@@ -870,6 +870,11 @@ describe("services against a real database", () => {
     await claimInbound({ clinicId, waMessageId: `wamid.${crypto.randomUUID()}`, from: "+919800005555", body: "Is the doctor in today?" });
     const thread = (await queue.messages(owner)).find((row) => row.text === "Is the doctor in today?")?.thread;
     assert.ok(thread);
+    // Off until ClinicTurn approves it for the clinic; the chat itself still shows.
+    await updateClinic(clinicId, { chatRepliesAllowed: false });
+    await assert.rejects(queue.replyInChat(owner, { thread, text: "Not approved" }), { statusCode: 403 });
+    assert.equal((await queue.messages(owner)).some((row) => row.text === "Not approved"), false);
+    await updateClinic(clinicId, { chatRepliesAllowed: true });
     await queue.replyInChat(owner, { thread, text: "Yes, from 10 am." });
     const sent = (await queue.messages(owner)).find((row) => row.text === "Yes, from 10 am.");
     assert.equal(sent?.author, "desk");

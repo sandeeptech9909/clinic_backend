@@ -38,6 +38,8 @@ export function createVisitOps(ctx: QueueContext) {
          * consultation starts in one step, so a doctor working alone does not queue someone first.
          */
         seeNow?: boolean;
+        /** The patient will come back at a free time later today: a booked time, not a place in the line. */
+        timeSlot?: string | null;
       },
     ) {
       // A doctor without reception does this for their own queue; doctorForStaff keeps them to it.
@@ -46,6 +48,7 @@ export function createVisitOps(ctx: QueueContext) {
       const clinic = await findClinicById(clinicId);
       assertDeskPaymentMode(clinic?.plan, clinic?.country, input.paymentStatus, input.paymentMode);
       const today = getClinicToday(clinic?.timezone || "Asia/Kolkata");
+      if (input.seeNow && input.timeSlot) throw new AppError(400, "Choose either see now or a later time.");
       if (input.seeNow) {
         if (staff.role === "receptionist" || !hasPermission(staff, "doctorDesk")) {
           throw new AppError(403, "Add this walk-in to the queue. Starting a consultation requires a doctor or owner with Doctor Desk access.");
@@ -74,7 +77,8 @@ export function createVisitOps(ctx: QueueContext) {
         address: input.address,
         guardianName: input.guardianName ?? null,
         birthDate: input.birthDate ?? null,
-        source: "walkin",
+        source: input.timeSlot ? "web" : "walkin",
+        timeSlot: input.timeSlot ?? null,
         // The desk registers the walk-in either way; the switch decides only WhatsApp messages.
         consent: true,
         noWhatsApp: input.consent === false,

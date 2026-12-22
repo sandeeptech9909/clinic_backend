@@ -2,7 +2,7 @@ import { planLimitsFor } from "../../../domain.ts";
 import { AppError } from "../../../lib/errors.ts";
 import { getClinicToday } from "../../../lib/dates.ts";
 import { listDoctors } from "../../../repositories/doctor.repository.ts";
-import { describeDay, orderedActive } from "../booking.service.ts";
+import { describeDay, estimateTurns, orderedActive, slotState } from "../booking.service.ts";
 import { type PublicSnapshot, findClinicBySlugSafe, initialsOf, type QueueContext } from "./shared.ts";
 
 /** Public pages with no login: the waiting-room TV and the patient's live queue. */
@@ -21,6 +21,7 @@ export function createPublicOps(ctx: QueueContext) {
     const today = getClinicToday(clinic.timezone);
     const day = await describeDay(clinic.id, targetDoctorId, today);
     const active = orderedActive(day.rows, day.clock);
+    const turns = estimateTurns(active, day.clock, day.doctor.avgConsultMinutes || 8, day.delay);
     // Everyone still in line except the patient currently with the doctor.
     const waitingRows = active.filter((row) => row.status !== "in_consultation");
     // Recently finished visits (token order) — patients scan the QR to see who already went.
@@ -62,13 +63,14 @@ export function createPublicOps(ctx: QueueContext) {
           isHold: row.isHold === true,
         })),
       },
-      avgConsultMinutes: day.doctor.avgConsultMinutes || 8,
-      delayMinutes: day.delay,
       rows: day.rows.map((row) => ({
         id: row.id,
         tokenNo: row.tokenNo,
         status: row.status,
         activeIndex: active.findIndex((item) => item.id === row.id),
+        waitMinutes: turns.get(row.id) ?? null,
+        timeSlot: row.source === "walkin" ? null : (row.timeSlot ?? null),
+        slotState: row.status === "booked" || row.status === "arrived" ? slotState(row, day.clock) : ("none" as const),
       })),
     };
   }
@@ -97,8 +99,9 @@ export function createPublicOps(ctx: QueueContext) {
               tokenNo: yours.tokenNo,
               status: yours.status,
               position: Math.max(0, yours.activeIndex),
-              estWaitMinutes:
-                yours.activeIndex > 0 ? yours.activeIndex * snapshot.avgConsultMinutes + snapshot.delayMinutes : null,
+              estWaitMinutes: yours.activeIndex > 0 ? yours.waitMinutes : null,
+              timeSlot: yours.timeSlot,
+              slotState: yours.slotState,
             }
           : null,
       };

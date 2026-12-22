@@ -67,6 +67,8 @@ export type ClinicRecord = {
   timezone: string;
   defaultLanguage: string;
   turnAlertAhead: number;
+  /** ClinicTurn admin allowed the desk to type its own WhatsApp messages. Off until approved. */
+  chatRepliesAllowed: boolean;
   retentionDays: number;
   plan: ClinicPlan;
   status: ClinicStatus;
@@ -192,6 +194,8 @@ type ClinicDoc = {
   timezone: string;
   defaultLanguage: string;
   turnAlertAhead: number;
+  /** ClinicTurn admin allowed the desk to type its own WhatsApp messages. Off until approved. */
+  chatRepliesAllowed?: boolean;
   retentionDays: number;
   plan?: ClinicPlan;
   status?: ClinicStatus;
@@ -295,6 +299,7 @@ function mapClinic(row: ClinicDoc): ClinicRecord {
     timezone: row.timezone || defaultTimezone,
     defaultLanguage: row.defaultLanguage,
     turnAlertAhead: row.turnAlertAhead,
+    chatRepliesAllowed: row.chatRepliesAllowed === true,
     retentionDays: row.retentionDays,
     plan: row.plan || "starter",
     status: row.status || "active",
@@ -658,6 +663,7 @@ export async function updateClinic(
     phone?: string | null;
     timezone?: string;
     turnAlertAhead?: number;
+    chatRepliesAllowed?: boolean;
     plan?: ClinicPlan;
     status?: ClinicStatus;
     statusReason?: string | null;
@@ -745,6 +751,7 @@ export async function updateClinic(
   if (input.phone !== undefined) updateFields.phone = input.phone;
   if (input.timezone !== undefined) updateFields.timezone = input.timezone;
   if (input.turnAlertAhead !== undefined) updateFields.turnAlertAhead = input.turnAlertAhead;
+  if (input.chatRepliesAllowed !== undefined) updateFields.chatRepliesAllowed = input.chatRepliesAllowed;
   if (input.plan !== undefined) updateFields.plan = input.plan;
   if (input.status !== undefined) updateFields.status = input.status;
   if (input.statusReason !== undefined) updateFields.statusReason = input.statusReason;

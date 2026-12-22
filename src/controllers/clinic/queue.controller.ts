@@ -44,6 +44,7 @@ export function createQueueController(queue: QueueService, booking: BookingServi
         paymentMode?: PaymentMode | null;
         vitals?: PatientVitals | null;
         seeNow?: boolean;
+        timeSlot?: string | null;
       },
     ) => queue.walkIn(await actor(header), body),
     remindNext: async (header: string | undefined, appointmentId: string) => queue.remindNext(await actor(header), appointmentId),
@@ -128,6 +129,8 @@ export function createQueueController(queue: QueueService, booking: BookingServi
     ) => queue.listAppointments(await actor(header), filter),
     visitHistory: async (header: string | undefined, input: Parameters<typeof queue.visitHistory>[1]) =>
       queue.visitHistory(await actor(header), input),
+    doctorSlots: async (header: string | undefined, doctorId: string, date: string) =>
+      queue.doctorSlots(await actor(header), doctorId, date),
     availableDoctorDays: async (header: string | undefined, doctorId: string) =>
       queue.availableDoctorDays(await actor(header), doctorId),
     setPriority: async (header: string | undefined, appointmentId: string, priority: ApptPriority) =>

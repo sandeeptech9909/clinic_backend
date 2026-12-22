@@ -71,6 +71,8 @@ export const cardSchema = z.object({
   patientReplyAt: z.string().nullable().optional(),
   /** When they reached the clinic and when the doctor called them in, for the room timer. */
   arrivedAt: z.string().nullable().optional(),
+  /** Marked missed, then came: they stand in the line from this moment. */
+  cameBackAt: z.string().nullable().optional(),
   startedAt: z.string().nullable().optional(),
   /** Waiting list only: can the patient get WhatsApp, and when they were alerted / asked to come in. */
   hasWhatsApp: z.boolean().optional(),
@@ -115,6 +117,10 @@ export const queueResponseSchema = z.object({
   doctor: z.object({ id: z.string(), name: z.string() }),
   delayMinutes: z.number(),
   paused: pauseSchema.default(null),
+  /** What a walk-in joining now would wait, with the booked patients due before them counted. */
+  walkInWaitMinutes: z.number().optional(),
+  /** When a booked time next starts or runs out, so the desk refreshes then instead of polling. */
+  refreshInSeconds: z.number().nullable().optional(),
   nowServing: cardSchema.nullable(),
   waiting: z.array(cardSchema),
   done: z.array(cardSchema),
@@ -228,7 +234,7 @@ export const bookAppointmentBodySchema = z.object({
   birthDate: isoDateField.nullable().optional(),
   source: z.enum(["whatsapp", "walkin", "web"]).default("web"),
   consent: z.boolean().default(true),
-  timeSlot: z.null().optional(),
+  timeSlot: z.string().max(40).nullable().optional(),
   priority: z.enum(["normal", "high", "emergency"]).optional(),
   consultationFee: z.number().min(0).max(1_000_000).optional(),
   paymentStatus: z.enum(["paid", "pending", "free"]).optional(),
@@ -275,6 +281,8 @@ export const dashboardLaneSchema = z.object({
 
 export const dashboardOverviewResponseSchema = z.object({
   date: z.string(),
+  /** When a booked time next starts or runs out on any lane. */
+  refreshInSeconds: z.number().nullable().optional(),
   summary: z.object({
     waiting: z.number(),
     serving: z.number(),

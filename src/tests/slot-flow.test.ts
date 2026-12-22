@@ -3,9 +3,9 @@ import { after, before, beforeEach, describe, test } from "node:test";
 import { closeDatabase, collection, openDatabase, seedIfEmpty } from "../db/database.ts";
 import { findClinicBySlug, updateClinic } from "../repositories/clinic.repository.ts";
 import { listDoctors, replaceSchedules, setDoctorDuty } from "../repositories/doctor.repository.ts";
-import { getClinicTimeParts } from "../lib/dates.ts";
+import { addDays, getClinicTimeParts } from "../lib/dates.ts";
 import { createAuthService } from "../services/clinic/auth.service.ts";
-import { createBookingService } from "../services/clinic/booking.service.ts";
+import { createBookingService, slotStartMinutes } from "../services/clinic/booking.service.ts";
 import { createDoctorService } from "../services/clinic/doctor.service.ts";
 import { createQueueService } from "../services/clinic/queue.service.ts";
 import { createNotificationService } from "../services/whatsapp/notification.service.ts";
@@ -79,6 +79,44 @@ describe("appointments, walk-ins, late patients and a stopped clinic, end to end
     await queue.setStatus(owner, reserved.id, "in_consultation");
     await assert.rejects(queue.setStatus(owner, reserved.id, "arrived", "booked"), /already moved/);
     assert.equal((await queue.queue(owner, doctorId, today)).nowServing?.id, reserved.id);
+  });
+
+  test("a moved visit keeps the patient's no-WhatsApp choice and who referred them", async () => {
+    const phone = nextPhone();
+    const visit = await queue.walkIn(owner, { doctorId, firstName: "Quiet", lastName: "Walk", phone, age: 30, consent: false, paymentStatus: "pending" });
+    await collection("appointments").updateOne({ _id: visit.id } as never, { $set: { referredBy: { name: "Dr Rao", phone: null } } } as never);
+    const movedId = await booking.reschedule(clinicId, visit.id, addDays(today, 1), undefined, null, { byDesk: true });
+    const moved = (await collection("appointments").findOne({ _id: movedId } as never)) as unknown as { noWhatsApp?: boolean; referredBy?: { name: string } };
+    assert.equal(moved.noWhatsApp, true);
+    assert.equal(moved.referredBy?.name, "Dr Rao");
+    assert.equal(await collection("messages").countDocuments({ to: e164(phone) } as never), 0);
+  });
+
+  test("a doctor who leaves hands over the day: checked-in stays checked in, a later time stays later", async () => {
+    const other = (await listDoctors(clinicId)).find((row) => row.id !== doctorId && row.isActive)!;
+    await replaceSchedules(other.id, allDay);
+    await collection("appointments").updateMany({ doctorId: other.id, visitDate: today } as never, { $set: { status: "cancelled" } } as never);
+    const sitting = await walkIn("Sitting");
+    const quiet = await queue.walkIn(owner, { doctorId, firstName: "Quiet", lastName: "Walk", phone: nextPhone(), age: 30, consent: false, paymentStatus: "pending" });
+    const start = Math.ceil((now.minutes + 90) / 15) * 15;
+    const later = await appointment("Later", start);
+    const theirs = await queue.walkIn(owner, { doctorId: other.id, firstName: "Theirs", lastName: "Walk", phone: nextPhone(), age: 30, consent: true, paymentStatus: "pending" });
+    const came = ((await collection("appointments").findOne({ _id: sitting.id } as never)) as unknown as { arrivedAt: string }).arrivedAt;
+    await collection("messages").deleteMany({ to: { $in: [e164(later.phone)] } } as never);
+
+    assert.equal((await queue.handoffDay(owner, doctorId, other.id)).moved, 3);
+    const rows = (await collection("appointments").find({ doctorId: other.id, visitDate: today, status: { $ne: "cancelled" } } as never).toArray()) as unknown as Array<{ _id: string; patientId: string; status: string; priority: string; timeSlot: string | null; arrivedAt: string | null; noWhatsApp?: boolean }>;
+    const of = (patientId: string) => rows.find((row) => row.patientId === patientId)!;
+    assert.deepEqual([of(sitting.patientId).status, of(sitting.patientId).priority, of(sitting.patientId).arrivedAt], ["arrived", "high", came]);
+    assert.deepEqual([of(quiet.patientId).status, of(quiet.patientId).noWhatsApp], ["arrived", true]);
+    const moved = rows.find((row) => row.timeSlot)!;
+    assert.deepEqual([moved.status, moved.priority, moved.timeSlot], ["booked", "normal", slot(start)]);
+    // The patient who comes later is last, behind the new doctor's own waiting patient.
+    const order = (await queue.queue(owner, other.id, today)).waiting.map((row) => row.id);
+    assert.deepEqual(order.slice(-2), [theirs.id, moved._id]);
+    // Told the new doctor and time, not "go to the consultation room now".
+    assert.equal(await collection("messages").countDocuments({ to: e164(later.phone), template: /^chamber/ } as never), 0);
+    assert.equal(await collection("messages").countDocuments({ to: e164(later.phone), template: /^visit_booked/ } as never), 1);
   });
 
   test("simultaneous booking and walk-in for one patient leave one active token", async () => {
@@ -155,6 +193,136 @@ describe("appointments, walk-ins, late patients and a stopped clinic, end to end
     const waiting = await line();
     assert.deepEqual(waiting.map((card) => card.id), [walk.id, late.id], "the late patient waits behind the walk-in");
     assert.equal(waiting[1]!.slotState, "late");
+  });
+
+  const moveSlot = (id: string, start: number) => collection("appointments").updateOne({ _id: id } as never, { $set: { timeSlot: slot(start) } } as never);
+  const order = async () => (await line()).map((card) => card.id);
+
+  test("4b. a no-show's time goes to a walk-in; coming later, they join from when they arrive", async () => {
+    const missed = await appointment("Missed", now.minutes + 80);
+    await moveSlot(missed.id, now.minutes - 40);
+    const first = await walkIn("First");
+    assert.equal((await queue.nextPatient(owner, doctorId)).appointmentId, first.id, "the doctor never waits for a no-show");
+    const waiting = await walkIn("Waiting");
+    await queue.setStatus(owner, missed.id, "arrived");
+    const after = await walkIn("After");
+    assert.deepEqual(await order(), [waiting.id, missed.id, after.id]);
+  });
+
+  test("4c. a long visit before them never costs a patient their place", async () => {
+    const long = await appointment("Long", now.minutes + 60);
+    const next = await appointment("NextUp", now.minutes + 90);
+    await moveSlot(long.id, now.minutes - 50);
+    await moveSlot(next.id, now.minutes - 35);
+    const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+    await collection("appointments").updateOne({ _id: long.id } as never, { $set: { status: "in_consultation", arrivedAt: ago(55), startedAt: ago(45) } } as never);
+    const walk = await walkIn("Walk");
+    await queue.setStatus(owner, next.id, "arrived");
+    assert.deepEqual(await order(), [next.id, walk.id]);
+    assert.equal((await line())[0]!.slotState, "due");
+  });
+
+  test("4d. told the doctor is 45 minutes late, a patient keeps the time, also once the doctor catches up", async () => {
+    const appt = await appointment("Told", now.minutes + 80);
+    await moveSlot(appt.id, now.minutes - 35);
+    await queue.delay(owner, doctorId, 45);
+    const walk = await walkIn("Walk");
+    await queue.setStatus(owner, appt.id, "arrived");
+    assert.deepEqual(await order(), [appt.id, walk.id]);
+    await queue.delay(owner, doctorId, 0);
+    assert.deepEqual(await order(), [appt.id, walk.id]);
+  });
+
+  test("4e. sent back to the waiting room, a patient keeps the time they really came", async () => {
+    const appt = await appointment("Back", now.minutes + 10);
+    await queue.setStatus(owner, appt.id, "arrived");
+    const came = (await line())[0]!.arrivedAt;
+    await queue.setStatus(owner, appt.id, "in_consultation");
+    await queue.setStatus(owner, appt.id, "arrived");
+    assert.equal((await line())[0]!.arrivedAt, came);
+  });
+
+  test("4f. today's times start after the waiting line, and one time is never given twice", async () => {
+    const free = async () => (await booking.freeSlots(clinicId, doctorId, today)).filter((row) => row.free);
+    const empty = slotStartMinutes((await free())[0]!.slot)!;
+    for (const name of ["Aa", "Bb", "Cc", "Dd"]) await walkIn(name);
+    const wait = (await queue.queue(owner, doctorId, today)).walkInWaitMinutes;
+    assert.ok(wait > 10);
+    const first = (await free())[0]!.slot;
+    assert.ok(slotStartMinutes(first)! > empty, "a new booking cannot jump the waiting room");
+
+    const input = { doctorId, lastName: "Back", age: 30, consent: true, timeSlot: first };
+    const results = await Promise.allSettled([
+      queue.walkIn(owner, { ...input, firstName: "One", phone: nextPhone() }),
+      queue.bookAppointment(owner, { ...input, visitDate: today, firstName: "Two", phone: nextPhone() }),
+    ]);
+    assert.equal(results.filter((result) => result.status === "fulfilled").length, 1);
+    assert.ok(!(await free()).some((row) => row.slot === first));
+    const timed = (await line()).find((card) => card.timeSlot === first)!;
+    assert.equal(timed.status, "booked", "coming back later: not in the waiting room yet");
+    // Cancelled: the time is free again for the next patient.
+    await booking.cancel(clinicId, timed.id);
+    assert.ok((await free()).some((row) => row.slot === first));
+  });
+
+  test("4g. a late patient is given a new time today at the desk", async () => {
+    const late = await appointment("NewTime", now.minutes + 80);
+    await moveSlot(late.id, now.minutes - 40);
+    const pick = (await booking.freeSlots(clinicId, doctorId, today)).filter((row) => row.free).at(-1)!.slot;
+    const id = await booking.reschedule(clinicId, late.id, today, undefined, pick, { byDesk: true });
+    assert.deepEqual((await line()).map((card) => [card.id, card.timeSlot]), [[id, pick]]);
+  });
+
+  test("4h. marked missed, then they come: same number and payment, in line from when they arrive", async () => {
+    const paid = await queue.walkIn(owner, { doctorId, firstName: "Paid", lastName: "Walk", phone: nextPhone(), age: 30, consent: true, paymentStatus: "paid", paymentMode: "cash", consultationFee: 300 });
+    const second = await walkIn("Second");
+    const ids = async () => (await line()).map((row) => row.id);
+    const missedAgo = (minutes: number) => collection("appointments").updateOne({ _id: paid.id } as never, { $set: { completedAt: new Date(Date.now() - minutes * 60_000).toISOString() } } as never);
+
+    // Tapped by mistake: straight back to their own place.
+    await queue.setStatus(owner, paid.id, "no_show");
+    assert.deepEqual(await ids(), [second.id]);
+    await queue.setStatus(owner, paid.id, "arrived");
+    assert.deepEqual(await ids(), [paid.id, second.id]);
+
+    // Really missed, back 20 minutes later: after those already waiting, ahead of the next to come.
+    await queue.setStatus(owner, paid.id, "no_show");
+    await missedAgo(20);
+    await queue.setStatus(owner, paid.id, "arrived");
+    const third = await walkIn("Third");
+    assert.deepEqual(await ids(), [second.id, paid.id, third.id]);
+    const card = (await line()).find((row) => row.id === paid.id)!;
+    assert.deepEqual([card.tokenNo, card.paymentStatus, card.consultationFee], [paid.tokenNo, "paid", 300]);
+    assert.ok(card.cameBackAt);
+    const row = (await collection("appointments").findOne({ _id: paid.id } as never)) as unknown as { completedAt: string | null };
+    assert.equal(row.completedAt, null);
+
+    // The rest of the visit works as usual.
+    await queue.setStatus(owner, paid.id, "in_consultation");
+    await queue.setStatus(owner, paid.id, "done");
+    await assert.rejects(queue.setStatus(owner, paid.id, "arrived"), { statusCode: 400 });
+  });
+
+  test("4i. a missed patient with a time still to come keeps it; one refunded, re-added or from another day does not come back", async () => {
+    const missed = (id: string, set: Record<string, unknown> = {}) => collection("appointments").updateOne({ _id: id } as never, { $set: { status: "no_show", completedAt: new Date(Date.now() - 20 * 60_000).toISOString(), ...set } } as never);
+    const early = await appointment("Early", Math.ceil((now.minutes + 60) / 15) * 15);
+    await missed(early.id);
+    await queue.setStatus(owner, early.id, "arrived");
+    assert.equal((await line()).find((row) => row.id === early.id)!.slotState, "early");
+
+    const refunded = await walkIn("Refunded");
+    await missed(refunded.id, { refundOutsideAt: new Date().toISOString() });
+    await assert.rejects(queue.setStatus(owner, refunded.id, "arrived"), /refunded/);
+
+    const phone = nextPhone();
+    const first = await queue.walkIn(owner, { doctorId, firstName: "Twice", lastName: "Walk", phone, age: 30, consent: true, paymentStatus: "pending" });
+    await missed(first.id);
+    await queue.walkIn(owner, { doctorId, firstName: "Twice", lastName: "Walk", phone, age: 30, consent: true, paymentStatus: "pending" });
+    await assert.rejects(queue.setStatus(owner, first.id, "arrived"), /another open visit/);
+
+    const old = await walkIn("Old");
+    await missed(old.id, { visitDate: addDays(today, -1) });
+    await assert.rejects(queue.setStatus(owner, old.id, "arrived"), /another day/);
   });
 
   test("5. a late patient not checked in can still be called by the desk", async () => {

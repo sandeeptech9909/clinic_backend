@@ -151,6 +151,7 @@ export const settingsResponseSchema = staffSchema.extend({
       setupStep: z.enum(["clinic", "doctor"]).nullable().default(null),
       kind: z.enum(["clinic", "lab", "dental_lab"]).default("clinic"),
       allowDedicatedWhatsApp: z.boolean().default(false),
+      chatRepliesAllowed: z.boolean().default(false),
       allowTvDisplay: z.boolean().default(false),
       allowGoogleReview: z.boolean().default(false),
       allowDigitalRx: z.boolean().default(true),
