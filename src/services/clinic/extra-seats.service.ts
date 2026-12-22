@@ -20,7 +20,7 @@ export function seatKindsFor(kind: ClinicKind | null | undefined): Array<keyof S
  */
 export async function extrasForPlan(primary: ClinicRecord, plan: ClinicPlan): Promise<SeatCounts> {
   if ((primary.plan || "starter") === plan) return seatCounts(primary.extraSeats);
-  const use = await orgSeatUse(primary);
+  const use = await orgSeatUse(primary, { withFrozen: true });
   const included = planSeatsOnly({ ...primary, plan });
   return Object.fromEntries(
     KEYS.map((key) => [key, Math.max(0, use[key] - included[key] - (primary.bonusSeats?.[key] ?? 0))]),

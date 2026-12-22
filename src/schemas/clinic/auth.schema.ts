@@ -50,6 +50,10 @@ export const settingsResponseSchema = staffSchema.extend({
       maxDoctors: z.number().default(1),
       activeDoctorCount: z.number().default(1),
       isDowngradedExceeded: z.boolean().default(false),
+      /** Active doctors this branch may keep, after what the owner's other branches use. */
+      doctorSeatsHere: z.number().optional(),
+      /** Reception logins in use across the owner's branches. */
+      receptionInUse: z.number().optional(),
       whatsappChannelType: z.enum(["shared", "dedicated"]).default("shared"),
       whatsappOwnLineLive: z.boolean().default(false),
       whatsappPhoneNumberId: z.string().nullable().optional(),

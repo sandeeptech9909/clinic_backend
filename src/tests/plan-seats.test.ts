@@ -28,10 +28,10 @@ describe("plan seats and a doctor working alone", () => {
 
   const signIn = async (email: string, password: string) => auth.requireStaff(`Bearer ${(await auth.login(email, password)).token}`);
 
-  test("clinic plans: doctors / reception / branches 1-1-1, 4-2-2, 8-5-3; messages 500, 2,000, 5,000", () => {
+  test("clinic plans: doctors / reception / branches 2-1-1, 10-2-2, 20-5-3; messages 500, 2,000, 5,000", () => {
     assert.deepEqual(
       (["starter", "pro", "enterprise"] as const).map((plan) => [PLAN_LIMITS[plan].maxDoctors, PLAN_LIMITS[plan].maxReceptionists, PLAN_LIMITS[plan].maxBranches]),
-      [[1, 1, 1], [4, 2, 2], [8, 5, 3]],
+      [[2, 1, 1], [10, 2, 2], [20, 5, 3]],
     );
     assert.deepEqual((["starter", "pro", "enterprise"] as const).map((plan) => PLAN_LIMITS[plan].monthlyMessageCredits), [500, 2000, 5000]);
   });
@@ -98,14 +98,14 @@ describe("plan seats and a doctor working alone", () => {
     // The code's seats until someone saves others.
     assert.equal(planLimitsFor({ plan: "starter", kind: "clinic" }).maxReceptionists, 1);
     const saved = await pricing.update(admin, {
-      plans: { ...DEFAULT_PRICING.plans, starter: { ...DEFAULT_PRICING.plans.starter, reception: 2, doctors: 2 } },
+      plans: { ...DEFAULT_PRICING.plans, starter: { ...DEFAULT_PRICING.plans.starter, reception: 2, doctors: 3 } },
       labPlans: { ...DEFAULT_PRICING.labPlans!, pro: { ...DEFAULT_PRICING.labPlans!.pro, collectors: 7 } },
       packs: DEFAULT_PRICING.packs,
       marketingCredits: 7,
     });
     assert.equal(saved.plans.starter.reception, 2, "the admin sees what was saved");
     assert.equal(planLimitsFor({ plan: "starter", kind: "clinic" }).maxReceptionists, 2);
-    assert.equal(planLimitsFor({ plan: "starter", kind: "clinic" }).maxDoctors, 2);
+    assert.equal(planLimitsFor({ plan: "starter", kind: "clinic" }).maxDoctors, 3);
     assert.equal(planLimitsFor({ plan: "starter", kind: "lab" }).maxReceptionists, 1, "a lab keeps its own seats");
     assert.equal(planLimitsFor({ plan: "pro", kind: "lab" }).maxCollectors, 7);
     assert.equal(planLimitsFor({ plan: "pro", kind: "clinic" }).maxCollectors, PLAN_LIMITS.pro.maxCollectors);

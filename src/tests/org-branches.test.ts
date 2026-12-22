@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
-import { closeDatabase, openDatabase, seedIfEmpty } from "../db/database.ts";
+import { closeDatabase, collection, openDatabase, seedIfEmpty } from "../db/database.ts";
 import { PLAN_LIMITS, type StaffRecord } from "../domain.ts";
 import { enforceOrgBranchCap, syncOrgPlanFromPrimary } from "../lib/org-branches.ts";
 import { findClinicById, findClinicBySlug, updateClinic } from "../repositories/clinic.repository.ts";
 import { findStaffByEmail } from "../repositories/staff.repository.ts";
+import { applyPlanCompliance } from "../lib/plan-compliance.ts";
+import { insertDoctor, listDoctors } from "../repositories/doctor.repository.ts";
+import { createDoctorService } from "../services/clinic/doctor.service.ts";
 import { createAuthService } from "../services/clinic/auth.service.ts";
 import { createOrgService } from "../services/clinic/org.service.ts";
 
@@ -111,6 +114,39 @@ describe("Multi-branch same owner", () => {
     });
     await syncOrgPlanFromPrimary(primary.id);
     await enforceOrgBranchCap(primary.id);
+  });
+
+  test("a downgrade closes the extra branch, keeps the main clinic's doctors, and never locks the owner out", async () => {
+    const branches = (await org.listBranches({ ...owner, clinicId })).branches;
+    const branchId = branches.find((row) => !row.orgPrimary)!.id;
+    for (const name of ["Dr. West A", "Dr. West B"]) {
+      await insertDoctor({ id: `branch-${name}`, clinicId: branchId, name, specialty: null, avgConsultMinutes: 10 });
+    }
+    const active = async (id: string) => (await listDoctors(id)).filter((row) => row.isActive).length;
+    assert.deepEqual([await active(clinicId), await active(branchId)], [2, 2]);
+    await updateClinic(clinicId, { plan: "starter", subscriptionStatus: "active", planExpiresAt: null });
+    await applyPlanCompliance(clinicId);
+    assert.equal((await findClinicById(branchId))?.orgFrozen, true);
+    assert.equal(await active(clinicId), 2, "Starter's 2 seats are the main clinic's: a closed branch holds none");
+    const boss = { ...owner, clinicId };
+    const session = (await auth.settings(boss)).clinic!;
+    assert.deepEqual([session.activeDoctorCount, session.isDowngradedExceeded], [2, false]);
+
+    const setOverrides = (id: string, seatOverrides: { doctors: number } | null) => collection("clinics").updateOne({ _id: id } as never, { $set: { seatOverrides } });
+    // Two open branches sharing one seat: each can settle its own choice, so the popup always closes.
+    await updateClinic(clinicId, { plan: "pro" });
+    await syncOrgPlanFromPrimary(clinicId);
+    await enforceOrgBranchCap(clinicId);
+    for (const id of [clinicId, branchId]) await setOverrides(id, { doctors: 1 });
+    const doctors = createDoctorService({} as never);
+    for (const id of [clinicId, branchId]) {
+      const here = { ...owner, clinicId: id };
+      const before = (await auth.settings(here)).clinic!;
+      assert.deepEqual([before.isDowngradedExceeded, before.doctorSeatsHere], [true, 1]);
+      await doctors.enforcePlanSeats(here, [(await listDoctors(id))[0]!.id]);
+      assert.equal((await auth.settings(here)).clinic?.isDowngradedExceeded, false, "the popup closes");
+    }
+    for (const id of [clinicId, branchId]) await setOverrides(id, null);
   });
 
   test("Starter cannot create a branch", async () => {

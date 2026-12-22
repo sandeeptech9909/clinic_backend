@@ -6,7 +6,7 @@ import { addDays, kolkataToday } from "../lib/dates.ts";
 import { findClinicBySlug, insertClinic, updateClinic } from "../repositories/clinic.repository.ts";
 import { enqueueOutbound } from "../repositories/message.repository.ts";
 import { activeAppointmentsForPhone } from "../repositories/appointment.repository.ts";
-import { listDoctors, replaceSchedules } from "../repositories/doctor.repository.ts";
+import { insertDoctor, listDoctors, replaceSchedules } from "../repositories/doctor.repository.ts";
 import { createBookingService } from "../services/clinic/booking.service.ts";
 import { createBotService } from "../services/whatsapp/bot.service.ts";
 import { createVisitChangeService } from "../services/public/visit-change.service.ts";
@@ -645,6 +645,78 @@ describe("WhatsApp buttons against a database", () => {
     }
     assert.deepEqual(ids(await lastReply(phone)), ["kw:book", "kw:timings", "kw:fees", "kw:location", "kw:help", "kw:language"], "no rows about a visit they do not have");
     assert.match(await send("BOOK city-clinic"), /Which doctor/);
+  });
+
+  test("a clinic with 20 doctors: every doctor can be reached from the list, and a number works on any page", async () => {
+    const added: string[] = [];
+    for (let index = 1; index <= 20; index += 1) {
+      const id = `many-doctors-${index}`;
+      added.push(id);
+      await insertDoctor({ id, clinicId, name: `Dr. Zed ${String(index).padStart(2, "0")}`, specialty: "GP", avgConsultMinutes: 10 });
+      await replaceSchedules(id, [0, 1, 2, 3, 4, 5, 6].map((weekday) => ({ weekday, startTime: "00:00", endTime: "23:59", maxTokens: 100 })));
+    }
+    try {
+      const total = (await listDoctors(clinicId)).filter((doctor) => doctor.isActive && doctor.onDuty).length;
+      const phone = nextPhone();
+      const send = say(phone);
+      await send("BOOK city-clinic");
+      await send("english");
+      const seen = new Set<string>();
+      for (let page = 0; page < Math.ceil(total / 8); page += 1) {
+        const rows = ids(await lastReply(phone));
+        assert.ok(rows.length <= 10, "WhatsApp allows 10 rows");
+        assert.equal(rows.at(-1), "do:stop");
+        for (const row of rows.slice(0, -2)) seen.add(row);
+        await send(rows.at(-2)!);
+      }
+      assert.equal(seen.size, total, "every doctor was on a page");
+      assert.ok(ids(await lastReply(phone))[0]?.startsWith("1. "), "after the last page, the first again");
+      assert.match(await send(String(total)), /Dr\. Zed 20 is available/);
+    } finally {
+      await collection("doctors").deleteMany({ _id: { $in: added } } as never);
+    }
+  });
+
+  test("a doctor going off duty after the list was sent never turns the patient's tap into another doctor", async () => {
+    const added = ["duty-a", "duty-b", "duty-c"];
+    for (const [index, id] of added.entries()) {
+      await insertDoctor({ id, clinicId, name: `Dr. Aaduty ${["Ek", "Do", "Teen"][index]}`, specialty: "GP", avgConsultMinutes: 10 });
+      await replaceSchedules(id, [0, 1, 2, 3, 4, 5, 6].map((weekday) => ({ weekday, startTime: "00:00", endTime: "23:59", maxTokens: 100 })));
+    }
+    try {
+      const phone = nextPhone();
+      const send = say(phone);
+      await send("BOOK city-clinic");
+      await send("english");
+      const rows = ids(await lastReply(phone));
+      const teen = rows.find((row) => row.endsWith("Dr. Aaduty Teen"))!;
+      const number = teen.split(".")[0]!;
+      // The doctor above them leaves the list: every number below moves up by one.
+      await collection("doctors").updateOne({ _id: "duty-a" } as never, { $set: { onDuty: false } } as never);
+      assert.match(await send(number), /Dr\. Aaduty Teen is available/, "a typed number means the list the patient saw");
+      await send("BOOK city-clinic");
+      assert.match(await send(teen), /Dr\. Aaduty Teen is available/, "a tap on the older list means the name on it");
+      // The chosen doctor is the one who left: say so and show who can be booked.
+      await send("BOOK city-clinic");
+      await collection("doctors").updateOne({ _id: "duty-c" } as never, { $set: { onDuty: false } } as never);
+      const gone = await send(teen);
+      assert.match(gone, /Dr\. Aaduty Teen is not taking bookings right now/);
+      assert.match(gone, /Which doctor/);
+    } finally {
+      await collection("doctors").deleteMany({ _id: { $in: added } } as never);
+    }
+  });
+
+  test("a chat left open on the doctor list from before this release still books", async () => {
+    const phone = nextPhone();
+    const send = say(phone);
+    await send("BOOK city-clinic");
+    await send("english");
+    const row = ids(await lastReply(phone)).find((id) => /^1\. /.test(id))!;
+    // Chats saved by the previous version carry no list of the doctors shown.
+    const changed = await collection("conversations").updateMany({ "context.doctorOptions": { $exists: true } } as never, { $unset: { "context.doctorOptions": "" } } as never);
+    assert.ok(changed.modifiedCount > 0, "the chat was on the doctor list");
+    assert.ok((await send("1")).includes(`${row.replace(/^1\. /, "")} is available`));
   });
 
   test("a booking understands how patients write, shows the details before consent, and goes back", async () => {

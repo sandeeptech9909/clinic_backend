@@ -161,7 +161,7 @@ export type PlanLimits = {
   allowDeskCard: boolean;
   allowPrioritySupport: boolean;
   allowStaffInbox: boolean;
-  /** Extra front-desk logins. Starter stays owner plus one doctor. */
+  /** Extra front-desk logins. Every plan but Solo has them. */
   allowReceptionistLogins: boolean;
   /**
    * Pro and Enterprise: setting up the clinic's own WhatsApp Business number (its name on every chat).
@@ -266,13 +266,14 @@ export const PLAN_LIMITS: Record<ClinicPlan, PlanLimits> = {
   },
   starter: {
     label: "Starter",
-    maxDoctors: 1,
+    maxDoctors: 2,
     monthlyMessageCredits: 500,
     allowDedicatedWhatsApp: false,
     allowTvDisplay: false,
     allowGoogleReview: false,
     allowDigitalRx: true,
-    allowDeskUpi: false,
+    // UPI is on every plan: Solo has it, so the bigger plan must too.
+    allowDeskUpi: true,
     allowDeskCard: false,
     allowPrioritySupport: false,
     allowStaffInbox: false,
@@ -289,7 +290,7 @@ export const PLAN_LIMITS: Record<ClinicPlan, PlanLimits> = {
   },
   pro: {
     label: "Pro",
-    maxDoctors: 4,
+    maxDoctors: 10,
     monthlyMessageCredits: 2000,
     allowDedicatedWhatsApp: true,
     allowTvDisplay: true,
@@ -314,7 +315,7 @@ export const PLAN_LIMITS: Record<ClinicPlan, PlanLimits> = {
   },
   enterprise: {
     label: "Enterprise",
-    maxDoctors: 8,
+    maxDoctors: 20,
     monthlyMessageCredits: 5000,
     allowDedicatedWhatsApp: true,
     allowTvDisplay: true,

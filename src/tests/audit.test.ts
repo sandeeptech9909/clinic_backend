@@ -707,10 +707,13 @@ describe("services against a real database", () => {
     const billing = createBillingService();
     await updateClinic(clinicId, { plan: "starter", subscriptionStatus: "active", planRequest: null });
     const appt = await book(mehtaId, "Pay Gate Patient");
+    // Starter takes cash and UPI; card records start on Pro.
     await assert.rejects(
-      queue.setPayment(owner, appt.id, { paymentStatus: "paid", paymentMode: "upi" }),
+      queue.setPayment(owner, appt.id, { paymentStatus: "paid", paymentMode: "card" }),
       { statusCode: 403 },
     );
+    assert.equal((await auth.settings(owner)).clinic?.allowDeskUpi, true);
+    assert.equal((await queue.setPayment(owner, appt.id, { paymentStatus: "paid", paymentMode: "upi" })).ok, true);
     const cash = await queue.setPayment(owner, appt.id, { paymentStatus: "paid", paymentMode: "cash" });
     assert.equal(cash.ok, true);
     await assert.rejects(billing.subscribe(owner, "pro"), { statusCode: 403 });

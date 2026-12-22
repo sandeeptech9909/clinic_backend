@@ -1,5 +1,5 @@
 import { cachedRead } from "../../lib/sync-cache.ts";
-import { assertSeatFree, orgSeatUse } from "../../lib/seat-use.ts";
+import { assertSeatFree, doctorSeatsHere, orgSeatUse } from "../../lib/seat-use.ts";
 import { transaction } from "../../db/database.ts";
 import { type StaffRecord, planLimitsFor } from "../../domain.ts";
 import { clinicOf } from "../../lib/access.ts";
@@ -187,9 +187,7 @@ export function createDoctorService(notifications: NotificationService) {
       const doctors = await listDoctors(clinicId);
       const uniqueIds = [...new Set(keepActiveIds.map((id) => id.trim()).filter(Boolean))];
       // Seats are shared by all branches: what the other branches use is not free here.
-      const use = clinic ? await orgSeatUse(clinic) : null;
-      const otherBranches = use ? use.doctors - (use.byClinic.get(clinicId)?.doctors ?? 0) : 0;
-      const seatsHere = Math.max(0, limits.maxDoctors - otherBranches);
+      const seatsHere = clinic ? doctorSeatsHere(limits, await orgSeatUse(clinic), clinicId) : limits.maxDoctors;
 
       if (uniqueIds.length === 0) {
         throw new AppError(400, "Select at least one doctor to keep active.");

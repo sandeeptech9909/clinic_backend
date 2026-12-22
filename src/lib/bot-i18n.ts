@@ -11,8 +11,12 @@ type Messages = {
   dayPrompt: (doctor: string) => string;
   noDays: (doctor: string) => string;
   dayNotOpen: string;
+  /** The doctor the patient chose stopped taking bookings after the list was sent. */
+  doctorNotNow: (doctor: string) => string;
   /** How to type a date, shown under every day list. */
   dateHint: string;
+  /** A list row that shows the next doctors, when a clinic has more than one list holds. */
+  moreDoctors: string;
   /** A list row that leaves a booking half-way. */
   stopBooking: string;
   /** A list row that leaves a date change with the visit where it was. */
@@ -151,8 +155,10 @@ const messages: Record<BotLanguage, Messages> = {
     chooseDoctor: "*Book a visit*\n\nWhich doctor would you like to see?",
     dayPrompt: (doctor) => `*Choose a day*\n\n${doctor} is available on these days. Tap a day below.`,
     noDays: (doctor) => `${doctor} has no open day coming up right now.\n\nReply *MENU* to start again.`,
+    doctorNotNow: (doctor) => `${doctor} is not taking bookings right now. Please choose another doctor.`,
     dayNotOpen: "That day is not open for booking. Please choose another day.",
     dateHint: "Or type a date, like *20/11*, *20 Nov*, *today* or *tomorrow*.",
+    moreDoctors: "➜ More doctors",
     stopBooking: "✖ Stop booking",
     keepDate: "✖ Keep current date",
     bookingStopped: "OK, the booking is stopped. Nothing was saved.",
@@ -289,8 +295,10 @@ const messages: Record<BotLanguage, Messages> = {
     chooseDoctor: "*विज़िट बुक करें*\n\nआप किस डॉक्टर से मिलना चाहते हैं?",
     dayPrompt: (doctor) => `*दिन चुनें*\n\n${doctor} इन दिनों उपलब्ध हैं। नीचे दिन पर टैप करें।`,
     noDays: (doctor) => `${doctor} अभी किसी आने वाले दिन उपलब्ध नहीं हैं।\n\nदोबारा शुरू करने के लिए *MENU* भेजें।`,
+    doctorNotNow: (doctor) => `${doctor} अभी बुकिंग नहीं ले रहे हैं। कृपया दूसरा डॉक्टर चुनें।`,
     dayNotOpen: "उस दिन बुकिंग उपलब्ध नहीं है। कृपया दूसरा दिन चुनें।",
     dateHint: "या तारीख लिखें, जैसे *20/11*, *20 Nov*, *आज* या *कल*।",
+    moreDoctors: "➜ और डॉक्टर",
     stopBooking: "✖ बुकिंग रोकें",
     keepDate: "✖ पुरानी तारीख रखें",
     bookingStopped: "ठीक है, बुकिंग रोक दी गई। कुछ भी सेव नहीं हुआ।",

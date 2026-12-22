@@ -22,6 +22,16 @@ export type PlanComplianceResult = {
  * Used on admin plan change and after owner seat selection.
  */
 export async function applyPlanCompliance(clinicId: string): Promise<PlanComplianceResult> {
+  // Same-owner branches first: pull the plan FROM the primary onto its branches, then freeze those over
+  // maxBranches. A closed branch's doctors hold no seat, so seats are counted only after this.
+  try {
+    const { syncOrgPlanFromPrimary, enforceOrgBranchCap } = await import("./org-branches.ts");
+    await syncOrgPlanFromPrimary(clinicId);
+    await enforceOrgBranchCap(clinicId);
+  } catch (error) {
+    console.error("[PLAN] Could not sync the owner's branches:", error);
+  }
+
   const clinic = await findClinicById(clinicId);
   if (!clinic) {
     return {
@@ -83,10 +93,8 @@ export async function applyPlanCompliance(clinicId: string): Promise<PlanComplia
 
   // Downgrade: keep the first N active seats (by name), deactivate the rest so booking limits apply.
   // Seats are shared by all branches, so what the other branches use is not free here.
-  const { orgSeatUse } = await import("./seat-use.ts");
-  const use = await orgSeatUse(clinic);
-  // A branch always keeps at least one doctor, so it can still see its patients.
-  const seatsHere = Math.max(1, limits.maxDoctors - (use.doctors - (use.byClinic.get(clinicId)?.doctors ?? activeDoctors)));
+  const { doctorSeatsHere, orgSeatUse } = await import("./seat-use.ts");
+  const seatsHere = doctorSeatsHere(limits, await orgSeatUse(clinic), clinicId);
   if (activeDoctors > seatsHere) {
     const keepActiveIds = doctors
       .filter((d) => d.isActive)
@@ -101,15 +109,6 @@ export async function applyPlanCompliance(clinicId: string): Promise<PlanComplia
 
   if (Object.keys(clinicPatch).length > 0) {
     await updateClinic(clinicId, clinicPatch);
-  }
-
-  // Same-owner branches: always pull plan FROM primary onto siblings, then freeze extras over maxBranches.
-  try {
-    const { syncOrgPlanFromPrimary, enforceOrgBranchCap } = await import("./org-branches.ts");
-    await syncOrgPlanFromPrimary(clinicId);
-    await enforceOrgBranchCap(clinicId);
-  } catch {
-    // Branch sync must not undo doctor/WhatsApp compliance already applied.
   }
 
   return {

@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import { closeDatabase, collection, openDatabase, seedIfEmpty } from "../db/database.ts";
-import { PLAN_LIMITS, PLAN_PRICES } from "../domain.ts";
+import { PLAN_LIMITS, PLAN_PRICES, planLimitsFor } from "../domain.ts";
+import { assertSeatFree } from "../lib/seat-use.ts";
 import { kolkataToday } from "../lib/dates.ts";
 import { findAppointment } from "../repositories/appointment.repository.ts";
 import { findClinicBySlug } from "../repositories/clinic.repository.ts";
@@ -97,6 +98,13 @@ describe("solo doctor: one login, the line runs itself", () => {
     assert.equal(PLAN_LIMITS.solo.maxReceptionists, 0);
     assert.equal(PLAN_LIMITS.solo.allowReceptionistLogins, false);
     assert.ok(PLAN_PRICES.solo.INR < PLAN_PRICES.starter.INR);
+    // The dearer plan never has less: whatever Solo switches on, Starter has too.
+    for (const [key, value] of Object.entries(PLAN_LIMITS.solo)) {
+      if (value === true) assert.equal(PLAN_LIMITS.starter[key as keyof typeof PLAN_LIMITS.starter], true, key);
+    }
+    assert.equal(PLAN_LIMITS.starter.maxDoctors, 2, "Starter takes a second doctor");
+    assert.ok(PLAN_LIMITS.starter.maxReceptionists > PLAN_LIMITS.solo.maxReceptionists);
+    assert.ok(PLAN_LIMITS.starter.monthlyMessageCredits > PLAN_LIMITS.solo.monthlyMessageCredits);
   });
 
   test("a one-person clinic can ask for Solo, then grow back to Starter", async () => {
@@ -110,6 +118,18 @@ describe("solo doctor: one login, the line runs itself", () => {
     await collection("staff").updateOne({ clinicId, role: "receptionist" } as never, { $set: { deletedAt: null } });
     await assert.rejects(auth.requestPlanChange(await owner(), "solo"), /Remove the other logins in Team/);
     await collection("staff").updateOne({ clinicId, role: "receptionist" } as never, { $set: { deletedAt: new Date().toISOString() } });
+  });
+
+  test("a full plan says only what the clinic can do: Solo moves up, a trial pays first, others pay the live price", async () => {
+    const before = await findClinicBySlug("city-clinic");
+    const seats = planLimitsFor(before).maxDoctors;
+    const full = (plan: "solo" | "starter", subscriptionStatus: "active" | "trialing") =>
+      collection("clinics").updateOne({ _id: clinicId } as never, { $set: { plan, subscriptionStatus } }).then(() => assertSeatFree(clinicId, "doctors", 50));
+    await assert.rejects(full("solo", "active"), (error: Error) => /Move to Starter or Pro/.test(error.message) && !/Extra seats/.test(error.message));
+    await assert.rejects(full("starter", "trialing"), /once the plan is paid for/);
+    await assert.rejects(full("starter", "active"), /Add one more for ₹599\/month/);
+    await collection("clinics").updateOne({ _id: clinicId } as never, { $set: { plan: before!.plan, subscriptionStatus: before!.subscriptionStatus } });
+    assert.equal(planLimitsFor(await findClinicBySlug("city-clinic")).maxDoctors, seats);
   });
 
   test("on the Solo plan, reception is a plan change, not an extra login", async () => {

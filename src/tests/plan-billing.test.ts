@@ -59,23 +59,23 @@ describe("plans: seats across branches, extra seats, Custom, and the Meta balanc
     const branchId = made.branch.id;
     const use = await orgSeatUse({ id: clinicId, orgId: clinicId });
     const limits = planLimitsFor(await findClinicById(clinicId));
-    assert.equal(limits.maxDoctors, 4);
+    assert.equal(limits.maxDoctors, 10);
     // Fill the doctor seats from the branch, then one more is refused there and at the main clinic.
     for (let index = use.doctors; index < limits.maxDoctors; index += 1) {
       await adminClinic.createDoctor(admin, branchId, { name: `Dr Branch ${index}`, specialty: "GP", avgConsultMinutes: 10 });
     }
-    assert.equal((await orgSeatUse({ id: branchId, orgId: clinicId })).doctors, 4, "both branches together");
+    assert.equal((await orgSeatUse({ id: branchId, orgId: clinicId })).doctors, 10, "both branches together");
     await assert.rejects(
-      adminClinic.createDoctor(admin, clinicId, { name: "Dr Five", specialty: "GP", avgConsultMinutes: 10 }),
-      /includes 4 doctors across all branches, and 4 are in use.*₹599\/month/,
+      adminClinic.createDoctor(admin, clinicId, { name: "Dr Eleven", specialty: "GP", avgConsultMinutes: 10 }),
+      /includes 10 doctors across all branches, and 10 are in use.*₹599\/month/,
     );
-    await assert.rejects(adminClinic.createDoctor(admin, branchId, { name: "Dr Five", specialty: "GP", avgConsultMinutes: 10 }), /4 are in use/);
-    // One bought doctor seat: the branch reads it too, and the fifth doctor fits.
+    await assert.rejects(adminClinic.createDoctor(admin, branchId, { name: "Dr Eleven", specialty: "GP", avgConsultMinutes: 10 }), /10 are in use/);
+    // One bought doctor seat: the branch reads it too, and the eleventh doctor fits.
     await setClinicSeats(clinicId, { extraSeats: { ...NO_SEATS, doctors: 1 } });
     const { syncOrgPlanFromPrimary } = await import("../lib/org-branches.ts");
     await syncOrgPlanFromPrimary(clinicId);
-    assert.equal(planLimitsFor(await findClinicById(branchId)).maxDoctors, 5);
-    await adminClinic.createDoctor(admin, branchId, { name: "Dr Five", specialty: "GP", avgConsultMinutes: 10 });
+    assert.equal(planLimitsFor(await findClinicById(branchId)).maxDoctors, 11);
+    await adminClinic.createDoctor(admin, branchId, { name: "Dr Eleven", specialty: "GP", avgConsultMinutes: 10 });
     // Reception is shared the same way: Pro has 2 across both branches.
     const reception = (await orgSeatUse({ id: clinicId, orgId: clinicId })).reception;
     for (let index = reception; index < 2; index += 1) {
@@ -90,11 +90,11 @@ describe("plans: seats across branches, extra seats, Custom, and the Meta balanc
   test("renewal costs the plan plus bought seats; a plan change keeps everyone working", async () => {
     const primary = (await findClinicById(clinicId))!;
     assert.deepEqual(await extrasForPlan(primary, "pro"), { ...NO_SEATS, doctors: 1 }, "same plan: what was bought");
-    // Enterprise includes 8 doctors and 5 reception: nothing extra needed.
+    // Enterprise includes 20 doctors and 5 reception: nothing extra needed.
     assert.deepEqual(await extrasForPlan(primary, "enterprise"), NO_SEATS);
     // Starter would need extra seats for the doctors, reception and branch in use.
     const toStarter = await extrasForPlan(primary, "starter");
-    assert.equal(toStarter.doctors, 4);
+    assert.equal(toStarter.doctors, 9);
     assert.equal(toStarter.branches, 1);
 
     const summary = await seatSummary(primary);
@@ -111,8 +111,8 @@ describe("plans: seats across branches, extra seats, Custom, and the Meta balanc
     const half = await quoteSeatChange((await findClinicById(clinicId))!, { doctors: 2 });
     assert.ok(half.payNow >= 299 && half.payNow <= 320, `about half a month of one doctor seat (₹${half.payNow})`);
     assert.deepEqual(half.added, { ...NO_SEATS, doctors: 1 });
-    // Taking away the seat the fifth doctor uses is refused.
-    await assert.rejects(quoteSeatChange(primary, { doctors: 0 }), /5 doctors are in use/);
+    // Taking away the seat the eleventh doctor uses is refused.
+    await assert.rejects(quoteSeatChange(primary, { doctors: 0 }), /11 doctors are in use/);
     await assert.rejects(quoteSeatChange(primary, { collectors: 1 }), /Collector seats are for labs/);
     // During the free trial the plan's seats apply.
     await updateClinic(clinicId, { subscriptionStatus: "trialing" });
@@ -164,18 +164,18 @@ describe("plans: seats across branches, extra seats, Custom, and the Meta balanc
   test("when plans get fewer seats, people already working keep them free", async () => {
     await setClinicSeats(clinicId, { extraSeats: NO_SEATS, bonusSeats: NO_SEATS });
     const use = await orgSeatUse({ id: clinicId, orgId: clinicId });
-    assert.ok(use.doctors > 4);
+    assert.ok(use.doctors > 10);
     await keepSeatsInUse();
     const clinic = (await findClinicById(clinicId))!;
-    assert.equal(clinic.bonusSeats.doctors, use.doctors - 4, "the difference, free");
+    assert.equal(clinic.bonusSeats.doctors, use.doctors - 10, "the difference, free");
     assert.equal(planLimitsFor(clinic).maxDoctors, use.doctors);
     assert.equal(await planPriceWithSeats("pro", 1, "clinic", clinic.extraSeats), 4499, "and nothing more to pay");
     // Running again gives nothing more.
     await keepSeatsInUse();
-    assert.equal((await findClinicById(clinicId))!.bonusSeats.doctors, use.doctors - 4);
+    assert.equal((await findClinicById(clinicId))!.bonusSeats.doctors, use.doctors - 10);
     // The free seats reach the branch too.
     const branch = (await collection<{ _id: string; orgPrimary?: boolean }>("clinics").findOne({ orgId: clinicId, orgPrimary: false } as never))!;
-    assert.equal((await findClinicById(branch._id))!.bonusSeats.doctors, use.doctors - 4);
+    assert.equal((await findClinicById(branch._id))!.bonusSeats.doctors, use.doctors - 10);
   });
 
   test("Admin sets bought and free seats for one clinic and sees what it pays (Custom)", async () => {

@@ -775,7 +775,10 @@ function languageChoice(lang: BotLanguage): BotReply {
   };
 }
 
-async function bookingStart(clinic: ClinicRecord, phone: string, booking: BookingService, lang: BotLanguage, extra: Context = {}): Promise<BotReply> {
+/** WhatsApp shows 10 rows in a list; one is "Stop booking". A clinic with more doctors gets pages. */
+const DOCTOR_ROWS = 9;
+
+async function bookingStart(clinic: ClinicRecord, phone: string, booking: BookingService, lang: BotLanguage, extra: Context = {}, from = 0): Promise<BotReply> {
   const t = botText(lang);
   // A lab's patients choose tests, home or lab collection and a time, which fits the booking page.
   if (clinic.kind === "lab") {
@@ -791,10 +794,20 @@ async function bookingStart(clinic: ClinicRecord, phone: string, booking: Bookin
     const link = bookingPage(clinic, phone, { doctor: doctor.id });
     return askForDay(booking, clinic, phone, { ...extra, doctorId: doctor.id }, doctor.name, lang, `${t.dayPrompt(doctor.name)}\n\n${t.pickTimeOnline(link)}`);
   }
-  await saveConversation({ clinicId: clinic.id, phoneE164: phone, state: "CHOOSE_DOCTOR", context: { ...extra } });
+  await saveConversation({ clinicId: clinic.id, phoneE164: phone, state: "CHOOSE_DOCTOR", context: { ...extra, doctorOptions: doctors.map((row) => row.id).join(",") } });
+  // The numbers run on across pages, so "12" typed on any page is still doctor 12.
+  const rows = numbered(doctors.map((row) => row.name));
+  const paged = rows.length > DOCTOR_ROWS;
+  const size = paged ? DOCTOR_ROWS - 1 : DOCTOR_ROWS;
+  const start = from < rows.length ? from : 0;
+  const next = start + size < rows.length ? start + size : 0;
   return {
     prompt: `${t.chooseDoctor}\n\n${t.pickTimeOnline(page)}`,
-    options: [...numbered(doctors.map((row) => row.name)).slice(0, 9), { id: "do:stop", title: t.stopBooking }],
+    options: [
+      ...rows.slice(start, start + size),
+      ...(paged ? [{ id: `do:doctors:${next}`, title: t.moreDoctors }] : []),
+      { id: "do:stop", title: t.stopBooking },
+    ],
     button: t.chooseButton,
     footer: t.footer,
   };
@@ -859,13 +872,31 @@ function doctorByName<T extends { name: string }>(doctors: T[], text: string): T
 
 async function chooseDoctor(booking: BookingService, clinic: ClinicRecord, phone: string, text: string, context: Context, lang: BotLanguage): Promise<BotReply> {
   const doctors = await bookableDoctors(clinic);
-  const doctor = doctors[(parseChoice(text) ?? 0) - 1] ?? doctorByName(doctors, text);
+  // The numbers are those of the list the patient saw: a doctor going off duty since then must not
+  // turn "3" into someone else. A tapped row also carries the name, which may be from an older list.
+  const { doctorOptions, ...rest } = context;
+  const shown = (doctorOptions ?? "").split(",").filter(Boolean);
+  const choice = parseChoice(text);
+  const everyone = await listDoctors(clinic.id);
+  const numberedId = choice === null ? undefined : (shown.length ? shown : doctors.map((row) => row.id))[choice - 1];
+  const byNumber = everyone.find((row) => row.id === numberedId);
+  const tapped = text.trim().replace(/^\d{1,2}\.\s+/, "");
+  const chosen =
+    choice !== null && tapped !== text.trim() && byNumber?.name.trim() !== tapped
+      ? (doctors.find((row) => row.name.trim() === tapped) ?? everyone.find((row) => row.name.trim() === tapped) ?? byNumber)
+      : (byNumber ?? doctorByName(doctors, text));
+  const doctor = doctors.find((row) => row.id === chosen?.id);
+  if (chosen && !doctor) {
+    const again = await bookingStart(clinic, phone, booking, lang, rest);
+    const gone = botText(lang).doctorNotNow(chosen.name);
+    return typeof again === "string" ? `${gone}\n\n${again}` : { ...again, prompt: `${gone}\n\n${again.prompt}` };
+  }
   if (!doctor) {
     // The list again, with its buttons, instead of asking for a number they would have to scroll up for.
-    const again = await bookingStart(clinic, phone, booking, lang, context);
+    const again = await bookingStart(clinic, phone, booking, lang, rest);
     return typeof again === "string" ? again : { ...again, prompt: `${botText(lang).notUnderstood}\n\n${again.prompt}` };
   }
-  return askForDay(booking, clinic, phone, { ...context, doctorId: doctor.id }, doctor.name, lang, botText(lang).dayPrompt(doctor.name));
+  return askForDay(booking, clinic, phone, { ...rest, doctorId: doctor.id }, doctor.name, lang, botText(lang).dayPrompt(doctor.name));
 }
 
 async function chooseDay(booking: BookingService, clinic: ClinicRecord, phone: string, text: string, context: Context, lang: BotLanguage): Promise<BotReply> {
@@ -1521,6 +1552,12 @@ async function doAction(booking: BookingService, clinic: ClinicRecord, phone: st
   if (action === "cancel") return confirmCancelFor(clinic, phone, visitId, lang);
   if (action === "cancelyes") return cancelVisitById(booking, clinic, phone, visitId, lang);
   if (action === "stop") return stopFlow(clinic, phone, lang);
+  if (action === "doctors") {
+    // What the booking already knows (such as "at the clinic now") stays with it.
+    const open = await freshConversation(clinic.id, phone);
+    const context = open?.state === "CHOOSE_DOCTOR" ? open.context ?? {} : {};
+    return bookingStart(clinic, phone, booking, lang, context, Number(visitId) || 0);
+  }
   if (action === "keep") {
     const open = await freshConversation(clinic.id, phone);
     await saveConversation({ clinicId: clinic.id, phoneE164: phone, state: "START", context: {} });

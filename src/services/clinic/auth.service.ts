@@ -5,7 +5,7 @@ import { signupPhoneRequired, signupPhoneVerified } from "./signup-phone.service
 import { emailProblem, isGoogleMapsLink, nameProblem } from "../../lib/signup-checks.ts";
 import { cleanCareTools, effectiveCareTools, recommendedCareTools } from "../../lib/care-tools.ts";
 import { cachedLogin, forgetCachedLogins, rememberLogin } from "../../lib/login-cache.ts";
-import { orgSeatUse } from "../../lib/seat-use.ts";
+import { doctorSeatsHere, orgSeatUse } from "../../lib/seat-use.ts";
 import { createHmac, randomUUID } from "node:crypto";
 import { safeEqual } from "../../lib/crypto.ts";
 import { currentPricing, plansFor } from "../pricing/pricing.service.ts";
@@ -802,11 +802,14 @@ export function createAuthService(secret: string) {
       const rawDoctors = await listDoctors(clinic.id);
       // A lab's collection counters are not doctor seats.
       // Doctor seats are shared by every branch of the owner.
-      const activeDoctorCount = (await orgSeatUse(clinic)).doctors;
+      const seatUse = await orgSeatUse(clinic);
+      const activeDoctorCount = seatUse.doctors;
       const limits = planLimitsFor(clinic);
       const pricing = await currentPricing();
       const maxDoctors = limits.maxDoctors;
-      const isDowngradedExceeded = activeDoctorCount > maxDoctors;
+      // Asked per branch, so choosing here always settles it: the other branches choose their own.
+      const seatsHere = doctorSeatsHere(limits, seatUse, clinic.id);
+      const isDowngradedExceeded = (seatUse.byClinic.get(clinic.id)?.doctors ?? 0) > seatsHere;
       // A clinic cannot take a booking without its address, its hours, and a doctor. Asked once, in
       // that order, before the desk opens. A clinic that already has a doctor is never sent back.
       const locationDone = Boolean(clinic.addressLine && clinic.city && clinic.state && clinic.pincode);
@@ -840,6 +843,8 @@ export function createAuthService(secret: string) {
           statusReason: clinic.statusReason ?? null,
           maxDoctors,
           activeDoctorCount,
+          doctorSeatsHere: seatsHere,
+          receptionInUse: seatUse.reception,
           isDowngradedExceeded,
           logoUrl: clinic.logoUrl ?? null,
           bannerUrl: clinic.bannerUrl ?? null,
