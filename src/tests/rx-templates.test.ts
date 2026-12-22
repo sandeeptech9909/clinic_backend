@@ -159,4 +159,32 @@ describe("prescription templates and repeat last Rx", () => {
     assert.equal(help.running[0]!.item.pattern, "1-0-0", "comes back with its dose, ready to continue");
     assert.equal(help.usualFollowUpDays, 5, "the follow-up this doctor gives most");
   });
+
+  test("a prescription keeps its group and the ready one it came from; an older desk does not clear them", async () => {
+    const made = await rx.create(doctor, { ...fever, name: "Skin rash", group: "skin", fromReady: "ready-allergy" });
+    assert.equal(made.group, "skin");
+    assert.equal(made.fromReady, "ready-allergy");
+    const later = await rx.update(doctor, made.id, { ...fever, name: "Skin rash 2" });
+    assert.equal(later.group, "skin");
+    assert.equal(later.fromReady, "ready-allergy");
+    assert.equal((await rx.update(doctor, made.id, { ...fever, name: "Skin rash 2", group: "general" })).group, "general");
+    await rx.remove(doctor, made.id);
+  });
+
+  test("a ready prescription is taken off by a doctor for themselves, by the owner for all, and comes back", async () => {
+    const seen = async (staff: StaffRecord, doctorId?: string) => (await rx.list(staff, doctorId)).hiddenReady;
+    await assert.rejects(rx.hideReady(desk, "ready-fever", { hidden: true }), { statusCode: 403 });
+    await rx.hideReady(doctor, "ready-fever", { hidden: true, doctorId: otherDoctorId });
+    await rx.hideReady(doctor, "ready-fever", { hidden: true });
+    assert.deepEqual(await seen(doctor), [{ id: "ready-fever", doctorId: doctor.doctorId }], "once, and only for that doctor");
+    assert.deepEqual(await seen(owner, otherDoctorId), []);
+    await rx.hideReady(owner, "ready-cold", { hidden: true });
+    assert.deepEqual(await seen(owner, otherDoctorId), [{ id: "ready-cold", doctorId: null }]);
+    await rx.hideReady(doctor, "ready-cold", { hidden: false });
+    assert.equal((await seen(doctor)).length, 2, "a doctor cannot undo the owner's choice");
+    await rx.hideReady(owner, "ready-cold", { hidden: false });
+    await rx.hideReady(doctor, "ready-fever", { hidden: false });
+    assert.deepEqual(await seen(doctor), []);
+    await assert.rejects(rx.hideReady(owner, "ready-cold", { hidden: true, doctorId: "nobody" }), { statusCode: 404 });
+  });
 });

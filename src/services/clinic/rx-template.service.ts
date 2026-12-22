@@ -19,7 +19,9 @@ import {
   frequentMedicines,
   insertRxTemplate,
   lastPrescriptionBefore,
+  listHiddenReady,
   listRxTemplates,
+  setReadyHidden,
   updateRxTemplate,
   usualFollowUpDays,
   type RxTemplateRecord,
@@ -32,6 +34,8 @@ export type RxTemplateInput = {
   advice?: string | null;
   followUpDays?: number | null;
   medicines: PrescriptionItem[];
+  group?: string | null;
+  fromReady?: string | null;
   /** Owner only: share with every doctor of the clinic. */
   shared?: boolean;
   /** Owner only: whose template it is. */
@@ -70,7 +74,17 @@ function cleanInput(input: RxTemplateInput) {
   const advice = text(input.advice, 1000);
   if (medicines.length === 0 && !diagnosis && !advice) throw new AppError(400, "Add at least one medicine, a diagnosis or advice");
   const followUpDays = input.followUpDays && input.followUpDays > 0 ? Math.min(365, Math.floor(input.followUpDays)) : null;
-  return { name, diagnosis, advice, followUpDays, medicines, ...(input.accentColor ? { accentColor: input.accentColor.toUpperCase() } : {}) };
+  return {
+    name,
+    diagnosis,
+    advice,
+    followUpDays,
+    medicines,
+    // Left out by an older desk: what is saved stays as it is.
+    ...(input.group !== undefined ? { group: input.group } : {}),
+    ...(input.fromReady !== undefined ? { fromReady: input.fromReady } : {}),
+    ...(input.accentColor ? { accentColor: input.accentColor.toUpperCase() } : {}),
+  };
 }
 
 /** Whose template this is: a doctor's own; the owner may pick a doctor or share it with all. */
@@ -94,7 +108,15 @@ export function createRxTemplateService() {
     async list(staff: StaffRecord, doctorId?: string | null) {
       assertPrescriber(staff);
       const forDoctor = staff.role === "doctor" ? staff.doctorId : doctorId || null;
-      return { templates: await listRxTemplates(clinicOf(staff), forDoctor) };
+      const [templates, hiddenReady] = await Promise.all([listRxTemplates(clinicOf(staff), forDoctor), listHiddenReady(clinicOf(staff), forDoctor)]);
+      return { templates, hiddenReady };
+    },
+
+    /** Takes a ready prescription off the list, or puts it back: a doctor for themselves, the owner for all or one doctor. */
+    async hideReady(staff: StaffRecord, readyId: string, input: { hidden: boolean; doctorId?: string | null }) {
+      assertPrescriber(staff);
+      await setReadyHidden(clinicOf(staff), await ownerOf(staff, input), readyId, input.hidden);
+      return { ok: true as const };
     },
 
     // Render a sample without reading a patient, creating a visit or sending a message.

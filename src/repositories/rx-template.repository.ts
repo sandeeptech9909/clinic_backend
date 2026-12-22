@@ -13,6 +13,10 @@ export type RxTemplateRecord = {
   advice: string | null;
   followUpDays: number | null;
   medicines: PrescriptionItem[];
+  /** The part of the list it sits in ("general", "skin"); the desk names them. */
+  group?: string | null;
+  /** The ready prescription it was made from: it takes that one's place. */
+  fromReady?: string | null;
   useCount: number;
   createdBy: string;
   createdAt: string;
@@ -60,7 +64,7 @@ export async function insertRxTemplate(input: Omit<RxTemplateRecord, "useCount" 
 export async function updateRxTemplate(
   clinicId: string,
   id: string,
-  input: Pick<RxTemplateRecord, "accentColor" | "name" | "diagnosis" | "advice" | "followUpDays" | "medicines" | "doctorId">,
+  input: Pick<RxTemplateRecord, "accentColor" | "name" | "diagnosis" | "advice" | "followUpDays" | "medicines" | "doctorId" | "group" | "fromReady">,
 ) {
   await collection<RxTemplateDoc>("rx_templates").updateOne(
     { _id: id, clinicId },
@@ -78,6 +82,23 @@ export async function deleteRxTemplate(clinicId: string, id: string) {
 /** Counts a use, so the templates a doctor picks most come first. */
 export async function countRxTemplateUse(clinicId: string, id: string) {
   await collection<RxTemplateDoc>("rx_templates").updateOne({ _id: id, clinicId }, { $inc: { useCount: 1 } }, mongoOptions());
+}
+
+/** A ready prescription taken off the list: by one doctor for themselves, or for the whole clinic (doctorId null). */
+type HiddenReadyDoc = { _id: string; clinicId: string; doctorId: string | null; readyId: string; createdAt: string };
+export type HiddenReady = { id: string; doctorId: string | null };
+
+export async function listHiddenReady(clinicId: string, doctorId: string | null): Promise<HiddenReady[]> {
+  const filter = doctorId ? { clinicId, doctorId: { $in: [doctorId, null] } } : { clinicId };
+  const rows = await collection<HiddenReadyDoc>("rx_ready_hidden").find(filter as never, mongoOptions()).limit(2000).toArray();
+  return rows.map((row) => ({ id: row.readyId, doctorId: row.doctorId }));
+}
+
+export async function setReadyHidden(clinicId: string, doctorId: string | null, readyId: string, hidden: boolean) {
+  const _id = `${clinicId}:${doctorId ?? "all"}:${readyId}`;
+  const rows = collection<HiddenReadyDoc>("rx_ready_hidden");
+  if (!hidden) await rows.deleteOne({ _id }, mongoOptions());
+  else await rows.updateOne({ _id }, { $setOnInsert: { clinicId, doctorId, readyId, createdAt: new Date().toISOString() } }, { upsert: true, ...mongoOptions() });
 }
 
 type VisitRxDoc = { _id: string; clinicId: string; patientId: string; doctorId: string; doctorName?: string; visitDate: string; digitalRx?: DigitalRx | null; deletedAt?: string | null };

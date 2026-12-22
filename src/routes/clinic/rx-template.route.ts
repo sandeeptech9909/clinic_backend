@@ -25,9 +25,14 @@ const template = z.object({
   advice: z.string().nullable(),
   followUpDays: z.number().nullable(),
   medicines: z.array(item),
+  group: z.string().nullable().optional(),
+  fromReady: z.string().nullable().optional(),
   useCount: z.number(),
   updatedAt: z.string(),
 });
+
+/** The ready prescriptions ship with the desk; here only their ids are known. */
+const readyId = z.string().regex(/^ready-[a-z0-9-]{1,40}$/);
 
 const body = z.object({
   accentColor: z.string().regex(/^#[0-9a-f]{6}$/i).optional(),
@@ -36,6 +41,8 @@ const body = z.object({
   advice: z.string().max(2000).nullable().optional(),
   followUpDays: z.number().int().min(0).max(365).nullable().optional(),
   medicines: z.array(item).max(30),
+  group: z.string().regex(/^[a-z-]{2,30}$/).nullable().optional(),
+  fromReady: readyId.nullable().optional(),
   shared: z.boolean().optional(),
   doctorId: z.string().nullable().optional(),
 });
@@ -44,7 +51,7 @@ const body = z.object({
 export function registerRxTemplateRoutes(app: AppInstance, service: RxTemplateService, actor: ActorFn) {
   app.get(
     "/rx-templates",
-    { schema: { querystring: z.object({ doctorId: z.string().optional() }), response: { 200: z.object({ templates: z.array(template) }) } } },
+    { schema: { querystring: z.object({ doctorId: z.string().optional() }), response: { 200: z.object({ templates: z.array(template), hiddenReady: z.array(z.object({ id: z.string(), doctorId: z.string().nullable() })) }) } } },
     async (request) => service.list(await actor(request.headers.authorization), request.query.doctorId),
   );
 
@@ -62,6 +69,18 @@ export function registerRxTemplateRoutes(app: AppInstance, service: RxTemplateSe
     "/rx-templates/:id",
     { schema: { params: z.object({ id: z.string() }), body, response: { 200: template } } },
     async (request) => service.update(await actor(request.headers.authorization), request.params.id, request.body as RxTemplateInput),
+  );
+
+  app.put(
+    "/rx-templates/ready/:readyId",
+    {
+      schema: {
+        params: z.object({ readyId }),
+        body: z.object({ hidden: z.boolean(), doctorId: z.string().nullable().optional() }),
+        response: { 200: z.object({ ok: z.literal(true) }) },
+      },
+    },
+    async (request) => service.hideReady(await actor(request.headers.authorization), request.params.readyId, request.body),
   );
 
   app.delete(

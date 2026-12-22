@@ -186,6 +186,7 @@ async function ensureIndexes() {
   await collection<Document & { _id: string }>("feedback").createIndex({ clinicId: 1, createdAt: -1 });
   await collection<Document & { _id: string }>("feedback").createIndex({ clinicId: 1, appointmentId: 1 });
   await collection<Document & { _id: string }>("rx_templates").createIndex({ clinicId: 1, doctorId: 1, useCount: -1 });
+  await collection<Document & { _id: string }>("rx_ready_hidden").createIndex({ clinicId: 1, doctorId: 1 });
   await collection<Document & { _id: string }>("rx_library").createIndex({ clinicId: 1, doctorId: 1, kind: 1, nameKey: 1 });
   await collection<Document & { _id: string }>("patient_care").createIndex({ clinicId: 1, remindersOn: 1 });
   await collection<Document & { _id: string }>("treatment_plans").createIndex({ clinicId: 1, patientId: 1, createdAt: -1 });
