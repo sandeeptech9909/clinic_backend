@@ -4,6 +4,8 @@ import type { FastifyReply, FastifyRequest } from "fastify";
 import type { AppInstance } from "../types.ts";
 import { assertRateLimit, resetRateLimit } from "../../lib/rate-limit.ts";
 import { clearSessionCookies, sessionCookie } from "../../lib/session-cookie.ts";
+import { AppError } from "../../lib/errors.ts";
+import { selfSignupOpen } from "../../lib/signup-checks.ts";
 import { emailField, passwordField } from "../../lib/validation.ts";
 import { okResponseSchema } from "../../schemas/common.schema.ts";
 import {
@@ -56,6 +58,9 @@ export function registerAuthRoutes(app: AppInstance, controller: AuthController)
     },
   );
 
+  // Whether clinics may open an account themselves. Closed: ClinicTurn creates it after a demo.
+  app.get("/auth/signup", { schema: { response: { 200: z.object({ open: z.boolean() }) } } }, async () => ({ open: selfSignupOpen() }));
+
   app.post(
     "/auth/register",
     {
@@ -66,6 +71,9 @@ export function registerAuthRoutes(app: AppInstance, controller: AuthController)
     },
     async (request) => {
       await assertRateLimit(`register:ip:${clientIp(request)}`, 10, 60 * 60_000);
+      if (!selfSignupOpen()) {
+        throw new AppError(403, "New accounts are set up by ClinicTurn after a short demo. Book one on www.clinicturn.com/demo.", "signup_closed");
+      }
       return controller.register(request.body);
     },
   );

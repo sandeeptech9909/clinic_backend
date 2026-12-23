@@ -41,6 +41,9 @@ const PLACEHOLDER_WORDS = new Set([
   "name",
 ]);
 
+/** Self-signup is closed unless SELF_SIGNUP=open: ClinicTurn creates accounts from admin. */
+export const selfSignupOpen = () => process.env.SELF_SIGNUP === "open";
+
 /** Why this does not look like a real name, or null when it does. */
 export function nameProblem(value: string, what: "clinic" | "person"): string | null {
   const clean = value.replace(/\s+/g, " ").trim();

@@ -60,4 +60,29 @@ describe("no private route opens without a login", () => {
     }
     assert.deepEqual(open, []);
   });
+
+  test("clinics cannot open an account themselves; demo slots are public, and a bot's booking is refused", async () => {
+    const payload = { clinicName: "Sunrise Clinic", ownerName: "Dr. Asha Mehta", ownerEmail: "asha.closed@sunrise.in", phone: "9712500001", country: "IN" };
+    const before = process.env.SELF_SIGNUP;
+    try {
+      delete process.env.SELF_SIGNUP;
+      assert.deepEqual((await app.inject({ method: "GET", url: "/auth/signup" })).json(), { open: false });
+      const closed = await app.inject({ method: "POST", url: "/auth/register", payload });
+      assert.equal(closed.statusCode, 403, closed.body);
+      assert.equal(closed.json().code, "signup_closed");
+      process.env.SELF_SIGNUP = "open";
+      assert.equal((await app.inject({ method: "POST", url: "/auth/register", payload })).statusCode, 200);
+    } finally {
+      if (before === undefined) delete process.env.SELF_SIGNUP;
+      else process.env.SELF_SIGNUP = before;
+    }
+    const slots = await app.inject({ method: "GET", url: "/public/demo/slots" });
+    assert.equal(slots.statusCode, 200);
+    const { days } = slots.json() as { days: Array<{ date: string; slots: Array<{ time: string; free: boolean }> }> };
+    const free = days.flatMap((day) => day.slots.filter((slot) => slot.free).map((slot) => ({ date: day.date, time: slot.time })))[0]!;
+    const booking = { ...free, name: "Dr. Asha Mehta", clinicName: "Sunrise Clinic", phone: "9712500002", email: "asha@sunrise.in" };
+    assert.equal((await app.inject({ method: "POST", url: "/public/demo", payload: { ...booking, website: "spam.example" } })).statusCode, 400);
+    assert.equal((await app.inject({ method: "POST", url: "/public/demo", payload: booking })).statusCode, 200);
+    assert.equal((await app.inject({ method: "POST", url: "/public/demo", payload: { ...booking, phone: "9712500003", email: "b@sunrise.in" } })).statusCode, 409);
+  });
 });

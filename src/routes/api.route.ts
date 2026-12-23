@@ -65,6 +65,8 @@ import { createAdminPricingController } from "../controllers/admin/admin-pricing
 import { createPublicPricingController } from "../controllers/public/pricing.controller.ts";
 import { createPricingService } from "../services/pricing/pricing.service.ts";
 import { registerPublicPricingRoutes } from "./public/pricing.route.ts";
+import { registerDemoRoutes } from "./public/demo.route.ts";
+import { createDemoService } from "../services/demo/demo.service.ts";
 import { createSupportController } from "../controllers/clinic/support.controller.ts";
 import { createSupportService } from "../services/clinic/support.service.ts";
 import { createAdminSupportController } from "../controllers/admin/admin-support.controller.ts";
@@ -291,6 +293,7 @@ export function registerApiRoutes(app: AppInstance, services: Services) {
   // The dental lab's own desk: a product of its own, nothing shared with a clinic.
   registerDentalLabRoutes(app, dentalLab, actor);
   registerPublicPricingRoutes(app, publicPricingCtrl);
+  registerDemoRoutes(app, { demo: createDemoService(), actor });
 
   // WhatsApp
   registerWhatsAppRoutes(app, whatsappCtrl, {

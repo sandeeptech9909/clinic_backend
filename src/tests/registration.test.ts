@@ -7,6 +7,7 @@ import { createAdminClinicService } from "../services/admin/admin-clinic.service
 import { createAuthService } from "../services/clinic/auth.service.ts";
 import { clearRateLimits } from "../lib/rate-limit.ts";
 import type { StaffRecord } from "../domain.ts";
+import { findClinicById } from "../repositories/clinic.repository.ts";
 
 const auth = createAuthService("test-secret-test-secret-test-secret");
 const admin = createAdminClinicService();
@@ -261,6 +262,15 @@ describe("clinic registration", () => {
     assert.equal(taken.phone?.available, false);
     const open = await auth.registerAvailability({ slug: `${input.slug}-free`, phone: "9123400000" });
     assert.deepEqual(open, { slug: { available: true, suggestion: null }, phone: { available: true } });
+  });
+
+  test("with self-signup closed, admin creates a pathology lab too, on its own trial, never on Solo", async () => {
+    const person = fresh();
+    const input = { clinicName: `Shree Pathology ${person.slug}`, slug: `lab-${person.slug}`, address: null, phone: person.phone, ownerName: person.ownerName, ownerEmail: `lab.${person.ownerEmail}`, kind: "lab" as const };
+    await assert.rejects(admin.createClinic(superadmin, { ...input, plan: "solo", startProTrial: true }), /Solo is for a doctor/);
+    const created = await admin.createClinic(superadmin, { ...input, plan: "starter", startProTrial: true });
+    const lab = await findClinicById(created.clinicId);
+    assert.deepEqual([lab?.kind, lab?.plan, lab?.subscriptionStatus, lab?.requiresAdminApproval], ["lab", "starter", "trialing", false]);
   });
 
   test("admin: a new clinic invites the owner to choose a password; no password is set by the admin", async () => {

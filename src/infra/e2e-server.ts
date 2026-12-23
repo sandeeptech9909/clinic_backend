@@ -32,6 +32,8 @@ Object.assign(process.env, {
   CLINIC_APP_URL: deskOrigin,
   API_PUBLIC_URL: `http://localhost:${port}`,
   TRUST_PROXY: "false",
+  // The signup flow stays tested, although it is closed in production.
+  SELF_SIGNUP: "open",
 });
 // No real WhatsApp, payment, or mail credentials, even if the shell has them.
 for (const key of Object.keys(process.env)) {

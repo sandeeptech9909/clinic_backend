@@ -212,6 +212,8 @@ async function ensureIndexes() {
   // Dental labs: their clinics, price list, cases, case files and invoices. New collections only.
   const { ensureDentalLabIndexes } = await import("../repositories/dental-lab.repository.ts");
   await ensureDentalLabIndexes();
+  const { ensureDemoIndexes } = await import("../repositories/demo-booking.repository.ts");
+  await ensureDemoIndexes();
   await collection<Document & { _id: string }>("consent_log").createIndex({ clinicId: 1, patientId: 1, createdAt: 1 });
   await collection<Document & { _id: string }>("consent_log").createIndex({ clinicId: 1, phoneLast4: 1 });
   await collection<Document & { _id: string }>("audits").createIndex({ clinicId: 1, entity: 1, entityId: 1, createdAt: -1 });

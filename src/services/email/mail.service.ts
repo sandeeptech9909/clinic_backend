@@ -698,6 +698,73 @@ export async function sendNewClinicSignupOpsEmail(input: {
   });
 }
 
+type DemoMail = {
+  demo: { name: string; clinicName: string; phone: string; email: string; city: string | null; kind: "clinic" | "lab" | "dental_lab"; plan: string | null; note: string | null };
+  /** "Saturday, 26 December, 1:00 pm to 2:00 pm" */
+  label: string;
+};
+const DEMO_KIND = { clinic: "Clinic", lab: "Pathology lab", dental_lab: "Dental lab" } as const;
+
+const demoMail = (input: { to: string; subject: string; lines: string[]; link?: { href: string; text: string } }) =>
+  dispatchMail({
+    liftSuppression: true,
+    clinicId: null,
+    to: input.to,
+    subject: singleLine(input.subject),
+    template: "demo_booking",
+    html: `<!DOCTYPE html>
+<html lang="en"><body style="font-family: sans-serif; color: #0f172a; line-height: 1.6;">
+${input.lines.map((line) => `  <p>${escapeHtml(line).replaceAll("\n", "<br/>")}</p>`).join("\n")}
+${input.link ? `  <p><a href="${escapeHtml(input.link.href)}">${escapeHtml(input.link.text)}</a></p>` : ""}
+</body></html>`,
+    text: [...input.lines, ...(input.link ? [`${input.link.text}: ${input.link.href}`] : [])].join("\n\n"),
+    storeHtml: true,
+  });
+
+/** Tells ClinicTurn that a clinic booked a demo on the website. */
+export function sendDemoOpsEmail({ to, demo, label, adminUrl }: DemoMail & { to: string; adminUrl: string }) {
+  return demoMail({
+    to,
+    subject: `Demo booked: ${demo.clinicName} · ${label}`,
+    lines: [
+      `New demo: ${label} (India time)`,
+      [
+        `${DEMO_KIND[demo.kind]}: ${demo.clinicName}`,
+        `Name: ${demo.name}`,
+        `Mobile: ${demo.phone}`,
+        `Email: ${demo.email}`,
+        `City: ${demo.city ?? "not given"}`,
+        ...(demo.plan ? [`Interested in: ${demo.plan} plan`] : []),
+        ...(demo.note ? [`Note: ${demo.note}`] : []),
+      ].join("\n"),
+    ],
+    link: { href: adminUrl, text: "Open demo bookings in admin" },
+  });
+}
+
+/** Confirms the time to the person who booked. */
+export function sendDemoBookedEmail({ demo, label }: DemoMail) {
+  return demoMail({
+    to: demo.email,
+    subject: `Your ClinicTurn demo: ${label}`,
+    lines: [
+      `Hello ${demo.name},`,
+      `Your ClinicTurn demo for ${demo.clinicName} is booked for ${label} (India time).`,
+      `We will contact you on ${demo.phone} at that time. After the demo we set up your account for you.`,
+      `To change or cancel the time, write to ${SUPPORT_EMAIL}.`,
+    ],
+  });
+}
+
+export function sendDemoCancelledEmail({ demo, label }: DemoMail) {
+  return demoMail({
+    to: demo.email,
+    subject: `Your ClinicTurn demo on ${label} is cancelled`,
+    lines: [`Hello ${demo.name},`, `Your ClinicTurn demo on ${label} is cancelled. You can pick another time on our website.`],
+    link: { href: `${(process.env.APP_BASE_URL || "https://www.clinicturn.com").replace(/\/$/, "")}/demo`, text: "Choose another time" },
+  });
+}
+
 export async function sendPlanRequestEmail(input: {
   to: string;
   clinicName: string;

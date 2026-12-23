@@ -830,7 +830,7 @@ export function createAdminClinicService(doctors?: ReturnType<typeof createDocto
         billingMonths?: BillingPeriodMonths;
         startProTrial?: boolean;
         /** A dental lab: plan "pro" under the hood, ₹1,500/month or ₹15,000/year. */
-        kind?: "clinic" | "dental_lab";
+        kind?: "clinic" | "lab" | "dental_lab";
         /** For a dental lab: a 10-day trial, free months given by ClinicTurn, or a paid period. */
         labAccess?: "trial" | "free" | "paid";
         freeMonths?: number;
@@ -879,6 +879,7 @@ export function createAdminClinicService(doctors?: ReturnType<typeof createDocto
         });
       }
       const dentalLab = input.kind === "dental_lab";
+      if (input.kind === "lab" && input.plan === "solo") throw new AppError(400, "Solo is for a doctor working alone. Pick Starter, Pro or Enterprise for a lab.");
       const labAccess = dentalLab ? (input.labAccess ?? "trial") : null;
       const plan: ClinicPlan = dentalLab ? "pro" : input.plan || "starter";
       const startProTrial = dentalLab ? labAccess === "trial" : planHasTrial(plan) && (input.startProTrial ?? plan === "pro") && !input.billingMonths;
@@ -921,7 +922,7 @@ export function createAdminClinicService(doctors?: ReturnType<typeof createDocto
               : {}),
             phone,
             plan,
-            ...(dentalLab ? { kind: "dental_lab" as const, specialty: "Dental lab" } : {}),
+            ...(dentalLab ? { kind: "dental_lab" as const, specialty: "Dental lab" } : input.kind === "lab" ? { kind: "lab" as const } : {}),
             ...(startProTrial
               ? { subscriptionStatus: "trialing" as const, trialDays, planExpiresAt: null, billingPeriodMonths: null }
               : {
