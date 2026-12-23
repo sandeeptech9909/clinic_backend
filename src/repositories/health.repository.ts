@@ -31,6 +31,22 @@ export async function readHealth(redisUrl: string): Promise<HealthResponse> {
   };
 }
 
+/** Bytes Redis holds and its limit (0 = no limit), or null when it does not answer. */
+export async function redisMemory(redisUrl: string) {
+  const redis = new Redis(redisUrl, { maxRetriesPerRequest: 1, connectTimeout: 800, lazyConnect: true });
+  redis.on("error", () => undefined);
+  try {
+    await redis.connect();
+    const info = await redis.info("memory");
+    const read = (name: string) => Number(new RegExp(`^${name}:(\\d+)`, "m").exec(info)?.[1] ?? 0);
+    return { used: read("used_memory"), limit: read("maxmemory") };
+  } catch {
+    return null;
+  } finally {
+    redis.disconnect();
+  }
+}
+
 export async function pingRedis(redisUrl: string) {
   const redis = new Redis(redisUrl, { maxRetriesPerRequest: 1, connectTimeout: 800, lazyConnect: true });
   // Without a listener ioredis prints every connection error as an "unhandled error event".

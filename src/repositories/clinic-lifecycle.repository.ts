@@ -1,6 +1,7 @@
 import { collection, getDatabase, mongoOptions, transaction } from "../db/database.ts";
 import { forgetCachedLogins } from "../lib/login-cache.ts";
 import { AppError } from "../lib/errors.ts";
+import { forgetClinic } from "../lib/sync-cache.ts";
 import type { ClinicStatus } from "../domain.ts";
 
 function db(name: string) {
@@ -201,6 +202,7 @@ export async function hardDeleteClinic(clinicId: string) {
 
   await db("clinics").deleteOne({ _id: clinicId }, mongoOptions());
   forgetCachedLogins();
+  await forgetClinic(clinicId);
 
   // Files last: the data is already gone, so a storage hiccup is logged, not shown as a failed delete.
   if (removeClinicFiles) {

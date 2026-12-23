@@ -532,10 +532,13 @@ export async function purgeMessagesBefore(clinicId: string, cutoffIso: string) {
   return result.deletedCount;
 }
 
+/** Held back on purpose (see markMessageBlocked): nothing is wrong with WhatsApp, so no alert counts it. */
+const REALLY_FAILED = { direction: "out", status: "failed", error: { $not: /^Not sent: / } } as const;
+
 /** Outbound messages that ended as failed since `sinceIso`, for the platform alert. */
 export async function countFailedSince(sinceIso: string) {
   return collection<MessageDoc>("messages").countDocuments(
-    { direction: "out", status: "failed", createdAt: { $gte: sinceIso } },
+    { ...REALLY_FAILED, createdAt: { $gte: sinceIso } },
     mongoOptions(),
   );
 }
@@ -543,7 +546,7 @@ export async function countFailedSince(sinceIso: string) {
 /** Recent failed outbound rows so platform alerts can show what actually broke. */
 export async function listFailedSince(sinceIso: string, limit = 12) {
   const rows = await collection<MessageDoc>("messages")
-    .find({ direction: "out", status: "failed", createdAt: { $gte: sinceIso } }, mongoOptions())
+    .find({ ...REALLY_FAILED, createdAt: { $gte: sinceIso } }, mongoOptions())
     .sort({ createdAt: -1 })
     .limit(limit)
     .toArray();

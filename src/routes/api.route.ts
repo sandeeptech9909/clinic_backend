@@ -94,6 +94,8 @@ import { createLabService } from "../services/lab/lab.service.ts";
 import { registerLabRoutes } from "./clinic/lab.route.ts";
 import { registerDentalLabRoutes } from "./dental-lab/dental-lab.route.ts";
 import { registerAdminDentalLabRoutes } from "./admin/admin-dental-lab.route.ts";
+import { registerAdminLabRoutes } from "./admin/admin-lab.route.ts";
+import { createAdminLabService } from "../services/admin/admin-lab.service.ts";
 import { createAdminDentalLabService } from "../services/admin/admin-dental-lab.service.ts";
 import { createDentalLabService } from "../services/dental-lab/dental-lab.service.ts";
 import { registerReferralRoutes } from "./clinic/referral.route.ts";
@@ -289,6 +291,7 @@ export function registerApiRoutes(app: AppInstance, services: Services) {
   registerVisitChangeRoutes(app, createVisitChangeService(services.booking, services.notifications));
   registerLabRoutes(app, labService, anyActor);
   registerAdminDentalLabRoutes(app, createAdminDentalLabService(), actor);
+  registerAdminLabRoutes(app, createAdminLabService(), actor);
   const dentalLab = createDentalLabService(services.notifications, services.env.SESSION_SECRET, services.env.API_PUBLIC_URL);
   // The dental lab's own desk: a product of its own, nothing shared with a clinic.
   registerDentalLabRoutes(app, dentalLab, actor);

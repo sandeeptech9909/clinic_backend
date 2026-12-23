@@ -1260,7 +1260,16 @@ test("a changed once-only template list replaces the stored index instead of sto
   const { closeDatabase: close, collection: col, ensureOnceOnlyIndex, openDatabase: open } = await import("../db/database.ts");
   await open({ ephemeral: true });
   try {
+    // The index as older releases stored it, which also counted messages that carry no visit.
+    const name = "once_per_outbound_appointment_template_v1";
+    await col("messages").dropIndex(name);
+    await col("messages").createIndex(
+      { appointmentId: 1, template: 1, direction: 1 },
+      { name, unique: true, partialFilterExpression: { direction: "out", template: { $in: ["visit_booked"] } } },
+    );
     await ensureOnceOnlyIndex(["visit_booked"]);
+    const replaced = (await col("messages").indexes()).find((row) => row.name === name);
+    assert.deepEqual((replaced?.partialFilterExpression as { appointmentId?: unknown }).appointmentId, { $gt: "" });
     await ensureOnceOnlyIndex(["visit_booked", "time_passed"]);
     const index = (await col("messages").indexes()).find((row) => row.name === "once_per_outbound_appointment_template_v1");
     assert.deepEqual((index?.partialFilterExpression as { template: { $in: string[] } }).template.$in, ["visit_booked", "time_passed"]);

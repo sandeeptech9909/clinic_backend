@@ -21,6 +21,9 @@ const TOPICS_BY_COLLECTION: Record<string, readonly SyncTopic[]> = {
   clinics: SYNC_TOPICS,
 };
 
+/** Deletes this close together are told to the desks as one change. */
+const BURST_MS = 1_000;
+
 /** Rows that point at a doctor instead of a clinic. Doctors never move clinic, so this is cached. */
 const DOCTOR_KEYED = new Set(["schedules", "leaves", "day_status"]);
 const clinicOfDoctor = new Map<string, string>();
@@ -51,6 +54,25 @@ export function startChangeFeed(options: { onError?: (error: unknown) => void } 
   let stopped = false;
   let retryMs = 1_000;
 
+  // Deleting a clinic, or old records, removes thousands of rows. The first one tells every desk at
+  // once; the rest of the burst is told together, so nobody refetches once per row.
+  let lastAll = 0;
+  let allTimer: ReturnType<typeof setTimeout> | null = null;
+  const bumpAll = async () => {
+    if (allTimer) return;
+    const wait = lastAll + BURST_MS - Date.now();
+    if (wait <= 0) {
+      lastAll = Date.now();
+      await bumpEveryone();
+      return;
+    }
+    allTimer = setTimeout(() => {
+      allTimer = null;
+      lastAll = Date.now();
+      void bumpEveryone();
+    }, wait);
+  };
+
   const open = () => {
     if (stopped) return;
     try {
@@ -78,7 +100,7 @@ export function startChangeFeed(options: { onError?: (error: unknown) => void } 
           // A deleted row no longer says which clinic it was in. Deletes are rare (a leave taken
           // back, hours replaced), so everyone refetches once rather than someone seeing it late.
           if (name === "schedules") return; // replaced hours always insert again, which is seen
-          await bumpEveryone();
+          await bumpAll();
           return;
         }
         const document = "fullDocument" in event ? (event.fullDocument as Document | undefined) : undefined;
@@ -107,6 +129,7 @@ export function startChangeFeed(options: { onError?: (error: unknown) => void } 
   return {
     async stop() {
       stopped = true;
+      if (allTimer) clearTimeout(allTimer);
       setCacheLive(false);
       await stream?.close().catch(() => undefined);
       stream = null;

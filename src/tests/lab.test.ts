@@ -6,7 +6,9 @@ import { findClinicBySlug, updateClinic } from "../repositories/clinic.repositor
 import { findAppointment } from "../repositories/appointment.repository.ts";
 import { createAuthService } from "../services/clinic/auth.service.ts";
 import { createBookingService } from "../services/clinic/booking.service.ts";
+import { createAdminLabService } from "../services/admin/admin-lab.service.ts";
 import { createLabService } from "../services/lab/lab.service.ts";
+import { findStaffByEmail } from "../repositories/staff.repository.ts";
 import { createStaffService } from "../services/clinic/staff.service.ts";
 import { createPublicBookingService } from "../services/public/public-booking.service.ts";
 import { createNotificationService } from "../services/whatsapp/notification.service.ts";
@@ -143,6 +145,31 @@ describe("labs: tests, home collection, samples and private reports", () => {
     } finally {
       await updateClinic(clinicId, { plan: "pro" });
     }
+  });
+
+  test("admin sees one lab's samples, tests and logins, only for a pathology lab", async () => {
+    const adminLab = createAdminLabService();
+    const superadmin = (await findStaffByEmail("admin@clinicqueue.test"))!;
+    const before = await adminLab.overview(superadmin, clinicId);
+    const row = await collection<{ _id: string; visitDate: string; lab: unknown }>("appointments").findOne({ clinicId, "lab.collection": "home" } as never);
+    assert.ok(row);
+    // Today's copy of a home visit: collected, its report not sent, not paid.
+    await collection("appointments").insertOne({
+      ...row, _id: "admin-overview-visit", caseId: "C-ADMIN-OVERVIEW", visitDate: today, tokenNo: 9901, status: "done", deletedAt: null, rescheduledToDate: null, paymentStatus: "pending",
+      lab: { ...(row.lab as object), sampleStatus: "collected", total: 450 },
+    } as never);
+    const now = await adminLab.overview(superadmin, clinicId);
+    assert.equal(now.today.visits, before.today.visits + 1);
+    assert.equal(now.today.home, before.today.home + 1);
+    assert.equal(now.today.collected, before.today.collected + 1);
+    assert.equal(now.reportsPending, before.reportsPending + 1);
+    assert.equal(now.month.unpaid, before.month.unpaid + 450);
+    assert.equal(now.tests.single, (await lab.tests(owner)).filter((item) => item.active && item.includes.length === 0).length);
+    assert.doesNotMatch(JSON.stringify(now), /patient/i);
+    await collection("appointments").deleteOne({ _id: "admin-overview-visit" } as never);
+
+    await assert.rejects(adminLab.overview(owner, clinicId), { statusCode: 403 });
+    await assert.rejects(adminLab.overview(superadmin, "no-such-lab"), { statusCode: 404 });
   });
 
   test("packages, the home charge, a discount and the referring doctor", async () => {

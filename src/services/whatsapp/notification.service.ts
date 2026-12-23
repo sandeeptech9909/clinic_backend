@@ -44,6 +44,37 @@ function chatButtons(buttons: CatalogButton[]) {
 }
 import { chargeSentMessage, creditGate } from "../clinic/credit.service.ts";
 
+/** About a visit that is still to happen: pointless, or wrong, once it is cancelled or deleted. */
+const NEEDS_VISIT = new Set(["visit_booked", "lab_booked", "lab_visit_booked", "walkin_token", "visit_payment_due", "lab_payment_due"]);
+/** Reminders and queue news: also pointless once the patient was seen or marked missed. */
+const NEEDS_OPEN_VISIT = new Set([
+  "reminder_today",
+  "reminder_tomorrow",
+  "lab_reminder_today",
+  "lab_reminder_tomorrow",
+  "turn_alert",
+  "turn_reminder",
+  "your_turn",
+  "delay_update",
+  "queue_paused",
+  "time_passed",
+  "lab_collector_on_way",
+]);
+
+/**
+ * A message can wait in the queue (Redis or WhatsApp was down, or support retried it) while the desk
+ * cancels or deletes the visit. Says why it must not go any more, or null when it still may.
+ */
+function visitStops(template: string, status: string | undefined) {
+  const name = logicalTemplateName(template);
+  const open = NEEDS_OPEN_VISIT.has(name);
+  if (!open && !NEEDS_VISIT.has(name)) return null;
+  if (!status) return "Not sent: the visit was deleted";
+  if (status === "cancelled") return "Not sent: the visit was cancelled";
+  if (open && (status === "done" || status === "no_show")) return "Not sent: the visit is over";
+  return null;
+}
+
 export type MessageJobs = {
   enqueue(messageId: string): Promise<unknown>;
 };
@@ -170,6 +201,11 @@ export function createNotificationService(
       if (message.template && !clinicMaySend(clinic)) {
         await markMessageBlocked(message.id, "Not sent: clinic is not active (suspended, archived or plan lapsed)");
         throw new UnrecoverableError("Clinic is not active");
+      }
+      const stopped = message.template && message.appointmentId ? visitStops(message.template, appointment?.status) : null;
+      if (stopped) {
+        await markMessageBlocked(message.id, stopped);
+        return;
       }
       // Never fall back to the clinic reception line — that mis-delivers patient templates.
       const to = ((message as { to?: string | null }).to || appointment?.patientPhone || "").trim();

@@ -216,6 +216,31 @@ export async function cachedRead<T>(
   return value;
 }
 
+/**
+ * A clinic deleted for good leaves nothing here: its versions and cached lists (which hold patient
+ * names) go at once instead of waiting to expire. Never throws: the entries still expire.
+ */
+export async function forgetClinic(clinicId: string) {
+  if (!clinicId) return;
+  const prefix = `cache:${clinicId}:`;
+  memoryVersions.delete(clinicId);
+  for (const key of memoryCache.keys()) if (key.startsWith(prefix)) memoryCache.delete(key);
+  const client = await ready();
+  if (!client) return;
+  try {
+    await client.unlink(`sync:${clinicId}`);
+    // SCAN walks in small steps, so other requests are not held up as KEYS would.
+    let cursor = "0";
+    do {
+      const [next, keys] = await client.scan(cursor, "MATCH", `${prefix}*`, "COUNT", 500);
+      if (keys.length > 0) await client.unlink(...keys);
+      cursor = next;
+    } while (cursor !== "0");
+  } catch {
+    // Redis blip: what is left expires on its own.
+  }
+}
+
 /** Tests start clean. */
 export function resetSyncMemory() {
   memoryVersions.clear();

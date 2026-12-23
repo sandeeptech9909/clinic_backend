@@ -645,6 +645,28 @@ describe("dental lab", () => {
     await assert.rejects(service.invoicePreview(tech), { statusCode: 403 });
   });
 
+  test("admin opens one lab's own page: work, clinics and money, no patient names, and only for a dental lab", async () => {
+    const page = await adminLabs.lab(superadmin, labId);
+    const row = (await adminLabs.labs(superadmin)).labs.find((item) => item.id === labId)!;
+    assert.deepEqual(page.lab, row, "the page and the list say the same");
+    assert.equal(page.money.outstanding, row.outstanding);
+    const cases = await collection<{ patientName: string; status: string }>("dental_lab_cases").find({ labId } as never).toArray();
+    assert.ok(cases.length > 0);
+    assert.equal(page.work.byStatus.reduce((sum, item) => sum + item.count, 0), cases.length);
+    assert.equal(page.lab.openCases, cases.filter((item) => !["delivered", "cancelled"].includes(item.status)).length);
+    assert.equal(page.clinics.reduce((sum, item) => sum + item.totalCases, 0), cases.filter((item) => item.status !== "cancelled").length);
+    assert.ok(page.recentCases.every((item) => !("patientName" in item) && item.orderId));
+    assert.equal(page.staffLogins.limit, 5);
+
+    const clinicId = clinicOwner.clinicId!;
+    await assert.rejects(adminLabs.lab(superadmin, clinicId), { statusCode: 404 });
+    await assert.rejects(adminLabs.lab(clinicOwner, labId), { statusCode: 403 });
+
+    // The people directory files a dental lab's team under dental labs, not clinics.
+    const people = (await admin.staffDirectory(superadmin)).staff.filter((item) => item.clinicId === labId);
+    assert.ok(people.length > 0 && people.every((item) => item.clinicKind === "dental_lab"));
+  });
+
   test("free months from admin, and the trial's end asks the lab to pay", async () => {
     await adminLabs.grantFreeMonths(superadmin, labId, 2, "launch offer");
     let lab = (await findClinicById(labId))!;

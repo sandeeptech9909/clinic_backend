@@ -35,7 +35,11 @@ function logRedisErrors(connection: Redis) {
 export function createWhatsAppQueue(redisUrl: string) {
   const connection = new Redis(redisUrl, { maxRetriesPerRequest: null });
   logRedisErrors(connection);
-  const queue = new Queue<WhatsAppJob>(queueName, { connection });
+  const queue = new Queue<WhatsAppJob>(queueName, {
+    connection,
+    // Finished jobs are removed; the log of queue events, which nobody reads, stays short too.
+    streams: { events: { maxLen: 500 } },
+  });
   queue.on("error", () => undefined);
 
   return {

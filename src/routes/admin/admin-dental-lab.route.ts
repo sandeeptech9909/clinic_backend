@@ -5,9 +5,13 @@ import type { AppInstance } from "../types.ts";
 
 const labParams = z.object({ labId: z.string().min(1).max(64) });
 
-/** Admin → Dental labs: the list and free months. Creating a lab goes through POST /admin/clinics. */
+/** Admin → Dental labs: the list, one lab, and free months. Creating a lab goes through POST /admin/clinics. */
 export function registerAdminDentalLabRoutes(app: AppInstance, service: AdminDentalLabService, actor: (header: string | undefined) => Promise<StaffRecord>) {
   app.get("/admin/dental-labs", async (request) => service.labs(await actor(request.headers.authorization)));
+
+  app.get("/admin/dental-labs/:labId", { schema: { params: labParams } }, async (request) =>
+    service.lab(await actor(request.headers.authorization), request.params.labId),
+  );
 
   app.post(
     "/admin/dental-labs/:labId/free-months",

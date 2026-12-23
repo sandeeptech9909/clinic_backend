@@ -351,6 +351,13 @@ export async function softDeletePatient(clinicId: string, patientId: string, del
     },
     mongoOptions(),
   );
+  // Whatever still waits to be sent to them stops here (the phone number is on the queued row).
+  const visits = await collection("appointments").find({ clinicId, patientId }, { projection: { _id: 1 }, ...mongoOptions() }).toArray();
+  await collection("messages").updateMany(
+    { clinicId, direction: "out", status: "queued", appointmentId: { $in: visits.map((row) => String(row._id)) } },
+    { $set: { status: "failed", error: "Not sent: the patient was deleted", attempts: 3, to: null } },
+    mongoOptions(),
+  );
   // Invalidate prescription PDFs tied to this patient.
   await collection("appointments").updateMany(
     { clinicId, patientId },

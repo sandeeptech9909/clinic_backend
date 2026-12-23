@@ -1,5 +1,5 @@
 import { countFailedSince, listFailedSince } from "../../repositories/message.repository.ts";
-import { pingRedis } from "../../repositories/health.repository.ts";
+import { redisMemory } from "../../repositories/health.repository.ts";
 import { claimAlert, saveCronHeartbeat } from "../../repositories/system-alert.repository.ts";
 import { findClinicById } from "../../repositories/clinic.repository.ts";
 import { listDirectory } from "../../repositories/staff.repository.ts";
@@ -7,6 +7,9 @@ import { sendSystemAlertEmail } from "../email/mail.service.ts";
 
 import { opsEmail } from "../../lib/ops-email.ts";
 const FAILED_MESSAGES_THRESHOLD = 5;
+/** Redis normally holds a few MB. Warn well before it is full: at this share of its limit, or this size without one. */
+const REDIS_WARN_SHARE = 0.75;
+const REDIS_WARN_BYTES = 192 * 1024 * 1024;
 const HOUR_MS = 60 * 60 * 1000;
 
 function adminInboxUrl() {
@@ -62,6 +65,10 @@ async function whatsappFailureDetail(sinceIso: string, failed: number) {
   return lines.join("\n");
 }
 
+export function redisFilling({ used, limit }: { used: number; limit: number }) {
+  return limit > 0 ? used >= limit * REDIS_WARN_SHARE : used >= REDIS_WARN_BYTES;
+}
+
 export async function checkSystemHealth(options: { redisUrl?: string }, now = new Date()) {
   const sinceIso = new Date(now.getTime() - HOUR_MS).toISOString();
   const failed = await countFailedSince(sinceIso);
@@ -69,7 +76,18 @@ export async function checkSystemHealth(options: { redisUrl?: string }, now = ne
     const detail = await whatsappFailureDetail(sinceIso, failed);
     await raiseAlert("whatsapp_failures", `${failed} WhatsApp messages failed in the last hour`, detail, now, "whatsapp_failed");
   }
-  if (options.redisUrl && !(await pingRedis(options.redisUrl))) {
+  if (!options.redisUrl) return;
+  const memory = await redisMemory(options.redisUrl);
+  if (memory && redisFilling(memory)) {
+    const mb = (bytes: number) => `${Math.round(bytes / 1024 / 1024)} MB`;
+    await raiseAlert(
+      "redis_memory",
+      "Redis is filling up",
+      `Redis holds ${mb(memory.used)}${memory.limit ? ` of ${mb(memory.limit)}` : ""}; it normally holds a few MB. Everything in it expires on its own, so check for WhatsApp messages stuck in the queue. If it fills, messages are sent directly without queue retries and lists load from the database.`,
+      now,
+    );
+  }
+  if (!memory) {
     await raiseAlert(
       "redis_down",
       "The WhatsApp queue cannot reach Redis",

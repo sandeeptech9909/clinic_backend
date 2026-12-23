@@ -218,7 +218,9 @@ describe("Enterprise plan", () => {
     };
     const notifications = createNotificationService(provider, "https://clinicturn.com", { enqueue: async () => undefined });
     const send = async () => {
-      const queued = await notifications.queueTemplate({ clinicId, appointmentId: crypto.randomUUID(), to: phone(), template: "visit_booked", params: ["Asha", "Dr Mehta", "Mon", "4", "https://x"] });
+      const to = phone();
+      const appointmentId = await booking.book({ clinicId, doctorId: mehtaId, visitDate: addDays(today, 1), name: "Asha", phone: to, age: 30, source: "whatsapp", consent: true });
+      const queued = await notifications.queueTemplate({ clinicId, appointmentId, to, template: "visit_booked", params: ["Asha", "Dr Mehta", "Mon", "4", "https://x"] });
       await notifications.sendOne(queued.id!).catch(() => undefined);
       return (await collection<{ status: string }>("messages").findOne({ _id: queued.id! } as never))?.status;
     };

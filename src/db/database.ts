@@ -307,7 +307,13 @@ export async function ensureOnceOnlyIndex(templates: string[]) {
   const build = () =>
     messages.createIndex(
       { appointmentId: 1, template: 1, direction: 1 },
-      { name: ONCE_ONLY_INDEX, unique: true, partialFilterExpression: { direction: "out", template: { $in: templates } } },
+      {
+        name: ONCE_ONLY_INDEX,
+        unique: true,
+        // "$gt" matches real visit ids only: recalls and care reminders carry no visit, and without
+        // it the second one in the whole database was refused as a duplicate.
+        partialFilterExpression: { direction: "out", template: { $in: templates }, appointmentId: { $gt: "" } },
+      },
     );
   try {
     await build();
