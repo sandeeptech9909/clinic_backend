@@ -81,8 +81,14 @@ describe("no private route opens without a login", () => {
     const { days } = slots.json() as { days: Array<{ date: string; slots: Array<{ time: string; free: boolean }> }> };
     const free = days.flatMap((day) => day.slots.filter((slot) => slot.free).map((slot) => ({ date: day.date, time: slot.time })))[0]!;
     const booking = { ...free, name: "Dr. Asha Mehta", clinicName: "Sunrise Clinic", phone: "9712500002", email: "asha@sunrise.in" };
-    assert.equal((await app.inject({ method: "POST", url: "/public/demo", payload: { ...booking, website: "spam.example" } })).statusCode, 400);
-    assert.equal((await app.inject({ method: "POST", url: "/public/demo", payload: booking })).statusCode, 200);
-    assert.equal((await app.inject({ method: "POST", url: "/public/demo", payload: { ...booking, phone: "9712500003", email: "b@sunrise.in" } })).statusCode, 409);
+    const post = (url: string, payload: object) => app.inject({ method: "POST", url, payload });
+    assert.equal((await post("/public/demo/code", { ...booking, website: "spam.example" })).statusCode, 400);
+    // A page from before the code asked for one: told to refresh, nothing booked.
+    const old = await post("/public/demo", booking);
+    assert.equal(old.statusCode, 400);
+    assert.equal(old.json().code, "code_required");
+    const { devCode } = (await post("/public/demo/code", booking)).json() as { devCode: string };
+    assert.equal((await post("/public/demo", { ...booking, code: devCode })).statusCode, 200);
+    assert.equal((await post("/public/demo/code", { ...booking, phone: "9712500003", email: "b@sunrise.in" })).statusCode, 409);
   });
 });

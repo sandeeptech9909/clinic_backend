@@ -293,7 +293,7 @@ export function registerApiRoutes(app: AppInstance, services: Services) {
   // The dental lab's own desk: a product of its own, nothing shared with a clinic.
   registerDentalLabRoutes(app, dentalLab, actor);
   registerPublicPricingRoutes(app, publicPricingCtrl);
-  registerDemoRoutes(app, { demo: createDemoService(), actor });
+  registerDemoRoutes(app, { demo: createDemoService({ production: services.env.NODE_ENV === "production" }), actor });
 
   // WhatsApp
   registerWhatsAppRoutes(app, whatsappCtrl, {

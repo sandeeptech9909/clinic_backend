@@ -23,6 +23,21 @@ const demoRow = z.object({
   createdAt: z.string(),
 });
 
+const demoBody = z.object({
+  date: z.string().max(10),
+  time: z.string().max(5),
+  name: z.string().trim().min(2).max(80),
+  clinicName: z.string().trim().min(2).max(120),
+  phone: z.string().trim().min(8).max(20),
+  email: z.string().trim().min(5).max(160),
+  city: z.string().max(80).optional(),
+  kind: kind.optional(),
+  plan: z.enum(["solo", "starter", "pro", "enterprise"]).optional(),
+  note: z.string().max(1000).optional(),
+  /** Hidden from people; only bots fill it. */
+  website: z.string().max(0).optional(),
+});
+
 /** Demo booking on the landing page, and its list in the admin console. */
 export function registerDemoRoutes(
   app: AppInstance,
@@ -38,28 +53,25 @@ export function registerDemoRoutes(
   );
 
   app.post(
+    "/public/demo/code",
+    { schema: { body: demoBody, response: { 200: z.object({ sent: z.literal(true), devCode: z.string().optional() }) } } },
+    async (request) => {
+      await assertRateLimit(`demo-code:ip:${clientIp(request)}`, 10, 60 * 60_000);
+      await assertRateLimit(`demo-code:email:${request.body.email.toLowerCase()}`, 5, 60 * 60_000);
+      return demo.sendCode(request.body);
+    },
+  );
+
+  app.post(
     "/public/demo",
     {
       schema: {
-        body: z.object({
-          date: z.string().max(10),
-          time: z.string().max(5),
-          name: z.string().trim().min(2).max(80),
-          clinicName: z.string().trim().min(2).max(120),
-          phone: z.string().trim().min(8).max(20),
-          email: z.string().trim().min(5).max(160),
-          city: z.string().max(80).optional(),
-          kind: kind.optional(),
-          plan: z.enum(["solo", "starter", "pro", "enterprise"]).optional(),
-          note: z.string().max(1000).optional(),
-          /** Hidden from people; only bots fill it. */
-          website: z.string().max(0).optional(),
-        }),
+        body: demoBody.extend({ code: z.string().trim().max(10).optional() }),
         response: { 200: z.object({ ok: z.literal(true), date: z.string(), time: z.string(), label: z.string() }) },
       },
     },
     async (request) => {
-      await assertRateLimit(`demo:ip:${clientIp(request)}`, 10, 60 * 60_000);
+      await assertRateLimit(`demo:ip:${clientIp(request)}`, 30, 60 * 60_000);
       return demo.book(request.body);
     },
   );

@@ -19,7 +19,7 @@ export interface SendClinicWelcomeEmailParams {
   trialEndsAt: string;
 }
 
-const SUPPORT_EMAIL = "support@clinicturn.com";
+const SUPPORT_EMAIL = "info@clinicturn.com";
 const DEFAULT_EMAIL_FROM = "ClinicTurn <noreply@support.clinicturn.com>";
 
 /** Resend has verified support.clinicturn.com, not the apex clinicturn.com address. */
@@ -720,6 +720,26 @@ ${input.link ? `  <p><a href="${escapeHtml(input.link.href)}">${escapeHtml(input
     text: [...input.lines, ...(input.link ? [`${input.link.text}: ${input.link.href}`] : [])].join("\n\n"),
     storeHtml: true,
   });
+
+/** The code that confirms a demo booking's email. It repeats nothing the visitor typed: anyone can enter any address. */
+export function sendDemoCodeEmail(input: { to: string; code: string }): Promise<boolean> {
+  const text = "Type it on the demo page to book your time. It works for 10 minutes. If you did not ask for a demo, ignore this email.";
+  return dispatchMail({
+    clinicId: null,
+    to: input.to,
+    subject: `${input.code} is your ClinicTurn demo code`,
+    template: "booking_code",
+    liftSuppression: true,
+    html: `<!DOCTYPE html>
+<html lang="en"><body style="font-family: sans-serif; color: #0f172a;">
+  <p>Your ClinicTurn demo code:</p>
+  <p style="font-size:28px;font-weight:700;letter-spacing:6px;margin:8px 0 16px;">${escapeHtml(input.code)}</p>
+  <p>${text}</p>
+</body></html>`,
+    text: `Your ClinicTurn demo code: ${input.code}\n\n${text}`,
+    storeHtml: false,
+  });
+}
 
 /** Tells ClinicTurn that a clinic booked a demo on the website. */
 export function sendDemoOpsEmail({ to, demo, label, adminUrl }: DemoMail & { to: string; adminUrl: string }) {
