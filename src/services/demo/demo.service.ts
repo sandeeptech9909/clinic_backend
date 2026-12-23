@@ -11,8 +11,15 @@ import { requireSuperadmin } from "../admin/admin-clinic.service.ts";
 import { pushAdminInbox } from "../clinic/inbox-notify.service.ts";
 import { sendDemoBookedEmail, sendDemoCancelledEmail, sendDemoCodeEmail, sendDemoOpsEmail } from "../email/mail.service.ts";
 
-/** Where every demo booking is mailed. */
-export const demoInbox = () => (process.env.DEMO_BOOKING_EMAIL || "info@buildbysandeep.dev").trim().toLowerCase();
+/** Everyone who is mailed about a demo booking. DEMO_BOOKING_EMAIL can name others, separated by commas. */
+export const demoInboxes = () => [
+  ...new Set(
+    (process.env.DEMO_BOOKING_EMAIL || "info@clinicturn.com,info@buildbysandeep.dev")
+      .split(",")
+      .map((email) => email.trim().toLowerCase())
+      .filter(Boolean),
+  ),
+];
 
 const withLabel = (demo: DemoBooking) => ({ ...demo, label: demoSlotLabel(demo.date, demo.time) });
 
@@ -111,7 +118,7 @@ export function createDemoService(options: { production: boolean; sendCode?: typ
       // The booking is saved; mail delivery is checked for a few seconds, so the page does not wait for it.
       // A failed mail is sent again by the cron run.
       const adminUrl = `${(process.env.ADMIN_APP_URL || "http://localhost:3003").replace(/\/$/, "")}/demos`;
-      void Promise.allSettled([sendDemoOpsEmail({ to: demoInbox(), demo, label, adminUrl }), sendDemoBookedEmail({ demo, label })]);
+      void Promise.allSettled([...demoInboxes().map((to) => sendDemoOpsEmail({ to, demo, label, adminUrl })), sendDemoBookedEmail({ demo, label })]);
       return { ok: true as const, date: demo.date, time: demo.time, label };
     },
 

@@ -73,8 +73,10 @@ describe("demo booking", () => {
     assert.deepEqual(saturday.slots.map((slot) => slot.free), [true, false, true, true, true]);
 
     // The code mail comes first, then the confirmation.
-    const [ops] = await mails("info@buildbysandeep.dev", 1);
-    for (const part of ["Greenfield Clinic", "Dr. Asha Mehta", "+919825011101", "asha1@greenfield.in", "Surat", "1:00 pm"]) assert.ok(ops!.contentText.includes(part), part);
+    for (const inbox of ["info@clinicturn.com", "info@buildbysandeep.dev"]) {
+      const [ops] = await mails(inbox, 1);
+      for (const part of ["Greenfield Clinic", "Dr. Asha Mehta", "+919825011101", "asha1@greenfield.in", "Surat", "1:00 pm"]) assert.ok(ops!.contentText.includes(part), part);
+    }
     assert.ok((await mails("asha1@greenfield.in", 2)).some((mail) => mail.contentText.includes("1:00 pm to 2:00 pm")));
     assert.ok((await listInboxItems({ audience: "admin" })).some((item) => item.href === "/demos" && item.title.includes("Greenfield Clinic")));
     assert.equal((await demo.list(admin)).demos[0]!.status, "booked");
