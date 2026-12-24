@@ -44,6 +44,16 @@ export async function appendConsent(input: Omit<ConsentDoc, "_id" | "createdAt" 
   );
 }
 
+/** The same proof for many patients at once (an imported list). */
+export async function appendConsents(inputs: Array<Omit<ConsentDoc, "_id" | "createdAt" | "phoneLast4"> & { phone: string }>) {
+  if (!inputs.length) return;
+  const createdAt = new Date().toISOString();
+  await collection<ConsentDoc>("consent_log").insertMany(
+    inputs.map(({ phone, ...rest }) => ({ _id: crypto.randomUUID(), ...rest, phoneLast4: last4(phone), createdAt })),
+    mongoOptions(),
+  );
+}
+
 /** A patient's consent history: events explicitly associated with their record. */
 export async function listConsent(clinicId: string, patientId: string) {
   const rows = await collection<ConsentDoc>("consent_log")

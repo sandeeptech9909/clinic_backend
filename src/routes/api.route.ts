@@ -7,6 +7,8 @@ import { createFeedbackService } from "../services/clinic/feedback.service.ts";
 import { registerRxTemplateRoutes } from "./clinic/rx-template.route.ts";
 import { registerRxLibraryRoutes } from "./clinic/rx-library.route.ts";
 import { registerAiRoutes, registerImportRoutes } from "./clinic/ai.route.ts";
+import { registerPatientDataRoutes } from "./clinic/patient-data.route.ts";
+import { createPatientDataService } from "../services/clinic/patient-data.service.ts";
 import { registerCareRoutes, registerClinicOpsRoutes, registerInsightRoutes, registerSignupPhoneRoutes } from "./clinic/care.route.ts";
 import { createSignupPhoneService } from "../services/clinic/signup-phone.service.ts";
 import { createCareService } from "../services/clinic/care.service.ts";
@@ -271,6 +273,7 @@ export function registerApiRoutes(app: AppInstance, services: Services) {
   registerInsightRoutes(app, services.notifications, actor);
   registerAiRoutes(app, actor);
   registerImportRoutes(app, actor, (staff, input) => services.queue.createPatient(staff, input));
+  registerPatientDataRoutes(app, createPatientDataService(), actor);
   registerFeedbackRoutes(app, createFeedbackService(), actor);
   registerSyncRoutes(app, anyActor);
   registerClientErrorRoutes(app, actor);

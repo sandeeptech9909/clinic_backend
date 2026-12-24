@@ -50,7 +50,7 @@ export type PatientMedical = {
 
 export const EMPTY_MEDICAL: PatientMedical = { allergies: [], conditions: [], bloodGroup: null, note: null, updatedAt: null, updatedByName: null };
 
-type PatientDoc = {
+export type PatientDoc = {
   _id: string;
   clinicId: string;
   name: string;
@@ -74,7 +74,7 @@ type PatientDoc = {
   medical?: Partial<PatientMedical> | null;
 };
 
-function mapPatient(row: PatientDoc): PatientRecord {
+export function mapPatient(row: PatientDoc): PatientRecord {
   return {
     id: row._id,
     clinicId: row.clinicId,

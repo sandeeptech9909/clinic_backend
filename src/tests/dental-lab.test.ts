@@ -175,7 +175,7 @@ describe("dental lab", () => {
       caseIds: [caseId, other.id],
       extraItems: [{ service: "Acrylic retainer", details: "Upper arch", units: 1, rate: 800 }],
       gstRate: 0,
-      dueDate: "2026-12-23",
+      dueDate: getClinicToday("Asia/Kolkata"),
     });
     invoiceId = draft.id;
     assert.match(draft.invoiceNo, /^LAB-\d{4}-001$/);
