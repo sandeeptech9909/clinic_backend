@@ -207,9 +207,10 @@ const PAID = "#15803d";
 const DUE = "#b91c1c";
 
 /**
- * The lab's invoice to a clinic, in the house style and the lab's own colour: its logo or initials,
- * what is due large at the top, the items, the totals with the amount in words, every payment
- * with what was left after it, a UPI code to scan, bank details, terms and a signature.
+ * The lab's invoice to a clinic: a white page in the lab's own colour. At the top its logo and
+ * the word Invoice, then who it is from and for, then one panel with what is owed, by when and a
+ * UPI code to pay it. Under that the items, totals, every payment with what was left after it,
+ * bank details, terms and a signature.
  */
 export function renderDentalInvoicePdf(input: {
   lab: ClinicRecord;
@@ -232,39 +233,105 @@ export function renderDentalInvoicePdf(input: {
   const page = letterheadDocument({
     title: `${title} ${invoice.invoiceNo}`,
     accent: style.accent,
-    head: {
-      name: legal,
-      tagline: style.tagline || "Dental laboratory",
-      address: [lab.address, [lab.city, lab.state].filter(Boolean).join(", "), lab.pincode].filter(Boolean).join(", ") || null,
-      phone: lab.phone || null,
-      email: input.ownerEmail,
-      extra: lab.gstin ? [`GSTIN ${lab.gstin}`] : [],
-      logo: input.logo ?? null,
-      logoWidth: 130,
-      centered: style.layout === "center",
-    },
-    right: { title: paidUp ? rupees(invoice.total) : rupees(invoice.balance), titleSize: 22, titleColor: "ink", share: 0.25, lines: [paidUp ? "Paid in full" : "Balance due"] },
-    band: { label: title, meta: `No. ${invoice.invoiceNo}   ·   ${formatDentalDate(invoice.invoiceDate)}` },
-    footer: { note: null, line: `${legal}${lab.phone ? ` · ${lab.phone}` : ""} · Made with ClinicTurn` },
+    plain: true,
+    head: { name: legal, logo: input.logo ?? null, logoWidth: 150, centered: style.layout === "center" },
+    band: { label: title, meta: invoice.invoiceNo },
+    footer: { note: null, line: [legal, lab.phone, "Made with ClinicTurn"].filter(Boolean).join("  ·  ") },
   });
-  const { doc, text, M, inner } = page;
+  const { doc, text, M, inner, mark } = page;
+  const edge = M + inner;
 
-  page.grid([
-    [
-      { label: "Billed to", value: [client.name, client.doctorName && client.doctorName !== client.name ? client.doctorName : null].filter(Boolean).join("\n"), share: 0.46, strong: true },
-      { label: "Invoice date", value: formatDentalDate(invoice.invoiceDate), share: 0.18 },
-      { label: "Pay by", value: paidUp ? "—" : formatDentalDate(invoice.dueDate), share: 0.18 },
-      { label: "Status", value: status, share: 0.18, strong: true, tone },
-    ],
-    ...(client.address || client.phone ? [[{ label: "Address and phone", value: [client.address, client.phone].filter(Boolean).join("  ·  "), share: 1 }]] : []),
-  ]);
+  // ——— The lab's name beside its logo, and what this paper is ———
+  const tagline = style.tagline || "Dental laboratory";
+  let y = mark.top;
+  if (style.layout === "center") {
+    y += mark.height + 8;
+    y += text(legal, M, y, { size: 17, bold: true, width: inner, align: "center" }) + 1;
+    y += text(tagline, M, y, { size: 9.5, color: MUTED, width: inner, align: "center" }) + 18;
+  } else {
+    const nameX = M + mark.width + 14;
+    const nameW = edge - 190 - nameX;
+    const nameH = page.heightOf(legal, 15, nameW, true) + page.heightOf(tagline, 9.5, nameW) + 1;
+    const nameY = y + Math.max(0, (mark.height - nameH) / 2);
+    const under = text(legal, nameX, nameY, { size: 15, bold: true, width: nameW }) + 1;
+    text(tagline, nameX, nameY + under, { size: 9.5, color: MUTED, width: nameW });
+    text(title, edge - 180, y + 2, { size: 24, bold: true, color: page.accent, width: 180, align: "right" });
+    text(invoice.invoiceNo, edge - 180, y + 37, { size: 11, bold: true, width: 180, align: "right" });
+    y += Math.max(mark.height, nameH) + 22;
+  }
+
+  // ——— From, billed to, and the dates ———
+  const colW = 172;
+  const party = (label: string, name: string | null, lines: Array<string | null | undefined>, x: number) => {
+    page.label(label, x, y, colW);
+    const at = y + 14;
+    const nameH = name ? text(name, x, at, { size: 10.5, bold: true, width: colW }) : -2;
+    const body = lines.filter(Boolean).join("\n");
+    return at + nameH + 2 + (body ? text(body, x, at + nameH + 2, { size: 9, color: MUTED, width: colW }) : 0);
+  };
+  const address = [lab.address, [lab.city, lab.state].filter(Boolean).join(", "), lab.pincode].filter(Boolean).join(", ");
+  const fromEnd = party("From", null, [legal === lab.name ? null : lab.name, address, lab.phone, input.ownerEmail, lab.gstin ? `GSTIN ${lab.gstin}` : null], M);
+  const toEnd = party("Billed to", client.name, [client.doctorName !== client.name ? client.doctorName : null, client.address, client.phone], M + colW + 20);
+  const factX = M + (colW + 20) * 2;
+  const factW = edge - factX;
+  let fy = y;
+  if (style.layout === "center") {
+    text(title, factX, fy - 5, { size: 16, bold: true, color: page.accent, width: factW, align: "right" });
+    text(invoice.invoiceNo, factX, fy + 17, { size: 10.5, bold: true, width: factW, align: "right" });
+    fy += 38;
+  }
+  const fact = (label: string, value: string, tone = INK) => {
+    text(label, factX, fy, { size: 9, color: MUTED });
+    text(value, factX + 50, fy, { size: 9, bold: true, color: tone, width: factW - 50, align: "right" });
+    fy += 16;
+  };
+  fact("Date", formatDentalDate(invoice.invoiceDate));
+  if (!paidUp && invoice.dueDate) fact("Pay by", formatDentalDate(invoice.dueDate));
+  fact("Status", status, tone);
+  y = Math.max(fromEnd, toEnd, fy) + 16;
+
+  // ——— What is owed, by when, and the code that pays it ———
+  const payable = live ? invoice.balance : 0;
+  const upi = payable > 0 && lab.deskUpiVpa ? buildUpiPayUrl({ vpa: lab.deskUpiVpa, payeeName: legal, amount: payable, note: invoice.invoiceNo })?.replaceAll("+", "%20") : null;
+  const panelH = upi ? 98 : 72;
+  doc.roundedRect(M, y, inner, panelH, 8).fill(page.tint);
+  const say = paidUp ? "Paid in full" : live ? "Balance due" : invoice.status === "draft" ? "Draft total" : "Cancelled";
+  const small = paidUp
+    ? "Thank you. Nothing is left to pay."
+    : live
+      ? [invoice.dueDate ? `Please pay by ${formatDentalDate(invoice.dueDate)}` : null, invoice.paid > 0 ? `${rupees(invoice.paid)} of ${rupees(invoice.total)} received` : null].filter(Boolean).join("  ·  ")
+      : "";
+  const py = y + (panelH - 50) / 2 - 2;
+  text(say, M + 18, py, { size: 9.5, bold: true, color: paidUp ? PAID : MUTED });
+  text(paidUp || !live ? rupees(invoice.total) : rupees(invoice.balance), M + 18, py + 12, { size: 24, bold: true });
+  if (small) text(small, M + 18, py + 44, { size: 9, color: MUTED, width: 300 });
+  if (upi) {
+    // White around the code, or phones cannot find its edges.
+    const plate = 88;
+    const plateX = edge - plate - 8;
+    doc.roundedRect(plateX, y + 5, plate, plate, 5).fill("#ffffff");
+    const code = QRCode.create(upi, { errorCorrectionLevel: "L" }).modules;
+    const size = 76;
+    const cell = size / code.size;
+    for (let row = 0; row < code.size; row += 1) {
+      for (let col = 0; col < code.size; col += 1) {
+        // A hair over one cell, so viewers show no white lines between them.
+        if (code.get(row, col)) doc.rect(plateX + 6 + col * cell, y + 11 + row * cell, cell + 0.1, cell + 0.1);
+      }
+    }
+    doc.fill("#000000");
+    const sayW = 118;
+    text("Scan to pay by UPI", plateX - sayW - 12, y + 35, { size: 9.5, bold: true, width: sayW, align: "right" });
+    text(lab.deskUpiVpa!, plateX - sayW - 12, y + 50, { size: 8.5, color: MUTED, width: sayW, align: "right" });
+  }
+  page.y = y + panelH + 14;
 
   // ——— Items. The delivery column is there only when something was delivered. ———
   const delivered = invoice.items.some((item) => item.deliveryDate);
   let lastGroup: string | null = null;
   page.table(
     [
-      { label: "No.", width: 32 },
+      { label: "#", width: 24 },
       { label: "Item", width: 0 },
       ...(delivered ? [{ label: "Delivered", width: 74 }] : []),
       { label: "Units", width: 42, align: "right" as const },
@@ -297,62 +364,38 @@ export function renderDentalInvoicePdf(input: {
     if (invoice.gstMode === "inter") rows.push([`IGST (${invoice.gstRate}%)`, rupees(invoice.igst)]);
     else rows.push([`CGST (${invoice.gstRate / 2}%)`, rupees(invoice.cgst)], [`SGST (${invoice.gstRate / 2}%)`, rupees(invoice.sgst)]);
   }
-  const boxW = 236;
-  const boxX = M + inner - boxW;
-  const leftW = inner - boxW - 24;
-  const boxH = 10 + rows.length * 18 + 34 + 8 + 2 * 20 + 8;
-  const payable = live ? invoice.balance : 0;
-  const upi = payable > 0 && lab.deskUpiVpa ? buildUpiPayUrl({ vpa: lab.deskUpiVpa, payeeName: legal, amount: payable, note: invoice.invoiceNo })?.replaceAll("+", "%20") : null;
+  const boxW = 224;
+  const boxX = edge - boxW;
+  const leftW = inner - boxW - 32;
+  const boxH = rows.length * 18 + 38 + (invoice.paid > 0 ? 38 : 0);
   const words = rupeesInWords(invoice.total);
-  const bankH = style.bankDetails ? page.heightOf(style.bankDetails, 9, leftW) + 22 : 0;
-  const leftH = 13 + page.heightOf(words, 10, leftW, true) + 12 + (upi ? 100 : 0) + bankH;
+  const leftH = 13 + page.heightOf(words, 9.5, leftW) + (style.bankDetails ? page.heightOf(style.bankDetails, 9.5, leftW) + 26 : 0);
   page.ensure(Math.max(boxH, leftH) + 10);
   const top = page.y;
-
-  doc.roundedRect(boxX, top, boxW, boxH, 6).fill(page.tint);
-  let y = top + 10;
-  for (const [name, value] of rows) {
-    text(name, boxX + 12, y, { size: 9.5, color: MUTED, width: 110 });
-    text(value, boxX + 122, y, { size: 9.5, width: boxW - 134, align: "right" });
+  y = top;
+  const sum = (name: string, value: string, options: { strong?: boolean; color?: string } = {}) => {
+    text(name, boxX, y, { size: 9.5, bold: options.strong, color: options.strong ? INK : MUTED });
+    text(value, boxX + 90, y, { size: 9.5, bold: options.strong, color: options.color ?? INK, width: boxW - 90, align: "right" });
     y += 18;
+  };
+  for (const [name, value] of rows) sum(name, value);
+  doc.moveTo(boxX, y + 1).lineTo(edge, y + 1).lineWidth(1).strokeColor(INK).stroke();
+  text("Total", boxX, y + 12, { size: 12, bold: true });
+  text(rupees(invoice.total), boxX + 70, y + 9, { size: 15, bold: true, color: page.accent, width: boxW - 70, align: "right" });
+  y += 40;
+  if (invoice.paid > 0) {
+    sum("Received", `− ${rupees(invoice.paid)}`, { color: PAID });
+    sum("Balance due", rupees(invoice.balance), { strong: true });
   }
-  doc.rect(boxX, y, boxW, 34).fill(page.accent);
-  text("Total", boxX + 12, y + 11, { size: 11, bold: true, color: "#ffffff" });
-  text(rupees(invoice.total), boxX + 90, y + 9, { size: 14, bold: true, color: "#ffffff", width: boxW - 102, align: "right" });
-  y += 42;
-  text("Paid", boxX + 12, y, { size: 10, color: MUTED });
-  text(rupees(invoice.paid), boxX + 122, y, { size: 10, bold: true, color: invoice.paid > 0 ? PAID : INK, width: boxW - 134, align: "right" });
-  y += 20;
-  text("Balance due", boxX + 12, y, { size: 11, bold: true });
-  text(rupees(invoice.balance), boxX + 102, y - 1, { size: 12, bold: true, color: live && invoice.balance > 0 ? DUE : PAID, width: boxW - 114, align: "right" });
 
-  let ly = top;
-  page.label("Amount in words", M, ly, leftW);
-  ly += 13;
-  text(words, M, ly, { size: 10, bold: true, width: leftW });
-  ly += page.heightOf(words, 10, leftW, true) + 12;
-  if (upi) {
-    const size = 88;
-    const code = QRCode.create(upi, { errorCorrectionLevel: "M" }).modules;
-    const cell = size / code.size;
-    for (let row = 0; row < code.size; row += 1) {
-      for (let col = 0; col < code.size; col += 1) {
-        // A hair over one cell, so viewers show no white lines between them.
-        if (code.get(row, col)) doc.rect(M + col * cell, ly + row * cell, cell + 0.15, cell + 0.15);
-      }
-    }
-    doc.fill("#000000");
-    const tx = M + size + 14;
-    page.label("Scan to pay by UPI", tx, ly + 14, leftW - size - 14, page.accent);
-    text(rupees(payable), tx, ly + 28, { size: 15, bold: true });
-    text(lab.deskUpiVpa!, tx, ly + 50, { size: 9, color: MUTED, width: leftW - size - 14 });
-    ly += 100;
-  }
+  page.label("Total in words", M, top, leftW);
+  let ly = top + 13 + text(words, M, top + 13, { size: 9.5, width: leftW });
   if (style.bankDetails) {
+    ly += 13;
     page.label("Bank transfer", M, ly, leftW);
-    text(style.bankDetails, M, ly + 12, { size: 9, width: leftW });
+    text(style.bankDetails, M, ly + 13, { size: 9.5, width: leftW });
   }
-  page.y = Math.max(top + boxH, top + leftH) + 16;
+  page.y = Math.max(top + boxH, top + leftH) + 12;
 
   // Money can come in any part on any day: each payment shows what was left after it.
   const received = invoice.payments.filter((payment) => payment.amount !== 0).sort((a, b) => a.date.localeCompare(b.date));
@@ -383,9 +426,9 @@ export function renderDentalInvoicePdf(input: {
   const signX = M + inner - signW;
   const termsW = inner - signW - 40;
   const termsH = style.terms ? page.heightOf(style.terms, 9, termsW) + 12 : 0;
-  const footH = Math.max(62, termsH);
+  const footH = Math.max(56, termsH);
   page.ensure(footH);
-  const foot = Math.max(page.y, page.H - 50 - 14 - footH);
+  const foot = Math.max(page.y, page.H - 50 - 2 - footH);
   if (style.terms) {
     page.label("Terms", M, foot, termsW);
     text(style.terms, M, foot + 12, { size: 9, color: MUTED, width: termsW });

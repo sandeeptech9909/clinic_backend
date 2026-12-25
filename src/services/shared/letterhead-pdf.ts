@@ -62,6 +62,8 @@ export function letterheadDocument(input: {
   /** The band under the letterhead: "TEST ORDER" on the left, "No. … · date" on the right. */
   band: { label: string; meta?: string | null };
   footer: { note?: string | null; line: string };
+  /** White page, thin lines and no bands. The caller draws the top of the first page itself. */
+  plain?: boolean;
 }) {
   const accent = input.accent && /^#[0-9a-f]{6}$/i.test(input.accent) ? input.accent : DEFAULT_ACCENT;
   // Contrasting text for custom prescription backgrounds; leave other documents alone.
@@ -121,8 +123,9 @@ export function letterheadDocument(input: {
   const label = (value: string, x: number, y: number, width?: number, color = MUTED) => text(value.toUpperCase(), x, y, { size: input.prescription ? 9 : 7.5, color, bold: true, width });
 
   // ——— Letterhead ———
-  doc.rect(0, 0, W, 6).fill(accent);
-  let y = 28;
+  const plain = Boolean(input.plain);
+  if (!plain) doc.rect(0, 0, W, 6).fill(accent);
+  let y = plain ? 32 : 28;
   let textX = M;
   const logoSize = 56;
   const centered = Boolean(input.head.centered) && !input.prescription;
@@ -153,7 +156,10 @@ export function letterheadDocument(input: {
     text(initials, markX, y + 17, { size: 18, bold: true, color: onAccent, width: logoSize, align: "center" });
   }
   textX = M + logoW + 14;
-  if (input.prescription) {
+  if (plain) {
+    // Only the mark: the document writes its own top around it.
+    y += logoSize;
+  } else if (input.prescription) {
     const metaWidth = 134;
     const metaX = W - M - metaWidth;
     const contentWidth = metaX - textX - 12;
@@ -219,13 +225,13 @@ export function letterheadDocument(input: {
 
   }
 
-  const bottom = H - FOOTER - 14;
+  const bottom = H - FOOTER - (plain ? 2 : 14);
   const state = { y };
   /** Room for `height` more on this page, or a new page. Returns true when a page was added. */
   const ensure = (height: number) => {
     if (state.y + height <= bottom) return false;
     doc.addPage();
-    doc.rect(0, 0, W, 6).fill(accent);
+    if (!plain) doc.rect(0, 0, W, 6).fill(accent);
     text(`${input.head.name} · ${input.band.label}${input.band.meta ? ` · ${input.band.meta}` : ""} (continued)`, M, 18, { size: 8, color: MUTED, width: inner });
     state.y = 40;
     return true;
@@ -300,15 +306,21 @@ export function letterheadDocument(input: {
     const strongSize = input.prescription ? 12 : 10;
     const pad = input.prescription ? 10 : options.dense ? 4 : 7;
     const headerHeight = input.prescription ? 32 : 22;
+    // A plain table has no box: its text lines up with the page's own edges.
+    const gutter = (index: number) => (plain && index === 0 ? 0 : 6);
+    const cellW = (index: number) => widths[index]! - gutter(index) - (plain && index === columns.length - 1 ? 0 : 6);
     const widths = columns.map((column) => column.width);
     const flex = widths.findIndex((width) => width === 0);
     if (flex >= 0) widths[flex] = inner - widths.reduce((sum, width) => sum + width, 0);
     const head = () => {
-      doc.rect(M, state.y, inner, headerHeight).fill(input.prescription ? accent : tint);
-      doc.rect(M, state.y, inner, headerHeight).lineWidth(0.7).strokeColor(LINE).stroke();
+      if (plain) doc.moveTo(M, state.y + headerHeight).lineTo(W - M, state.y + headerHeight).lineWidth(1).strokeColor(INK).stroke();
+      else {
+        doc.rect(M, state.y, inner, headerHeight).fill(input.prescription ? accent : tint);
+        doc.rect(M, state.y, inner, headerHeight).lineWidth(0.7).strokeColor(LINE).stroke();
+      }
       let x = M;
       columns.forEach((column, index) => {
-        text(column.label, x + 6, state.y + (input.prescription ? 10 : 7), { size: input.prescription ? 10 : 8, bold: true, color: input.prescription ? onAccent : MUTED, width: widths[index]! - 12, align: column.align });
+        text(column.label, x + gutter(index), state.y + (input.prescription ? 10 : 7), { size: input.prescription ? 10 : 8, bold: true, color: input.prescription ? onAccent : MUTED, width: cellW(index), align: column.align });
         x += widths[index]!;
       });
       state.y += headerHeight;
@@ -323,33 +335,36 @@ export function letterheadDocument(input: {
     let rowIndex = 0;
     for (const row of rows) {
       const cellHeights = row.cells.map((cell, index) => {
-        const width = widths[index]! - 12;
+        const width = cellW(index);
         if (typeof cell === "string") return heightOf(cell, cellSize, width);
         return heightOf(cell.text, strongSize, width, cell.strong) + (cell.sub ? heightOf(cell.sub, 8, width) + 1 : 0);
       });
       const rowH = Math.max(...cellHeights) + pad * 2;
       if (ensure(rowH + (row.band ? 20 : 0))) head();
       if (row.band) {
-        doc.rect(M, state.y, inner, 20).fill(shade(accent, 0.96));
-        doc.rect(M, state.y, inner, 20).lineWidth(0.7).strokeColor(LINE).stroke();
-        text(row.band, M + 8, state.y + 6, { size: 8.5, bold: true, color: accent, width: inner - 16 });
+        if (!plain) {
+          doc.rect(M, state.y, inner, 20).fill(shade(accent, 0.96));
+          doc.rect(M, state.y, inner, 20).lineWidth(0.7).strokeColor(LINE).stroke();
+        }
+        text(row.band, M + (plain ? 0 : 8), state.y + (plain ? 9 : 6), { size: 8.5, bold: true, color: accent, width: inner - 16 });
         state.y += 20;
       }
       if (input.prescription && rowIndex++ % 2) doc.rect(M, state.y, inner, rowH).fill("#f7f9fb");
       if (row.highlight) doc.rect(M, state.y, inner, rowH).fill(tint);
       let x = M;
       row.cells.forEach((cell, index) => {
-        const width = widths[index]! - 12;
+        const width = cellW(index);
+        const left = x + gutter(index);
         const align = columns[index]!.align;
-        if (typeof cell === "string") text(cell, x + 6, state.y + pad, { size: cellSize, width, align });
+        if (typeof cell === "string") text(cell, left, state.y + pad, { size: cellSize, width, align });
         else {
-          text(cell.text, x + 6, state.y + pad, { size: strongSize, bold: cell.strong, color: cell.color ?? INK, width, align });
-          if (cell.sub) text(cell.sub, x + 6, doc.y + 1, { size: 8, color: MUTED, width, align });
+          text(cell.text, left, state.y + pad, { size: strongSize, bold: cell.strong, color: cell.color ?? INK, width, align });
+          if (cell.sub) text(cell.sub, left, doc.y + 1, { size: 8, color: MUTED, width, align });
         }
         x += widths[index]!;
 
       });
-      if (input.prescription) doc.moveTo(M, state.y + rowH).lineTo(W - M, state.y + rowH).lineWidth(0.6).strokeColor(LINE).stroke();
+      if (input.prescription || plain) doc.moveTo(M, state.y + rowH).lineTo(W - M, state.y + rowH).lineWidth(0.6).strokeColor(LINE).stroke();
       else doc.rect(M, state.y, inner, rowH).lineWidth(0.7).strokeColor(LINE).stroke();
       state.y += rowH;
     }
@@ -389,7 +404,8 @@ export function letterheadDocument(input: {
     const range = doc.bufferedPageRange();
     for (let index = range.start; index < range.start + range.count; index += 1) {
       doc.switchToPage(index);
-      doc.rect(0, H - FOOTER, W, FOOTER).fill(tint);
+      if (plain) doc.moveTo(M, H - FOOTER + 6).lineTo(W - M, H - FOOTER + 6).lineWidth(0.7).strokeColor(LINE).stroke();
+      else doc.rect(0, H - FOOTER, W, FOOTER).fill(tint);
       let fy = H - FOOTER + 9;
       if (input.footer.note) {
         // One line of note at most: a long note is cut, so it never runs into the line under it.
@@ -424,6 +440,8 @@ export function letterheadDocument(input: {
     M,
     W,
     H,
+    /** The logo's box at the top left, or in the middle when centred. */
+    mark: { width: logoW, height: logoSize, top: plain ? 32 : 28 },
     inner,
     get y() {
       return state.y;
