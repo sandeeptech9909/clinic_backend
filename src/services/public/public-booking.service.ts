@@ -1,5 +1,5 @@
 import { AppError } from "../../lib/errors.ts";
-import { planLimitsFor } from "../../domain.ts";
+import { canRunDesk, planLimitsFor } from "../../domain.ts";
 import { clinicBookingLink, clinicBookingPageUrl } from "../../lib/booking-link.ts";
 import { isTrialExpired } from "../../lib/subscription.ts";
 import { findClinicBySlug, type ClinicRecord } from "../../repositories/clinic.repository.ts";
@@ -8,9 +8,10 @@ import type { createBookingService } from "../clinic/booking.service.ts";
 import type { NotificationService } from "../whatsapp/notification.service.ts";
 import type { LabService } from "../lab/lab.service.ts";
 import { getLabSettings, listLabTests, type LabTest } from "../../repositories/lab.repository.ts";
+import { findStaffById } from "../../repositories/staff.repository.ts";
 import { findPatientsByPhone } from "../../repositories/patient.repository.ts";
 import { maskPhone } from "../../lib/phone.ts";
-import { normalizeEmail, readEmailProof, readPhoneProof, readRebookToken } from "../../lib/rebook-link.ts";
+import { normalizeEmail, readDeskToken, readEmailProof, readPhoneProof, readRebookToken } from "../../lib/rebook-link.ts";
 import { toE164 } from "../../lib/phone.ts";
 import { buildUpiPayUrl } from "../../lib/upi-pay.ts";
 import { clinicHasRazorpay, createVisitPaymentLink } from "../clinic/clinic-razorpay.service.ts";
@@ -33,7 +34,7 @@ export type PublicBookingInput = {
   /** Labs only: the tests picked, and where the sample is taken. */
   tests?: string[] | null;
   collection?: "lab" | "home" | null;
-  address?: { line: string; pincode: string; landmark?: string | null } | null;
+  address?: { line: string; pincode: string; landmark?: string | null; location?: { lat: number; lng: number } | null } | null;
   /** Labs only: the doctor who sent the patient, if the patient says. */
   referredBy?: string | null;
   /** From a "book your new day" link: the WhatsApp number (and family) the link was sent to. */
@@ -46,6 +47,8 @@ export type PublicBookingInput = {
   emailProof?: string | null;
   /** From the code sent to the WhatsApp number (once Meta approved the code template). */
   phoneProof?: string | null;
+  /** From the lab desk's "New booking" button: reception books for the patient, without a code. */
+  deskToken?: string | null;
   consent: true;
 };
 
@@ -184,7 +187,17 @@ export function createPublicBookingService(
       // the number (WhatsApp) or to the email must have been entered.
       let phoneVerified: boolean | null = input.rebookToken ? true : null;
       let email: string | null = null;
-      if (!input.rebookToken && (options.requirePhoneCheck || input.emailProof || input.phoneProof)) {
+      let atDesk = false;
+      if (input.deskToken) {
+        const desk = readDeskToken(input.deskToken);
+        // The login must still work here: a removed or switched-off person cannot keep booking.
+        const person = desk && desk.clinicId === clinic.id ? await findStaffById(desk.staffId) : null;
+        if (!person || person.clinicId !== clinic.id || person.deletedAt || !canRunDesk(person)) {
+          throw new AppError(403, "This desk page has expired. Open New booking from the lab desk again.");
+        }
+        atDesk = true;
+      }
+      if (!input.rebookToken && !atDesk && (options.requirePhoneCheck || input.emailProof || input.phoneProof)) {
         const byPhone = readPhoneProof(input.phoneProof);
         const e164 = toE164(phone.replace(/\D/g, "").replace(/^91(?=\d{10}$)/, ""), clinic.country || "IN");
         const phoneOk = byPhone !== null && byPhone.clinicId === clinic.id && byPhone.phone === e164;
@@ -255,7 +268,8 @@ export function createPublicBookingService(
         patientId: known?.id ?? null,
         guardianName: input.guardianName?.trim() || null,
         source: "web",
-        selfBooked: true,
+        // Reception's own booking is a desk booking, not an online one.
+        selfBooked: !atDesk,
         phoneVerified,
         email,
         consent: true,

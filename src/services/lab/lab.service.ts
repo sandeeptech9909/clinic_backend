@@ -5,6 +5,8 @@ import { clinicOf } from "../../lib/access.ts";
 import { formatClinicDate, getClinicToday, isValidIsoDate } from "../../lib/dates.ts";
 import { AppError } from "../../lib/errors.ts";
 import { signLabReportToken, readLabReportToken } from "../../lib/lab-report-link.ts";
+import { clinicBookingPageUrl } from "../../lib/booking-link.ts";
+import { signDeskToken } from "../../lib/rebook-link.ts";
 import { signInvoiceToken } from "../../lib/invoice-link.ts";
 import { maskPhone } from "../../lib/phone.ts";
 import { findAppointment, updatePayment, updateStatus } from "../../repositories/appointment.repository.ts";
@@ -331,6 +333,15 @@ export function createLabService(notifications: NotificationService, secret: str
     },
 
     /** Who referred the patient. Shown on the desk and counted in the month's referrals. */
+    /** The booking page for reception: signed, so the patient at the counter needs no code. */
+    async deskBookingLink(staff: StaffRecord) {
+      const clinic = await labFor(staff);
+      const token = signDeskToken({ clinicId: clinic.id, staffId: staff.id });
+      if (!token) throw new AppError(503, "Desk booking is not set up on this server.");
+      // After "#", so the key never reaches a server log or another site.
+      return { url: `${clinicBookingPageUrl(clinic)}#desk=${token}` };
+    },
+
     async setReferral(staff: StaffRecord, appointmentId: string, input: { name: string; phone?: string | null }) {
       const clinic = await labFor(staff);
       const lab = await findLabVisit(clinic.id, appointmentId);
@@ -684,7 +695,7 @@ export function createLabService(notifications: NotificationService, secret: str
     },
 
     /** Builds the lab part of a booking from the tests the patient picked. Throws a plain message when it cannot. */
-    async buildVisit(clinic: ClinicRecord, input: { testIds: string[]; collection: "lab" | "home"; address?: { line: string; pincode: string; landmark?: string | null } | null; referredBy?: string | null }): Promise<LabVisit> {
+    async buildVisit(clinic: ClinicRecord, input: { testIds: string[]; collection: "lab" | "home"; address?: { line: string; pincode: string; landmark?: string | null; location?: { lat: number; lng: number } | null } | null; referredBy?: string | null }): Promise<LabVisit> {
       const ids = [...new Set(input.testIds)];
       if (ids.length === 0) throw new AppError(400, "Choose at least one test.");
       if (ids.length > 30) throw new AppError(400, "Choose up to 30 tests in one booking.");
@@ -709,7 +720,7 @@ export function createLabService(notifications: NotificationService, secret: str
         const pincode = input.address?.pincode?.replace(/\s/g, "") ?? "";
         if (line.length < 8) throw new AppError(400, "Enter the full home address for sample collection: house, street and area.");
         if (!/^[1-9]\d{5}$/.test(pincode)) throw new AppError(400, "Enter the 6-digit PIN code of the home address.");
-        address = { line: line.slice(0, 200), pincode, landmark: input.address?.landmark?.trim().slice(0, 80) || null };
+        address = { line: line.slice(0, 200), pincode, landmark: input.address?.landmark?.trim().slice(0, 80) || null, location: input.address?.location ?? null };
       }
       const subtotal = chosen.reduce((sum, row) => sum + row.price, 0);
       const homeCharge = input.collection === "home" ? homeChargeFor(await getLabSettings(clinic.id), subtotal) : 0;

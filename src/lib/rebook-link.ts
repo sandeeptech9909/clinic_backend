@@ -127,3 +127,35 @@ export function readEmailProof(token: string | null | undefined, now = Date.now(
 export function normalizeEmail(input: string | null | undefined) {
   return (input ?? "").trim().toLowerCase();
 }
+
+const DESK_MS = 4 * 60 * 60 * 1000;
+
+/**
+ * The key a lab's "New booking" button puts in the booking page: reception is signed in and the
+ * patient is in front of them (or on the phone), so no code is sent. Works for half a working day.
+ */
+export type DeskKey = { clinicId: string; staffId: string };
+
+function signDeskBody(body: string, key: string) {
+  return createHmac("sha256", `desk-booking:${key}`).update(body).digest("base64url");
+}
+
+export function signDeskToken(input: DeskKey, now = Date.now()): string | null {
+  const key = secret();
+  if (!key) return null;
+  const body = Buffer.from(JSON.stringify({ c: input.clinicId, s: input.staffId, e: now + DESK_MS })).toString("base64url");
+  return `${body}.${signDeskBody(body, key)}`;
+}
+
+export function readDeskToken(token: string | null | undefined, now = Date.now()): DeskKey | null {
+  const key = secret();
+  const [body, signature] = (token ?? "").split(".");
+  if (!key || !body || !signature || !safeEqual(signature, signDeskBody(body, key))) return null;
+  try {
+    const payload = JSON.parse(Buffer.from(body, "base64url").toString()) as { c?: string; s?: string; e?: number };
+    if (!payload.c || !payload.s || !payload.e || payload.e <= now) return null;
+    return { clinicId: payload.c, staffId: payload.s };
+  } catch {
+    return null;
+  }
+}

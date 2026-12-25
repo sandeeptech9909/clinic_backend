@@ -62,6 +62,8 @@ export function registerLabRoutes(app: AppInstance, lab: LabService, actor: (hea
     async (request) => lab.setReferral(await actor(request.headers.authorization), request.params.appointmentId, request.body),
   );
 
+  app.post("/lab/desk-link", async (request) => lab.deskBookingLink(await actor(request.headers.authorization)));
+
   app.get("/lab/referrals", { schema: { querystring: z.object({ month: z.string().max(7) }) } }, async (request) =>
     lab.referrals(await actor(request.headers.authorization), request.query.month),
   );

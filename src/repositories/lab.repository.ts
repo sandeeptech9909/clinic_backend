@@ -43,7 +43,7 @@ export type LabVisit = {
   paidTo?: { staffId: string; name: string } | null;
   collection: "lab" | "home";
   /** Where to collect the sample, for home collection only. */
-  address: { line: string; pincode: string; landmark: string | null } | null;
+  address: { line: string; pincode: string; landmark: string | null; location?: { lat: number; lng: number } | null } | null;
   fastingHours: number;
   sampleStatus: SampleStatus;
   collectedAt: string | null;

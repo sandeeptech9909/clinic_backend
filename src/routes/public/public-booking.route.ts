@@ -1,7 +1,7 @@
 import { z } from "zod/v4";
 import { clientIp } from "../../lib/client-ip.ts";
 import { assertRateLimit } from "../../lib/rate-limit.ts";
-import { readRebookToken } from "../../lib/rebook-link.ts";
+import { readDeskToken, readRebookToken } from "../../lib/rebook-link.ts";
 import type { createPublicBookingService } from "../../services/public/public-booking.service.ts";
 import type { createVisitChangeService } from "../../services/public/visit-change.service.ts";
 import type { createBookingOtpService } from "../../services/public/booking-otp.service.ts";
@@ -29,7 +29,13 @@ const bookBody = z.object({
   tests: z.array(z.string().max(64)).max(30).nullable().optional(),
   collection: z.enum(["lab", "home"]).nullable().optional(),
   address: z
-    .object({ line: z.string().trim().max(200), pincode: z.string().trim().max(10), landmark: z.string().trim().max(80).nullable().optional() })
+    .object({
+      line: z.string().trim().max(200),
+      pincode: z.string().trim().max(10),
+      landmark: z.string().trim().max(80).nullable().optional(),
+      // The pin from Google or the patient's phone, inside India, for the collector's directions.
+      location: z.object({ lat: z.number().min(6).max(38), lng: z.number().min(68).max(98) }).nullable().optional(),
+    })
     .nullable()
     .optional(),
   referredBy: z.string().trim().max(80).nullable().optional(),
@@ -37,6 +43,7 @@ const bookBody = z.object({
   email: z.string().trim().max(120).nullable().optional(),
   emailProof: z.string().max(600).nullable().optional(),
   phoneProof: z.string().max(600).nullable().optional(),
+  deskToken: z.string().max(600).nullable().optional(),
   patientId: z.string().max(64).nullable().optional(),
   consent: z.literal(true, { error: "Please agree to the clinic storing your details" }),
 });
@@ -63,6 +70,12 @@ export function registerPublicBookingRoutes(app: AppInstance, service: PublicBoo
   );
 
   app.post("/public/book/:clinicSlug", { schema: { params: slugParams, body: bookBody } }, async (request) => {
+    // Reception books many patients from one connection, and one family number many times.
+    const desk = readDeskToken(request.body.deskToken);
+    if (desk) {
+      await assertRateLimit(`desk-book:${desk.staffId}`, 200, 60 * 60_000);
+      return service.book(request.params.clinicSlug, request.body);
+    }
     // A phone at the clinic's front desk books for a family; a script booking strangers' numbers does not.
     await assertRateLimit(`public-book:${clientIp(request)}`, 12, 60 * 60_000);
     const phone = (request.body.rebookToken ? (readRebookToken(request.body.rebookToken)?.phone ?? "") : (request.body.phone ?? "")).replace(/\D/g, "").slice(-10);
