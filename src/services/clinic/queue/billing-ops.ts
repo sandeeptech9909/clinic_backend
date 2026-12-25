@@ -387,8 +387,10 @@ export function createBillingOps(ctx: QueueContext) {
       if (!note) throw new AppError(404, "Credit note not found.");
       const sale = await findSaleDocument(clinic.id, appointmentId);
       const { renderInvoicePdf } = await import("../invoice-pdf.service.ts");
+      const { fetchLogo } = await import("../rx-pdf.service.ts");
       const pdf = await renderInvoicePdf({
         clinic,
+        logo: await fetchLogo(clinic.logoUrl),
         appointment,
         lines: note.lines.map((line) => ({ description: line.description, amountInr: Math.abs(line.amountInr) })),
         totalInr: Math.abs(note.totalInr),

@@ -5,6 +5,21 @@ import { collection, mongoOptions } from "../db/database.ts";
 
 export type SampleType = "blood" | "urine" | "stool" | "swab" | "other";
 
+/** One row of a test's report: its unit and normal range, with the women's range when it differs. */
+export type LabReportParam = {
+  name: string;
+  unit: string;
+  low: number | null;
+  high: number | null;
+  femaleLow: number | null;
+  femaleHigh: number | null;
+  /** The normal result in words, for tests that are not a number: "Negative". */
+  normal: string | null;
+  method: string | null;
+};
+/** `checkedAt`: when the lab confirmed the ranges are its own. Until then a report asks for it. */
+export type LabReportFormat = { lines: LabReportParam[]; checkedAt: string | null; checkedBy: string | null };
+
 export type LabTest = {
   id: string;
   clinicId: string;
@@ -20,6 +35,8 @@ export type LabTest = {
   active: boolean;
   /** A package (health checkup): the tests it bundles, at its own lower price. Empty for a single test. */
   includes: string[];
+  /** The lab's own report format. Without it the ready format for the test's name is used. */
+  report?: LabReportFormat | null;
   createdAt: string;
 };
 
@@ -71,6 +88,7 @@ const toTest = (row: LabTestDoc): LabTest => ({
   homeCollection: row.homeCollection !== false,
   active: row.active !== false,
   includes: row.includes ?? [],
+  report: row.report ?? null,
   createdAt: row.createdAt,
 });
 
@@ -128,6 +146,47 @@ export async function labVisitsFor(clinicId: string, appointmentIds: string[]) {
     .project<{ _id: string; lab: LabVisit }>({ _id: 1, lab: 1 })
     .toArray();
   return new Map(rows.filter((row) => row.lab).map((row) => [row._id, row.lab]));
+}
+
+export type LabResultRow = { name: string; value: string; unit: string; low: number | null; high: number | null; normal: string | null; method: string | null };
+/** Typed results of a visit: kept beside the visit, so a report can be corrected and sent again. */
+export type LabResults = {
+  sections: Array<{ testId: string | null; title: string; sample: string | null; note: string | null; lines: LabResultRow[] }>;
+  savedAt: string;
+  savedBy: string;
+};
+type ResultsDoc = { _id: string; clinicId: string; labResults?: LabResults | null };
+
+export async function findLabResults(clinicId: string, appointmentId: string) {
+  const row = await collection<ResultsDoc>("appointments").findOne({ _id: appointmentId, clinicId }, { projection: { labResults: 1 }, ...mongoOptions() });
+  return row?.labResults ?? null;
+}
+
+export async function saveLabResults(clinicId: string, appointmentId: string, labResults: LabResults) {
+  await collection<ResultsDoc>("appointments").updateOne({ _id: appointmentId, clinicId }, { $set: { labResults } }, mongoOptions());
+}
+
+/** What a lab may change about its report. Every field left out keeps the default look. */
+export type LabReportDesign = {
+  accent?: string | null;
+  tagline?: string | null;
+  /** The small bar showing where the value sits in the normal range. */
+  rangeBar?: boolean;
+  showMethod?: boolean;
+  /** Registration or accreditation lines under the address. Only what the lab itself typed. */
+  headerLines?: string[];
+  footerNote?: string | null;
+  signatories?: Array<{ name: string; role: string }>;
+};
+type ClinicDesignDoc = { _id: string; labReportDesign?: LabReportDesign | null };
+
+export async function getLabReportDesign(clinicId: string): Promise<LabReportDesign> {
+  const row = await collection<ClinicDesignDoc>("clinics").findOne({ _id: clinicId }, { projection: { labReportDesign: 1 }, ...mongoOptions() });
+  return row?.labReportDesign ?? {};
+}
+
+export async function saveLabReportDesign(clinicId: string, labReportDesign: LabReportDesign) {
+  await collection<ClinicDesignDoc>("clinics").updateOne({ _id: clinicId }, { $set: { labReportDesign } }, mongoOptions());
 }
 
 type ReportDoc = {

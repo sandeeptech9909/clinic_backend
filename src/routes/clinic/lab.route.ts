@@ -16,6 +16,35 @@ const testBody = z.object({
   includes: z.array(z.string().max(64)).max(40).optional(),
 });
 
+const limit = z.number().min(-1_000_000_000).max(1_000_000_000).nullable();
+const formatBody = z.object({
+  lines: z
+    .array(z.object({ name: z.string().max(80), unit: z.string().max(20), low: limit, high: limit, femaleLow: limit, femaleHigh: limit, normal: z.string().max(60).nullable(), method: z.string().max(60).nullable() }))
+    .max(60),
+});
+const resultsBody = z.object({
+  sections: z
+    .array(
+      z.object({
+        testId: z.string().max(64).nullable(),
+        title: z.string().max(80),
+        sample: z.string().max(40).nullable(),
+        note: z.string().max(500).nullable(),
+        lines: z.array(z.object({ name: z.string().max(80), value: z.string().max(120), unit: z.string().max(20), low: limit, high: limit, normal: z.string().max(60).nullable(), method: z.string().max(60).nullable() })).max(60),
+      }),
+    )
+    .max(80),
+});
+const designBody = z.object({
+  accent: z.string().max(7).nullable(),
+  tagline: z.string().max(80).nullable(),
+  rangeBar: z.boolean(),
+  showMethod: z.boolean(),
+  headerLines: z.array(z.string().max(80)).max(2),
+  footerNote: z.string().max(120).nullable(),
+  signatories: z.array(z.object({ name: z.string().max(60), role: z.string().max(80) })).max(3),
+});
+
 const visitParams = z.object({ appointmentId: z.string().max(64) });
 
 /** The lab desk (tests, the day's samples, reports) and the patient's private report link. */
@@ -125,6 +154,35 @@ export function registerLabRoutes(app: AppInstance, lab: LabService, actor: (hea
     },
     async (request) => lab.uploadReport(await actor(request.headers.authorization), request.params.appointmentId, request.body),
   );
+
+  // Results typed at the desk: the sheet, its draft, a look at the PDF, and sending it.
+  app.get("/lab/visits/:appointmentId/results", { schema: { params: visitParams } }, async (request) =>
+    lab.results(await actor(request.headers.authorization), request.params.appointmentId),
+  );
+  app.put("/lab/visits/:appointmentId/results", { schema: { params: visitParams, body: resultsBody } }, async (request) =>
+    lab.saveResults(await actor(request.headers.authorization), request.params.appointmentId, request.body),
+  );
+  app.get("/lab/visits/:appointmentId/results/pdf", { schema: { params: visitParams } }, async (request, reply) => {
+    const { pdf, fileName } = await lab.previewResults(await actor(request.headers.authorization), request.params.appointmentId);
+    return reply.header("content-type", "application/pdf").header("content-disposition", `inline; filename="${fileName}"`).header("cache-control", "private, no-store").send(pdf);
+  });
+  app.post("/lab/visits/:appointmentId/results/send", { schema: { params: visitParams, body: z.object({ rangesChecked: z.boolean() }) } }, async (request) =>
+    lab.sendResults(await actor(request.headers.authorization), request.params.appointmentId, request.body),
+  );
+
+  app.get("/lab/tests/:testId/format", { schema: { params: z.object({ testId: z.string().max(64) }) } }, async (request) =>
+    lab.reportFormat(await actor(request.headers.authorization), request.params.testId),
+  );
+  app.put("/lab/tests/:testId/format", { schema: { params: z.object({ testId: z.string().max(64) }), body: formatBody } }, async (request) =>
+    lab.saveReportFormat(await actor(request.headers.authorization), request.params.testId, request.body.lines),
+  );
+
+  app.get("/lab/report-design", async (request) => lab.reportDesign(await actor(request.headers.authorization)));
+  app.put("/lab/report-design", { schema: { body: designBody } }, async (request) => lab.saveReportDesign(await actor(request.headers.authorization), request.body));
+  app.post("/lab/report-design/preview", { schema: { body: designBody } }, async (request, reply) => {
+    const pdf = await lab.previewDesign(await actor(request.headers.authorization), request.body);
+    return reply.header("content-type", "application/pdf").header("cache-control", "private, no-store").send(pdf);
+  });
 
   // No login: the signed, expiring link in the patient's WhatsApp is the key.
   app.get("/public/lab-report", { schema: { querystring: z.object({ t: z.string().min(10).max(600) }) } }, async (request, reply) => {

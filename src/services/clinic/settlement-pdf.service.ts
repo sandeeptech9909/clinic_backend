@@ -53,7 +53,10 @@ export function renderSettlementPdf(input: {
     for (const [name, file] of Object.entries(FONTS)) doc.registerFont(name, file);
 
     const write = (text: string, size = 11, color = "#102f2b") => {
-      const runs = scriptRuns(text);
+      // The rupee sign is only in the Devanagari file of the font; in the Latin one it prints as an empty box.
+      const runs = scriptRuns(text).flatMap((run) =>
+        run.script !== "latin" ? [run] : run.text.split(/(₹)/).filter(Boolean).map((part) => ({ script: part === "₹" ? ("devanagari" as const) : run.script, text: part })),
+      );
       doc.fontSize(size).fillColor(color);
       runs.forEach((run, index) => {
         doc.font(run.script).text(run.text, { continued: index < runs.length - 1 });

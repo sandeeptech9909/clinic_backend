@@ -36,6 +36,7 @@ import { collection, mongoOptions } from "../../db/database.ts";
 import type { NotificationService } from "../whatsapp/notification.service.ts";
 import { preparationLine, testNames } from "./lab-messages.ts";
 import { renderLabTestOrderPdf } from "./lab-order-pdf.service.ts";
+import { createLabResults } from "./lab-results.service.ts";
 import { fetchLogo } from "../clinic/rx-pdf.service.ts";
 
 const SAMPLE_TYPES: SampleType[] = ["blood", "urine", "stool", "swab", "other"];
@@ -134,7 +135,41 @@ export { preparationLine } from "./lab-messages.ts";
 export function createLabService(notifications: NotificationService, secret: string, apiBaseUrl: string) {
   const reportLink = (reportId: string) => `${apiBaseUrl.replace(/\/$/, "")}/public/lab-report?t=${signLabReportToken(reportId, secret)}`;
 
+  /** Saves a report privately, marks the visit ready and sends the patient a link that only they can open. */
+  const deliver = async (staff: StaffRecord, clinic: ClinicRecord, visit: NonNullable<Awaited<ReturnType<typeof findAppointment>>>, lab: LabVisit, file: { fileName: string; data: Buffer }) => {
+    const appointmentId = visit.id;
+    const reportId = randomUUID();
+    const fileName = (file.fileName.trim() || "report.pdf").replace(/[^\w .()-]/g, "_").slice(0, 80);
+    await insertLabReport({ id: reportId, clinicId: clinic.id, appointmentId, fileName, data: file.data, uploadedBy: staff.id });
+    const now = new Date().toISOString();
+    await updateLabVisit(appointmentId, { sampleStatus: "ready", reportReadyAt: now, reportId, collectedAt: lab.collectedAt ?? now });
+    if (visit.status !== "done") {
+      await updateStatus(appointmentId, "done", { arrivedAt: now, startedAt: now, completedAt: now }, visit.status);
+    }
+    await notifications.queueTemplate({
+      clinicId: clinic.id,
+      appointmentId,
+      template: "lab_report_ready",
+      to: visit.patientPhone,
+      params: [visit.patientName.split(" ")[0] ?? visit.patientName, testNames(lab), clinic.name, reportLink(reportId)],
+    });
+    // With the report in hand, a review request (Pro and up, when the lab has a review link). Not again with a corrected one.
+    if (!lab.reportId && planLimitsFor(clinic).allowGoogleReview && clinic.googleReviewUrl) {
+      await notifications.queueTemplate({
+        clinicId: clinic.id,
+        appointmentId,
+        template: "lab_review",
+        to: visit.patientPhone,
+        params: [visit.patientName.split(" ")[0] ?? visit.patientName, clinic.name, clinic.googleReviewUrl],
+      });
+    }
+    await notifications.deliverQueued(clinic.id);
+    return reportId;
+  };
+
   return {
+    ...createLabResults({ labFor, deliver }),
+
     /**
      * A lab's two collection counters, made from its opening hours the first time they are saved:
      * "Lab visit" (15-minute slots at the lab) and "Home collection" (1-hour windows at home).
@@ -200,7 +235,7 @@ export function createLabService(notifications: NotificationService, secret: str
     async visits(staff: StaffRecord, date: string) {
       const clinic = await labFor(staff);
       if (!isValidIsoDate(date)) throw new AppError(400, "Choose a valid date");
-      const rows = await collection<{ _id: string; doctorId: string; patientId: string; tokenNo: number; status: string; timeSlot?: string | null; paymentStatus?: string; paymentMode?: string | null; consultationFee?: number | null; lab?: LabVisit | null }>("appointments")
+      const rows = await collection<{ _id: string; doctorId: string; patientId: string; tokenNo: number; status: string; timeSlot?: string | null; paymentStatus?: string; paymentMode?: string | null; consultationFee?: number | null; lab?: LabVisit | null; labResults?: unknown }>("appointments")
         .find({ clinicId: clinic.id, visitDate: date, deletedAt: null, lab: { $ne: null }, rescheduledToDate: { $in: [null, undefined] } } as never, mongoOptions())
         .sort({ tokenNo: 1 })
         .toArray();
@@ -223,6 +258,7 @@ export function createLabService(notifications: NotificationService, secret: str
           paymentStatus: row.paymentStatus ?? "pending",
           paymentMode: row.paymentMode ?? null,
           total: row.lab?.total ?? row.consultationFee ?? 0,
+          resultsTyped: Boolean(row.labResults),
           lab: priced(row.lab!),
         };
       });
@@ -469,32 +505,7 @@ export function createLabService(notifications: NotificationService, secret: str
       const buffer = Buffer.from(base64, "base64");
       if (buffer.length === 0 || buffer.subarray(0, 5).toString() !== "%PDF-") throw new AppError(400, "Upload the report as a PDF file.");
       if (buffer.length > MAX_REPORT_BYTES) throw new AppError(413, "The report is larger than 8 MB. Please save a smaller PDF.");
-      const reportId = randomUUID();
-      const fileName = (input.fileName.trim() || "report.pdf").replace(/[^\w .()-]/g, "_").slice(0, 80);
-      await insertLabReport({ id: reportId, clinicId: clinic.id, appointmentId, fileName, data: buffer, uploadedBy: staff.id });
-      const now = new Date().toISOString();
-      await updateLabVisit(appointmentId, { sampleStatus: "ready", reportReadyAt: now, reportId, collectedAt: lab.collectedAt ?? now });
-      if (visit.status !== "done") {
-        await updateStatus(appointmentId, "done", { arrivedAt: now, startedAt: now, completedAt: now }, visit.status);
-      }
-      await notifications.queueTemplate({
-        clinicId: clinic.id,
-        appointmentId,
-        template: "lab_report_ready",
-        to: visit.patientPhone,
-        params: [visit.patientName.split(" ")[0] ?? visit.patientName, testNames(lab), clinic.name, reportLink(reportId)],
-      });
-      // With the report in hand, a review request (Pro and up, when the lab has a review link).
-      if (planLimitsFor(clinic).allowGoogleReview && clinic.googleReviewUrl) {
-        await notifications.queueTemplate({
-          clinicId: clinic.id,
-          appointmentId,
-          template: "lab_review",
-          to: visit.patientPhone,
-          params: [visit.patientName.split(" ")[0] ?? visit.patientName, clinic.name, clinic.googleReviewUrl],
-        });
-      }
-      await notifications.deliverQueued(clinic.id);
+      const reportId = await deliver(staff, clinic, visit, lab, { fileName: input.fileName, data: buffer });
       return { ok: true as const, reportId };
     },
 
@@ -654,8 +665,11 @@ export function createLabService(notifications: NotificationService, secret: str
     > {
       const reportId = readLabReportToken(token, secret);
       if (!reportId) return null;
-      const report = await findLabReport(reportId);
-      if (!report) return null;
+      const first = await findLabReport(reportId);
+      if (!first) return null;
+      // A corrected report replaces the first one, also behind the link sent earlier.
+      const latest = (await findLabVisit(first.clinicId, first.appointmentId))?.reportId;
+      const report = (latest && latest !== reportId ? await findLabReport(latest) : null) ?? first;
       const clinic = await findClinicById(report.clinicId);
       const settings = await getLabSettings(report.clinicId);
       if (!settings.blockReportUntilPaid) return { status: "ok", report };

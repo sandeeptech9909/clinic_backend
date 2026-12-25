@@ -114,6 +114,68 @@ describe("labs: tests, home collection, samples and private reports", () => {
     await lab.saveSettings(owner, { homeCharge: 0, freeAbove: null, blockReportUntilPaid: false });
   });
 
+  test("results are typed into a ready format, checked once, sent, and corrected behind the same link", async () => {
+    const cbc = (await lab.tests(owner)).find((row) => row.name === "CBC")!;
+    const odd = await lab.addTest(owner, { name: "Zinc special", price: 100, sampleType: "blood", fastingHours: 0, reportTime: "Same day", homeCollection: true });
+    const pack = await lab.addTest(owner, { name: "Mini checkup", price: 350, sampleType: "blood", fastingHours: 0, reportTime: "Same day", homeCollection: true, includes: [cbc.id, odd.id] });
+    const counter = (await page.info("city-clinic")).doctors.find((row) => row.labCounter === "visit")!;
+    const day = addDays(today, 3);
+    const { slots } = await page.slots("city-clinic", counter.id, day);
+    await page.book("city-clinic", { doctorId: counter.id, visitDate: day, firstName: "Result", lastName: "Lady", phone: "9876512377", age: 34, gender: "female", collection: "lab", tests: [pack.id], timeSlot: slots[0]!.slot, consent: true });
+    const visit = async () => (await lab.visits(owner, day)).find((row) => row.patientName === "Result Lady")!;
+    const { id } = await visit();
+
+    const sheet = await lab.results(owner, id);
+    assert.deepEqual(sheet.sections.map((row) => row.title), ["CBC", "Zinc special"], "a package opens into its tests");
+    const hb = sheet.sections[0]!.lines[0]!;
+    assert.deepEqual([hb.name, hb.low, hb.high], ["Haemoglobin", 12, 15], "the women's range");
+    assert.deepEqual(sheet.sections[1]!.lines.map((row) => row.name), ["Zinc special"], "an unknown test still has a row");
+
+    await assert.rejects(lab.previewResults(owner, id), /at least one result/);
+    hb.value = "11.2";
+    const sections = sheet.sections.map(({ rangesChecked: _checked, ...rest }) => rest);
+    await assert.rejects(lab.saveResults(owner, id, { sections: [{ ...sections[0]!, lines: [{ ...hb, low: 15, high: 12 }] }] }), /lower limit/);
+    await lab.saveResults(owner, id, { sections });
+    assert.equal((await lab.previewResults(owner, id)).pdf.subarray(0, 5).toString(), "%PDF-");
+    assert.equal((await visit()).lab.sampleStatus, "booked", "a draft or a preview sends nothing");
+    assert.equal((await messages("+919876512377", "lab_report_ready")).length, 0);
+    await assert.rejects(lab.sendResults(owner, id, { rangesChecked: true }), /sample as taken/);
+    await lab.setSampleStatus(owner, id, "collected");
+    await assert.rejects(lab.sendResults(owner, id, { rangesChecked: false }), /ranges of CBC/);
+    await lab.sendResults(owner, id, { rangesChecked: true });
+    assert.equal((await visit()).lab.sampleStatus, "ready");
+    const link = (await messages("+919876512377", "lab_report_ready"))[0]!.templateParams[3]!;
+    const token = new URL(link).searchParams.get("t")!;
+    const first = await lab.reportByToken(token);
+
+    // Correcting: the typed values are still there, nothing is asked again, and the old link shows the new report.
+    const again = await lab.results(owner, id);
+    assert.equal(again.sections[0]!.lines[0]!.value, "11.2");
+    assert.equal(again.sections[0]!.rangesChecked, true);
+    again.sections[0]!.lines[0]!.value = "12.2";
+    await lab.saveResults(owner, id, { sections: again.sections });
+    await lab.sendResults(owner, id, { rangesChecked: false });
+    assert.equal((await messages("+919876512377", "lab_report_ready")).length, 2);
+    const second = await lab.reportByToken(token);
+    assert.ok(first?.status === "ok" && second?.status === "ok" && first.report.id !== second.report.id);
+  });
+
+  test("a lab changes a test's format and its report design; reception cannot change the design", async () => {
+    const cbc = (await lab.tests(owner)).find((row) => row.name === "CBC")!;
+    const format = await lab.reportFormat(owner, cbc.id);
+    await lab.saveReportFormat(owner, cbc.id, [{ ...format.lines[0]!, low: 12.5 }]);
+    await lab.updateTest(owner, cbc.id, { ...cbc, reportTime: "Same day, 7 pm" });
+    assert.deepEqual((await lab.reportFormat(owner, cbc.id)).lines.map((row) => [row.name, row.low]), [["Haemoglobin", 12.5]], "editing the test keeps its format");
+    await assert.rejects(lab.saveReportFormat(owner, cbc.id, []), /at least one row/);
+
+    const design = { accent: "#1d4ed8", tagline: "Pathology", rangeBar: false, showMethod: true, headerLines: ["Reg. 123"], footerNote: null, signatories: [{ name: "Dr. A", role: "MD Pathology" }] };
+    await lab.saveReportDesign(owner, design);
+    assert.deepEqual(await lab.reportDesign(owner), design);
+    assert.equal((await lab.previewDesign(owner, design)).subarray(0, 5).toString(), "%PDF-");
+    await assert.rejects(lab.saveReportDesign(owner, { ...design, accent: "#ffee00" }), /darker/);
+    await assert.rejects(lab.saveReportDesign({ ...owner, role: "receptionist" }, design), { statusCode: 403 });
+  });
+
   test("a collector is sent for a home visit and the patient is told; Starter labs collect at home too", async () => {
     await updateClinic(clinicId, { plan: "pro" });
     const tests = await lab.tests(owner);

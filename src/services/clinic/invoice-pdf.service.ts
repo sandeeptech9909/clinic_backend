@@ -1,18 +1,10 @@
-import { createRequire } from "node:module";
-import PDFDocument from "pdfkit";
 import type { ClinicRecord } from "../../repositories/clinic.repository.ts";
 import type { AppointmentRecord } from "../../repositories/appointment.repository.ts";
 import { formatClinicDate } from "../../lib/dates.ts";
-import { scriptRuns } from "./rx-pdf.service.ts";
+import { rupeesInWords } from "../../lib/rupees-in-words.ts";
+import { letterheadDocument } from "../shared/letterhead-pdf.ts";
 
-const require = createRequire(import.meta.url);
-const fontFile = (pkg: string, file: string) => require.resolve(`@fontsource/${pkg}/files/${file}`);
-
-const FONTS = {
-  latin: fontFile("noto-sans-devanagari", "noto-sans-devanagari-latin-400-normal.woff"),
-  devanagari: fontFile("noto-sans-devanagari", "noto-sans-devanagari-devanagari-400-normal.woff"),
-  gujarati: fontFile("noto-sans-gujarati", "noto-sans-gujarati-gujarati-400-normal.woff"),
-};
+const MODE_WORDS: Record<string, string> = { cash: "Cash", upi: "UPI", card: "Card", online: "Online", free: "No charge" };
 
 export type InvoiceLine = { description: string; amountInr: number };
 
@@ -32,6 +24,8 @@ export function renderInvoicePdf(input: {
   relatesToDocumentNo?: string | null;
   /** Printed under the doctor's name: money receipts must show it too (IMC Regulations 2002, 1.4.1). */
   registrationNumber?: string | null;
+  /** The clinic's or lab's own logo; without one the letterhead shows its initials. */
+  logo?: Buffer | null;
 }): Promise<Buffer> {
   const { clinic, appointment, lines, totalInr, paymentMode } = input;
   const kind = input.kind ?? "full";
@@ -62,102 +56,98 @@ export function renderInvoicePdf(input: {
           ? "Tax Invoice"
           : "Payment Receipt";
 
-  return new Promise((resolve, reject) => {
-    const doc = new PDFDocument({
-      size: "A4",
-      margin: 48,
-      info: { Title: `${docTitle} ${invoiceNo}`, Author: clinic.name },
-    });
-    const chunks: Buffer[] = [];
-    doc.on("data", (chunk: Buffer) => chunks.push(chunk));
-    doc.on("end", () => resolve(Buffer.concat(chunks)));
-    doc.on("error", reject);
-    for (const [name, file] of Object.entries(FONTS)) doc.registerFont(name, file);
+  const money = (value: number) => `${value < 0 ? "− " : ""}₹${Math.abs(value).toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
+  const date = formatClinicDate(appointment.visitDate, clinic.dateFormat, { monthStyle: "short" });
+  const isLab = clinic.kind === "lab";
+  const creditNote = kind === "credit_note";
+  const free = kind === "full" && appointment.paymentStatus === "free";
+  const mode = paymentMode ? (MODE_WORDS[paymentMode.toLowerCase()] ?? paymentMode.toUpperCase()) : null;
+  const status = creditNote ? "Refunded" : free ? "No charge" : kind === "advance" ? "Advance paid" : "Paid";
+  const documentWord = creditNote ? "credit note" : clinic.gstin && kind === "full" ? "tax invoice" : "receipt";
 
-    const write = (text: string, size = 11, color = "#102f2b") => {
-      const runs = scriptRuns(text);
-      doc.fontSize(size).fillColor(color);
-      runs.forEach((run, index) => {
-        doc.font(run.script).text(run.text, { continued: index < runs.length - 1 });
-      });
-    };
-
-    write(legal, 18);
-    if (clinic.gstin) write(`GSTIN: ${clinic.gstin}`, 10, "#5b6f6a");
-    if (clinic.address) write(clinic.address, 10, "#5b6f6a");
-    if (clinic.phone) write(clinic.phone, 10, "#5b6f6a");
-    doc.moveDown(0.6);
-    doc.moveTo(48, doc.y).lineTo(547, doc.y).strokeColor("#dce9e3").stroke();
-    doc.moveDown(0.6);
-
-    write(docTitle, 14);
-    const noLabel =
-      kind === "credit_note" ? "Credit note" : clinic.gstin && kind === "full" ? "Invoice" : "Receipt";
-    write(`${noLabel} no: ${invoiceNo}`, 10, "#5b6f6a");
-    if (kind === "credit_note" && input.relatesToDocumentNo) {
-      write(`Against invoice: ${input.relatesToDocumentNo}`, 10, "#5b6f6a");
-    }
-    write(`Date: ${formatClinicDate(appointment.visitDate, clinic.dateFormat, { monthStyle: "short" })}`, 10, "#5b6f6a");
-    write(`Token: ${appointment.tokenNo}`, 10, "#5b6f6a");
-    doc.moveDown(0.5);
-    write(`Patient: ${appointment.patientName}${appointment.patientAge !== null ? `, ${appointment.patientAge} yrs` : ""}`);
-    write(`Doctor / counter: ${appointment.doctorName}`);
-    if (input.registrationNumber?.trim()) write(`Reg. No. ${input.registrationNumber.trim()}`, 10, "#5b6f6a");
-    if (paymentMode) write(`Payment mode: ${paymentMode.toUpperCase()}`);
-
-    doc.moveDown(0.8);
-    write("Particulars", 9, "#5b6f6a");
-    doc.moveDown(0.2);
-    for (const line of lines) {
-      const left = 48;
-      const y = doc.y;
-      const amount = kind === "credit_note" ? -Math.abs(line.amountInr) : line.amountInr;
-      write(line.description || "Consultation");
-      doc.font("latin").fontSize(11).fillColor("#102f2b").text(`₹${amount.toLocaleString("en-IN")}`, left, y, {
-        width: 499,
-        align: "right",
-      });
-      doc.moveDown(0.3);
-    }
-
-    doc.moveDown(0.4);
-    doc.moveTo(48, doc.y).lineTo(547, doc.y).strokeColor("#dce9e3").stroke();
-    doc.moveDown(0.5);
-
-    if (rate > 0 && clinic.gstin) {
-      const sign = kind === "credit_note" ? -1 : 1;
-      write(`Taxable value: ₹${(sign * taxable).toLocaleString("en-IN")}`, 10, "#5b6f6a");
-      write(`CGST (${rate / 2}%): ₹${(sign * cgst).toLocaleString("en-IN")}`, 10, "#5b6f6a");
-      write(`SGST (${rate / 2}%): ₹${(sign * sgst).toLocaleString("en-IN")}`, 10, "#5b6f6a");
-      doc.moveDown(0.3);
-    }
-    write(
-      kind === "advance"
-        ? `Advance paid: ₹${absTotal.toLocaleString("en-IN")}`
-        : kind === "credit_note"
-          ? `Credit amount: ₹${absTotal.toLocaleString("en-IN")}`
-          : `Total paid: ₹${absTotal.toLocaleString("en-IN")}`,
-      13,
-    );
-    if (kind === "advance") {
-      doc.moveDown(0.3);
-      write("Any remaining fee is still Due at the desk.", 10, "#5b6f6a");
-    }
-    if (kind === "credit_note") {
-      doc.moveDown(0.3);
-      write("Refund issued outside ClinicTurn. This note reverses the original receipt.", 10, "#5b6f6a");
-    }
-
-    doc.moveDown(1.5);
-    write(
-      kind === "credit_note"
-        ? "This is a computer-generated credit note."
-        : clinic.gstin && kind === "full"
-          ? "This is a computer-generated tax invoice."
-          : "This is a computer-generated receipt.",
-      9,
-      "#5b6f6a",
-    );
-    doc.end();
+  const page = letterheadDocument({
+    title: `${docTitle} ${invoiceNo}`,
+    head: {
+      name: legal,
+      tagline: clinic.specialty || (isLab ? "Diagnostic laboratory" : null),
+      address: clinic.address || null,
+      phone: clinic.phone || null,
+      extra: clinic.gstin ? [`GSTIN ${clinic.gstin}`] : [],
+      logo: input.logo ?? null,
+    },
+    right: { title: money(creditNote ? -absTotal : absTotal), titleSize: 22, lines: [[status, creditNote ? null : mode].filter(Boolean).join(" · "), date] },
+    band: { label: docTitle, meta: `No. ${invoiceNo}   ·   ${date}` },
+    footer: {
+      note: `This is a computer-generated ${documentWord}. No signature is needed.`,
+      line: `${clinic.name}${clinic.phone ? ` · ${clinic.phone}` : ""} · Made with ClinicTurn`,
+    },
   });
+
+  const gender = appointment.patientGender ? appointment.patientGender[0]!.toUpperCase() + appointment.patientGender.slice(1) : null;
+  page.grid([
+    [
+      { label: "Patient name", value: appointment.patientName, share: 0.46, strong: true },
+      { label: "Age / sex", value: [appointment.patientAge != null ? `${appointment.patientAge} years` : null, gender].filter(Boolean).join(" · ") || "—", share: 0.32 },
+      { label: isLab ? "Booking no." : "Token", value: `#${appointment.tokenNo}`, share: 0.22 },
+    ],
+    [
+      {
+        label: isLab ? "Sample" : "Doctor",
+        value: [appointment.doctorName, input.registrationNumber?.trim() ? `Reg. No. ${input.registrationNumber.trim()}` : null].filter(Boolean).join(" · "),
+        share: 0.46,
+      },
+      { label: "Visit date", value: date, share: 0.32 },
+      { label: "Paid by", value: free ? "No charge" : (mode ?? "—"), share: 0.22 },
+    ],
+  ]);
+  if (creditNote && input.relatesToDocumentNo) page.block("Against", input.relatesToDocumentNo);
+
+  // Discounts and the home visit are lines too, so the column always adds up to the total under it.
+  page.table(
+    [
+      { label: "No.", width: 34 },
+      { label: isLab ? "Test or service" : "Particulars", width: 0 },
+      { label: "Amount", width: 110, align: "right" },
+    ],
+    lines.map((line, index) => ({
+      cells: [
+        String(index + 1),
+        { text: line.description || "Consultation", strong: true },
+        { text: money(creditNote ? -Math.abs(line.amountInr) : line.amountInr), strong: true },
+      ],
+    })),
+  );
+
+  // ——— The total on the right, the amount in words on the left ———
+  const sign = creditNote ? -1 : 1;
+  const rows: Array<[string, string]> =
+    rate > 0
+      ? [
+          ["Taxable value", money(sign * taxable)],
+          [`CGST (${rate / 2}%)`, money(sign * cgst)],
+          [`SGST (${rate / 2}%)`, money(sign * sgst)],
+        ]
+      : [];
+  const boxW = 230;
+  const boxX = page.M + page.inner - boxW;
+  const boxH = rows.length * 18 + (rows.length ? 14 : 0) + 36;
+  page.ensure(boxH + 12);
+  const top = page.y;
+  page.doc.roundedRect(boxX, top, boxW, boxH, 6).fill(page.tint);
+  rows.forEach(([name, value], index) => {
+    page.text(name, boxX + 12, top + 10 + index * 18, { size: 9.5, width: 110 });
+    page.text(value, boxX + boxW - 112, top + 10 + index * 18, { size: 9.5, width: 100, align: "right" });
+  });
+  page.doc.roundedRect(boxX, top + boxH - 36, boxW, 36, 6).fill(page.accent);
+  page.text(creditNote ? "Credit amount" : kind === "advance" ? "Advance paid" : "Total paid", boxX + 12, top + boxH - 24, { size: 11, bold: true, color: "#ffffff", width: 110 });
+  page.text(money(sign * absTotal), boxX + boxW - 112, top + boxH - 26, { size: 14, bold: true, color: "#ffffff", width: 100, align: "right" });
+  if (absTotal > 0) {
+    page.label("Amount in words", page.M, top + 6, page.inner - boxW - 24);
+    page.text(rupeesInWords(absTotal), page.M, top + 19, { size: 10.5, bold: true, width: page.inner - boxW - 24 });
+  }
+  page.y = top + boxH + 16;
+
+  if (kind === "advance") page.note("Remaining fee", "Any remaining fee is still due at the desk.");
+  if (creditNote) page.note("Refund", "Refund issued outside ClinicTurn. This note reverses the original receipt.");
+  return page.finish();
 }

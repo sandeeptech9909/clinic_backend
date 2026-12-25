@@ -227,11 +227,13 @@ export async function buildInvoicePdf(
 ) {
   const { findLabVisit } = await import("../../../repositories/lab.repository.ts");
   const { renderInvoicePdf } = await import("../invoice-pdf.service.ts");
+  const { fetchLogo } = await import("../rx-pdf.service.ts");
   const registrationNumber = (await findDoctor(clinic.id, appointment.doctorId))?.registrationNumber ?? null;
   if (kind === "advance") {
     const advance = appointment.advancePaidInr ?? 0;
     const pdf = await renderInvoicePdf({
       clinic,
+      logo: await fetchLogo(clinic.logoUrl),
       appointment,
       lines: [{ description: "Online advance", amountInr: advance }],
       totalInr: advance,
@@ -289,6 +291,7 @@ export async function buildInvoicePdf(
   }
   const pdf = await renderInvoicePdf({
     clinic,
+    logo: await fetchLogo(clinic.logoUrl),
     appointment,
     lines,
     totalInr,

@@ -358,10 +358,10 @@ export async function softDeletePatient(clinicId: string, patientId: string, del
     { $set: { status: "failed", error: "Not sent: the patient was deleted", attempts: 3, to: null } },
     mongoOptions(),
   );
-  // Invalidate prescription PDFs tied to this patient.
+  // Invalidate prescription PDFs and typed lab results tied to this patient.
   await collection("appointments").updateMany(
     { clinicId, patientId },
-    { $set: { digitalRx: null, rxAddress: null } },
+    { $set: { digitalRx: null, rxAddress: null }, $unset: { labResults: "" } },
     mongoOptions(),
   );
 }
