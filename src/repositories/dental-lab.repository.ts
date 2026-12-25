@@ -1,3 +1,4 @@
+import type { ClinicLocationInput } from "../lib/location.ts";
 import { randomBytes } from "node:crypto";
 import { Binary } from "mongodb";
 import { collection, mongoOptions } from "../db/database.ts";
@@ -21,7 +22,20 @@ export type DentalLabClient = {
   doctorName: string | null;
   phone: string | null;
   email: string | null;
+  /** One line, as it prints on bills. */
   address: string | null;
+  /** The same address in parts. Clinics saved before these were asked have only the line. */
+  location?: ClinicLocationInput | null;
+  /** Who the lab talks to there, when it is not the doctor. */
+  contactPerson?: string | null;
+  /** A second number to call, such as the reception's landline. Nothing is sent to it. */
+  otherPhone?: string | null;
+  /** Prints on its bills. */
+  gstin?: string | null;
+  /** Days it has to pay a bill with no due date of its own. Unset: the lab's usual. */
+  paymentDays?: number | null;
+  /** For the lab only: never on a bill or in a message. */
+  notes?: string | null;
   /** Rates for this clinic instead of the price list's: rate id → rupees per unit. */
   rateOverrides: Record<string, number>;
   active: boolean;
@@ -152,6 +166,9 @@ export type DentalInvoiceItem = {
   groupId?: string | null;
   /** The clinic's patient ref, shown once per order on the bill. */
   patientRef?: string | null;
+  /** Who ordered it and the day it was entered, as they were when billed. Missing on older bills. */
+  doctorName?: string | null;
+  orderDate?: string | null;
   service: string;
   details: string | null;
   deliveryDate: string | null;
@@ -237,9 +254,8 @@ const profiles = () => collection<{ _id: string } & Omit<DentalLabProfile, "labI
 
 /** How the lab's invoice looks: its letterhead and the lines it prints. The logo is the lab's own logoUrl. */
 export type DentalInvoiceStyle = {
-  /** Brand colour for the letterhead, table head and totals, as #rrggbb. */
+  /** Every lab's papers have the same look: the colour and layout are fixed, only the details are the lab's own. */
   accent: string;
-  /** Logo and name on the left, or centred at the top. */
   layout: "left" | "center";
   /** A line under the lab's name, e.g. "Crowns · Bridges · Dentures". */
   tagline: string | null;
@@ -249,6 +265,8 @@ export type DentalInvoiceStyle = {
   terms: string | null;
   /** The name above "Authorised signature". */
   signatory: string | null;
+  /** More lines under the lab's address: a second mobile, website, timings, anything. The label may be empty. */
+  details: Array<{ label: string; value: string }>;
   /** Remind clinics of overdue invoices by themselves: 1, 7, 15 and 30 days after the due date. */
   autoReminders: boolean;
 };
@@ -269,11 +287,11 @@ export const DEFAULT_DENTAL_AUTOMATION: DentalLabAutomation = { dailyDigest: fal
 /** When each automation last ran: the day, Monday of the week, or month, so each runs once. */
 export type DentalAutomationRuns = { dailyDigest?: string; weeklyDues?: string; monthlyDrafts?: string };
 
-export type DentalLabProfile = { labId: string; materials: string[]; invoice: DentalInvoiceStyle; automation: DentalLabAutomation; runs: DentalAutomationRuns; updatedAt: string };
+export type DentalLabProfile = { labId: string; materials: string[]; invoice: DentalInvoiceStyle; automation: DentalLabAutomation; /** False: the lab only makes bills. */ trackOrders: boolean; runs: DentalAutomationRuns; updatedAt: string };
 
 export const DEFAULT_DENTAL_MATERIALS = ["Zirconia", "E-max (lithium disilicate)", "PFM (porcelain fused to metal)", "Metal (Ni-Cr)", "Cobalt chrome", "Acrylic", "Flexible (Valplast)", "PMMA (temporary)", "Composite", "Wax"];
 
-export const DEFAULT_DENTAL_INVOICE_STYLE: DentalInvoiceStyle = { accent: "#1d4d3f", layout: "left", tagline: null, bankDetails: null, terms: null, signatory: null, autoReminders: false };
+export const DEFAULT_DENTAL_INVOICE_STYLE: DentalInvoiceStyle = { accent: "#1d4d3f", layout: "left", tagline: null, bankDetails: null, terms: null, signatory: null, details: [], autoReminders: false };
 
 /** The labs with any automation on. */
 export async function listLabsWithAutomation() {
@@ -300,8 +318,10 @@ export async function findDentalLabProfile(labId: string): Promise<DentalLabProf
   return {
     labId,
     materials: row?.materials ?? DEFAULT_DENTAL_MATERIALS,
-    invoice: { ...DEFAULT_DENTAL_INVOICE_STYLE, ...(row?.invoice ?? {}) },
+    // A colour or layout saved when labs could choose one is no longer used.
+    invoice: { ...DEFAULT_DENTAL_INVOICE_STYLE, ...(row?.invoice ?? {}), accent: DEFAULT_DENTAL_INVOICE_STYLE.accent, layout: DEFAULT_DENTAL_INVOICE_STYLE.layout },
     automation: { ...DEFAULT_DENTAL_AUTOMATION, ...(row?.automation ?? {}) },
+    trackOrders: row?.trackOrders ?? true,
     runs: row?.runs ?? {},
     updatedAt: row?.updatedAt ?? "",
   };
@@ -346,11 +366,23 @@ export const dentalRateCode = (labCode: string, itemNo: number) => `${labCode}-I
 export const dentalItemId = (labCode: string, row: { caseNo: number; orderNo?: number | null; itemNo?: number | null }) =>
   row.orderNo ? `${dentalOrderId(labCode, row.orderNo)}-${row.itemNo ?? 1}` : dentalOrderId(labCode, row.caseNo);
 
-export async function saveDentalLabProfile(labId: string, patch: { materials?: string[]; invoice?: DentalInvoiceStyle; automation?: DentalLabAutomation }) {
+/**
+ * A new lab starts with bills only; its owner turns orders on in Settings.
+ * Labs made before this have no saved choice, and keep their orders.
+ */
+export async function startDentalLabProfile(labId: string) {
+  await profiles().updateOne(
+    { _id: labId },
+    { $setOnInsert: { trackOrders: false, updatedAt: new Date().toISOString() } as never },
+    { upsert: true, ...mongoOptions() },
+  );
+}
+
+export async function saveDentalLabProfile(labId: string, patch: { materials?: string[]; invoice?: DentalInvoiceStyle; automation?: DentalLabAutomation; trackOrders?: boolean }) {
   const current = await findDentalLabProfile(labId);
   await profiles().updateOne(
     { _id: labId },
-    { $set: { materials: patch.materials ?? current.materials, invoice: patch.invoice ?? current.invoice, automation: patch.automation ?? current.automation, updatedAt: new Date().toISOString() } },
+    { $set: { materials: patch.materials ?? current.materials, invoice: patch.invoice ?? current.invoice, automation: patch.automation ?? current.automation, trackOrders: patch.trackOrders ?? current.trackOrders, updatedAt: new Date().toISOString() } },
     { upsert: true, ...mongoOptions() },
   );
   return findDentalLabProfile(labId);
@@ -392,6 +424,15 @@ export async function insertDentalClient(row: DentalLabClient) {
 
 export async function updateDentalClient(labId: string, clientId: string, patch: Partial<Omit<DentalLabClient, "id" | "labId" | "createdAt" | "createdBy">>) {
   await clients().updateOne({ _id: clientId, labId }, { $set: patch }, mongoOptions());
+}
+
+export async function deleteDentalClient(labId: string, clientId: string) {
+  await clients().deleteOne({ _id: clientId, labId }, mongoOptions());
+}
+
+/** How many of the lab's cases are for this clinic, or this item. */
+export async function countDentalCases(labId: string, filter: { clientId?: string; rateId?: string; status?: { $in: readonly string[] } }) {
+  return cases().countDocuments({ labId, ...filter } as never, mongoOptions());
 }
 
 // Rates
@@ -457,6 +498,17 @@ export async function updateDentalRate(labId: string, rateId: string, patch: Par
   await rates().updateOne({ _id: rateId, labId }, { $set: patch }, mongoOptions());
 }
 
+/** Removes an item, and any special price a clinic had for it. */
+export async function deleteDentalRate(labId: string, rateId: string) {
+  await rates().deleteOne({ _id: rateId, labId }, mongoOptions());
+  await clients().updateMany({ labId, [`rateOverrides.${rateId}`]: { $exists: true } } as never, { $unset: { [`rateOverrides.${rateId}`]: "" } } as never, mongoOptions());
+}
+
+/** Whether the lab ever had an item: a list it emptied itself is not filled with ready items again. */
+export async function hadDentalItems(labId: string) {
+  return ((await counters().findOne({ _id: `${labId}:item` }, mongoOptions()))?.seq ?? 0) > 0;
+}
+
 // Cases
 
 /** The items of one multi-item order, in item order. */
@@ -503,6 +555,8 @@ export async function queryDentalCasesForSearch(
     claims?: boolean;
     /** Only these statuses (the Orders tabs: to accept, on the bench, delivered). */
     statuses?: DentalCaseStatus[];
+    /** Needed on or before this day. */
+    dueBy?: string;
     /** "CDL-0042": the whole order (all its items). With itemNo: "CDL-0042-2", that one item. */
     orderNo?: number;
     itemNo?: number;
@@ -512,12 +566,14 @@ export async function queryDentalCasesForSearch(
     invoiceIdsByWord?: string[][];
   },
   limit = 5000,
+  skip = 0,
 ) {
   const and: Record<string, unknown>[] = [{ labId: filter.labId }];
   if (filter.clientId) and.push({ clientId: filter.clientId });
   if (filter.tooth) and.push({ teeth: filter.tooth });
   if (filter.claims) and.push({ remakeOf: { $ne: null } });
   if (filter.statuses?.length) and.push({ status: { $in: filter.statuses } });
+  if (filter.dueBy) and.push({ dueDate: { $gt: "", $lte: filter.dueBy } });
   if (filter.orderNo != null) {
     if (filter.itemNo != null) and.push({ orderNo: filter.orderNo, itemNo: filter.itemNo });
     else and.push({ $or: [{ orderNo: filter.orderNo }, { caseNo: filter.orderNo, orderNo: null }] });
@@ -547,8 +603,11 @@ export async function queryDentalCasesForSearch(
     and.push({ $or: ors });
   }
   const query = and.length === 1 ? and[0]! : { $and: and };
-  const rows = await cases().find(query, mongoOptions()).sort({ createdAt: -1 }).limit(limit).toArray();
-  return rows.map((row) => fromDoc<DentalCase>(row)!);
+  const [rows, total] = await Promise.all([
+    cases().find(query, mongoOptions()).sort({ createdAt: -1, _id: 1 }).skip(skip).limit(limit).toArray(),
+    cases().countDocuments(query, mongoOptions()),
+  ]);
+  return { rows: rows.map((row) => fromDoc<DentalCase>(row)!), total };
 }
 
 /** Invoice numbers for the cases on one page — avoids loading every invoice for the lab. */
@@ -624,6 +683,75 @@ export async function listDentalInvoices(filter: { labId?: string; clientId?: st
   return rows.map((row) => fromDoc<DentalInvoice>(row)!);
 }
 
+export type DentalInvoiceView = "all" | "unpaid" | "overdue" | "draft" | "paid" | "cancelled";
+const LIVE_BILL = { status: { $nin: ["draft", "cancelled"] } };
+const overdueBill = (today: string) => ({ status: { $in: ["sent", "partially_paid"] }, balance: { $gt: 0 }, dueDate: { $gt: "", $lt: today } });
+
+/** One page of the lab's bills, newest first, and how many match in all. */
+export async function pageDentalInvoices(
+  filter: { labId: string; clientId?: string; view?: DentalInvoiceView; today: string; q?: string; clientIdsByName?: string[] },
+  skip: number,
+  limit: number,
+) {
+  const and: Record<string, unknown>[] = [{ labId: filter.labId }];
+  if (filter.clientId) and.push({ clientId: filter.clientId });
+  if (filter.view === "unpaid") and.push({ ...LIVE_BILL, balance: { $gt: 0 } });
+  else if (filter.view === "overdue") and.push(overdueBill(filter.today));
+  else if (filter.view && filter.view !== "all") and.push({ status: filter.view });
+  if (filter.q) and.push({ $or: [{ invoiceNo: { $regex: escapeRegex(filter.q), $options: "i" } }, { clientId: { $in: filter.clientIdsByName ?? [] } }] });
+  const query = { $and: and } as never;
+  const [rows, total] = await Promise.all([
+    invoices().find(query, mongoOptions()).sort({ invoiceDate: -1, createdAt: -1, _id: 1 }).skip(skip).limit(limit).toArray(),
+    invoices().countDocuments(query, mongoOptions()),
+  ]);
+  return { rows: rows.map((row) => fromDoc<DentalInvoice>(row)!), total };
+}
+
+/** What each clinic was billed and still owes, added up in the database. Drafts and cancelled bills do not count. */
+export async function dentalDuesByClient(labId: string, today: string, clientId?: string) {
+  const overdue = { $and: [{ $gt: ["$balance", 0] }, { $in: ["$status", ["sent", "partially_paid"]] }, { $gt: ["$dueDate", ""] }, { $lt: ["$dueDate", today] }] };
+  const rows = await invoices()
+    .aggregate<{ _id: string; bills: number; billed: number; owes: number; unpaid: number; overdue: number; overdueBills: number }>(
+      [
+        { $match: { labId, ...(clientId ? { clientId } : {}), ...LIVE_BILL } },
+        {
+          $group: {
+            _id: "$clientId",
+            bills: { $sum: 1 },
+            billed: { $sum: "$total" },
+            owes: { $sum: "$balance" },
+            unpaid: { $sum: { $cond: [{ $gt: ["$balance", 0] }, 1, 0] } },
+            overdue: { $sum: { $cond: [overdue, "$balance", 0] } },
+            overdueBills: { $sum: { $cond: [overdue, 1, 0] } },
+          },
+        },
+      ],
+      mongoOptions(),
+    )
+    .toArray();
+  return new Map(rows.map(({ _id, ...row }) => [_id, row]));
+}
+
+/** Money received on bills in one month ("2026-12"). A write-off is not money. */
+export async function dentalPaymentsInMonth(labId: string, month: string) {
+  const [row] = await invoices()
+    .aggregate<{ sum: number }>(
+      [
+        { $match: { labId, "payments.date": { $gte: month, $lt: `${month}~` } } },
+        { $unwind: "$payments" },
+        { $match: { "payments.date": { $gte: month, $lt: `${month}~` }, "payments.nonCash": { $ne: true } } },
+        { $group: { _id: null, sum: { $sum: "$payments.amount" } } },
+      ],
+      mongoOptions(),
+    )
+    .toArray();
+  return row?.sum ?? 0;
+}
+
+export async function countDentalInvoices(labId: string) {
+  return invoices().countDocuments({ labId } as never, mongoOptions());
+}
+
 export async function findDentalInvoice(id: string) {
   return fromDoc<DentalInvoice>(await invoices().findOne({ _id: id }, mongoOptions()));
 }
@@ -636,6 +764,10 @@ export async function updateDentalInvoice(id: string, patch: Partial<Omit<Dental
   await invoices().updateOne({ _id: id }, { $set: { ...patch, updatedAt: new Date().toISOString() } }, mongoOptions());
 }
 
+export async function deleteDentalInvoice(id: string) {
+  await invoices().deleteOne({ _id: id }, mongoOptions());
+}
+
 export async function ensureDentalLabIndexes() {
   await clients().createIndex({ labId: 1, name: 1 });
   await rates().createIndex({ labId: 1, name: 1 });
@@ -645,6 +777,8 @@ export async function ensureDentalLabIndexes() {
   await cases().createIndex({ labId: 1, caseNo: 1 }, { unique: true });
   await cases().createIndex({ labId: 1, "dispatch.id": 1 }, { partialFilterExpression: { "dispatch.id": { $type: "string" } } });
   await invoices().createIndex({ labId: 1, invoiceDate: -1 });
+  await invoices().createIndex({ labId: 1, clientId: 1, invoiceDate: -1 });
+  await cases().createIndex({ labId: 1, rateId: 1 });
   await invoices().createIndex({ labId: 1, invoiceNo: 1 }, { unique: true });
   await files().createIndex({ caseId: 1 });
   // Each lab's short code is its own, so an order id ("CDL-0042") names one case in all of ClinicTurn.

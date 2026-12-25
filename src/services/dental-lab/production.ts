@@ -3,6 +3,7 @@ import { z } from "zod/v4";
 import { collection, mongoOptions, transaction } from "../../db/database.ts";
 import type { StaffRecord } from "../../domain.ts";
 import { AppError } from "../../lib/errors.ts";
+import { teethText } from "./teeth.ts";
 import { getClinicTimeParts, getClinicToday, isValidIsoDate } from "../../lib/dates.ts";
 import { writeAudit } from "../../repositories/audit.repository.ts";
 import { listClinicStaff } from "../../repositories/staff.repository.ts";
@@ -219,7 +220,7 @@ export async function operations(staff: StaffRecord, code: string, zone: string)
               phone: clinic?.phone,
               work: row.workName,
               details:
-                role === "delivery" ? "" : [row.teeth.join(", "), row.shade, row.material, row.notes].filter(Boolean).join(" · "),
+                role === "delivery" ? "" : [row.teeth.length ? `Teeth ${teethText(row.teeth)}` : "", row.shade, row.material, row.notes].filter(Boolean).join(" · "),
               due: row.dueDate,
               urgent: row.urgent,
               status: row.status,

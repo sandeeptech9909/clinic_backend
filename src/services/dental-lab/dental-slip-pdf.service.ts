@@ -1,17 +1,18 @@
 import type { ClinicRecord } from "../../repositories/clinic.repository.ts";
 import type { DentalCase, DentalInvoiceStyle } from "../../repositories/dental-lab.repository.ts";
 import { letterheadDocument, LINE, MUTED, type Letterhead } from "../shared/letterhead-pdf.ts";
-import { formatDentalDate } from "./dental-invoice-pdf.service.ts";
+import { teethText, toothNumber } from "./teeth.ts";
+import { formatDentalDate, labAddress, labDetailLines, labEmail } from "./dental-invoice-pdf.service.ts";
 
 /** The lab's own letterhead: its name, tagline, address, phone, email and GSTIN, from its settings. */
 export function dentalLabHead(lab: ClinicRecord, style: DentalInvoiceStyle | undefined, ownerEmail: string | null, logo: Buffer | null | undefined): Letterhead {
   return {
     name: lab.legalName?.trim() || lab.name,
     tagline: style?.tagline || "Dental laboratory",
-    address: [lab.address, [lab.city, lab.state].filter(Boolean).join(", "), lab.pincode].filter(Boolean).join(", ") || null,
+    address: labAddress(lab) || null,
     phone: lab.phone || null,
-    email: ownerEmail,
-    extra: lab.gstin ? [`GSTIN ${lab.gstin}`] : [],
+    email: labEmail(style, ownerEmail),
+    extra: [...(lab.gstin ? [`GSTIN ${lab.gstin}`] : []), labDetailLines(style).join("  ·  ")].filter(Boolean),
     logo: logo ?? null,
   };
 }
@@ -22,7 +23,7 @@ const FAULT_WORDS = { lab: "Lab", clinic: "Clinic", other: "Other" } as const;
 /**
  * The order slip that travels with the work through the lab, in the lab's letterhead: the item id
  * large, flags (urgent, remake, item 1 of 2), clinic / doctor / patient ref / dates, the item with
- * material, shade and units, every item of the order, the teeth on an FDI chart, the clinic's
+ * material, shade and units, every item of the order, the teeth on a 1 to 32 chart (with their FDI numbers), the clinic's
  * instructions, and a stage checklist for the technicians to sign.
  */
 export function renderDentalOrderSlipPdf(input: {
@@ -82,7 +83,7 @@ export function renderDentalOrderSlipPdf(input: {
       { label: "Arch", width: 60 },
       { label: "Units", width: 50, align: "right" },
     ],
-    [{ cells: [{ text: row.workName, strong: true, sub: [input.itemCode, row.teeth.length ? `Teeth ${row.teeth.join(", ")}` : null].filter(Boolean).join(" · ") || null }, row.material ?? "—", row.shade ?? "—", row.arch ? (ARCH_WORDS[row.arch] ?? row.arch) : "—", { text: String(row.units), strong: true }] }],
+    [{ cells: [{ text: row.workName, strong: true, sub: [input.itemCode, row.teeth.length ? `Teeth ${teethText(row.teeth)}` : null].filter(Boolean).join(" · ") || null }, row.material ?? "—", row.shade ?? "—", row.arch ? (ARCH_WORDS[row.arch] ?? row.arch) : "—", { text: String(row.units), strong: true }] }],
   );
 
   // ——— Every item of the order: whoever holds this slip knows what goes out with it ———
@@ -99,15 +100,15 @@ export function renderDentalOrderSlipPdf(input: {
       ],
       items.map((item) => ({
         highlight: item.id === row.id,
-        cells: [{ text: item.orderId, strong: item.id === row.id }, [item.workName, item.material].filter(Boolean).join(" · "), item.teeth.join(", ") || "—", item.shade ?? "—", String(item.units), item.statusLabel],
+        cells: [{ text: item.orderId, strong: item.id === row.id }, [item.workName, item.material].filter(Boolean).join(" · "), teethText(item.teeth) || "—", item.shade ?? "—", String(item.units), item.statusLabel],
       })),
     );
   }
 
-  // ——— Teeth on the FDI chart ———
+  // ——— Teeth on the chart. The bench may think in either numbering, so this one place gives both. ———
   const milkToo = row.teeth.some((tooth) => tooth > 50);
   page.ensure(milkToo ? 150 : 90);
-  page.section("Teeth (FDI)", row.teeth.length ? `Selected: ${row.teeth.join(", ")}` : "No teeth picked");
+  page.section("Teeth", row.teeth.length ? `${teethText(row.teeth)}  (FDI ${row.teeth.join(", ")})` : "No teeth picked");
   const picked = new Set(row.teeth);
   const box = 23;
   const gap = 3;
@@ -118,7 +119,7 @@ export function renderDentalOrderSlipPdf(input: {
       const x = startX + index * (box + gap) + (index >= teeth.length / 2 ? 14 : 0);
       const on = picked.has(tooth);
       doc.roundedRect(x, ry, box, box, 5).lineWidth(0.8).fillAndStroke(on ? page.accent : "#ffffff", on ? page.accent : LINE);
-      text(String(tooth), x, ry + 6.5, { size: 8.5, bold: on, color: on ? "#ffffff" : MUTED, width: box, align: "center" });
+      text(toothNumber(tooth), x, ry + 6.5, { size: 8.5, bold: on, color: on ? "#ffffff" : MUTED, width: box, align: "center" });
     });
     return startX + half + 5;
   };
@@ -219,7 +220,7 @@ export function renderDentalTripChallanPdf(input: {
       last = item.groupId;
       return {
         band,
-        cells: [String(index + 1), { text: item.workName, strong: true, sub: [item.orderId, item.material, item.warranty].filter(Boolean).join(" · ") }, item.teeth.join(", ") || "—", item.shade ?? "—", { text: String(item.units), strong: true }],
+        cells: [String(index + 1), { text: item.workName, strong: true, sub: [item.orderId, item.material, item.warranty].filter(Boolean).join(" · ") }, teethText(item.teeth) || "—", item.shade ?? "—", { text: String(item.units), strong: true }],
       };
     }),
   );

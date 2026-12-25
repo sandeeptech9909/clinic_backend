@@ -1,3 +1,4 @@
+import { teethText, toothNumber } from "../services/dental-lab/teeth.ts";
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import type { StaffRecord } from "../domain.ts";
@@ -79,6 +80,31 @@ describe("dental lab", () => {
     // ClinicTurn admin made it, so it needs no approval: the desk opens at once.
     assert.equal(lab.requiresAdminApproval, false);
     await service.labOverview(labOwner);
+    // A clinic's address in parts prints as one line; a wrong PIN is refused, and an older app's one line still works.
+    const place = { addressLine: "12 MG Road", city: "Ahmedabad", state: "Gujarat", pincode: "380009" };
+    const placed = await service.addClient(labOwner, { name: "Address Clinic", location: place });
+    assert.equal(placed.address, "12 MG Road, Ahmedabad, Gujarat 380009");
+    assert.deepEqual(placed.location, place);
+    await assert.rejects(service.addClient(labOwner, { name: "Wrong PIN", location: { ...place, pincode: "110001" } }), { statusCode: 400 });
+    await service.updateClient(labOwner, placed.id, { name: "Address Clinic 2" });
+    assert.equal((await service.client(labOwner, placed.id)).client.address, placed.address, "a change elsewhere keeps the address");
+    await service.updateClient(labOwner, placed.id, { address: "Ring Road" });
+    // The other details: saved together, checked, and left alone by a change elsewhere.
+    await service.updateClient(labOwner, placed.id, { contactPerson: " Neha ", otherPhone: "079 2748 2947", gstin: "24abcde1234f1z5", paymentDays: 30, notes: "Pays on the 5th" });
+    await service.updateClient(labOwner, placed.id, { doctorName: "Dr. Rao" });
+    const detailed = (await service.client(labOwner, placed.id)).client;
+    assert.deepEqual([detailed.contactPerson, detailed.otherPhone, detailed.gstin, detailed.paymentDays, detailed.notes], ["Neha", "079 2748 2947", "24ABCDE1234F1Z5", 30, "Pays on the 5th"]);
+    await assert.rejects(service.updateClient(labOwner, placed.id, { gstin: "123" }), /GSTIN/);
+    await assert.rejects(service.updateClient(labOwner, placed.id, { otherPhone: "call me" }), /other phone/);
+    const moved = (await service.client(labOwner, placed.id)).client;
+    assert.deepEqual([moved.address, moved.location], ["Ring Road", null]);
+    await service.removeClient(labOwner, placed.id);
+    // A new lab only makes bills. A lab from before this choice existed keeps its orders.
+    assert.equal((await service.profile(labOwner)).trackOrders, false);
+    await collection("dental_lab_profiles").updateOne({ _id: labId } as never, { $unset: { trackOrders: "" } } as never);
+    const kept = await service.profile(labOwner);
+    assert.equal(kept.trackOrders, true);
+    assert.ok(kept.materials.length > 0, "the ready materials are there from the first day");
   });
 
   test("one plan: ₹1,500 a month or ₹15,000 a year", async () => {
@@ -88,6 +114,16 @@ describe("dental lab", () => {
     const settings = await auth.settings(labOwner);
     assert.equal(settings.clinic?.monthlyPrice, 1500);
     assert.equal(settings.clinic?.kind, "dental_lab");
+  });
+
+  test("teeth are stored as FDI and shown as 1 to 32, A to T for milk teeth", () => {
+    const row = (...quadrants: number[][]) => quadrants.flat().map(toothNumber).join(" ");
+    const down = (from: number, count: number) => Array.from({ length: count }, (_, i) => from - i);
+    const up = (from: number, count: number) => Array.from({ length: count }, (_, i) => from + i);
+    assert.equal(row(down(18, 8), up(21, 8)), up(1, 16).join(" "), "upper, right to left");
+    assert.equal(row(down(38, 8), up(41, 8)), up(17, 16).join(" "), "lower, left to right");
+    assert.equal(row(down(55, 5), up(61, 5), down(75, 5), up(81, 5)), "A B C D E F G H I J K L M N O P Q R S T");
+    assert.equal(teethText([21, 11, 36]), "#8, #9, #19");
   });
 
   test("a dental lab login reaches only the lab desk and account pages", () => {
@@ -131,7 +167,7 @@ describe("dental lab", () => {
     clientId = client.id;
     await service.updateClient(labOwner, client.id, { rateOverrides: { [zirconia.id]: 1700 } });
 
-    await assert.rejects(service.labAddCase(labOwner, { clientId, patientName: "Asha", rateId: zirconia.id, teeth: [19] }), /FDI/);
+    await assert.rejects(service.labAddCase(labOwner, { clientId, patientName: "Asha", rateId: zirconia.id, teeth: [19] }), /not on the chart/);
     const row = await service.labAddCase(labOwner, { clientId, patientName: "Asha Patel", rateId: zirconia.id, teeth: [17, 16], shade: "A2", dueDate: "2026-12-20", urgent: true });
     caseId = row.id;
     assert.equal(row.status, "received", "the lab enters a case when the work reaches it");
@@ -173,7 +209,7 @@ describe("dental lab", () => {
     const draft = await service.createInvoice(labOwner, {
       clientId,
       caseIds: [caseId, other.id],
-      extraItems: [{ service: "Acrylic retainer", details: "Upper arch", units: 1, rate: 800 }],
+      extraItems: [{ service: "Acrylic retainer", details: "Upper arch", patientRef: "R. Shah", units: 1, rate: 800 }],
       gstRate: 0,
       dueDate: getClinicToday("Asia/Kolkata"),
     });
@@ -181,6 +217,7 @@ describe("dental lab", () => {
     assert.match(draft.invoiceNo, /^LAB-\d{4}-001$/);
     assert.equal(draft.subtotal, 3400 + 1200 + 800, "2 × ₹1,700 (clinic's rate) + PFM + retainer");
     assert.equal(draft.status, "draft");
+    assert.equal(draft.items.at(-1)?.patientRef, "R. Shah");
     await assert.rejects(service.createInvoice(labOwner, { clientId, caseIds: [caseId] }), { statusCode: 409 }, "a case is billed once");
 
     const sent = await service.sendInvoice(labOwner, invoiceId);
@@ -448,6 +485,13 @@ describe("dental lab", () => {
     assert.equal(accepted.status, "received");
     await assert.rejects(service.publicOrderFile(key, placed.caseId, { fileName: "late.png", data: "data:image/png;base64,iVBORw0KGgo=" }), { statusCode: 404 }, "no more files once accepted");
 
+    // A lab that only makes bills takes no orders from its link; turning it on again brings them back.
+    assert.equal((await service.profile(labOwner)).trackOrders, true, "on for this lab until its owner turns it off");
+    await service.saveTrackOrders(labOwner, false);
+    await assert.rejects(service.publicOrderForm(key), { statusCode: 409 });
+    await assert.rejects(service.publicPlaceOrder(key, { patientName: "Kiran", rateId: workId, teeth: [11], phone: "9909228051" }), { statusCode: 409 });
+    await service.saveTrackOrders(labOwner, true);
+    assert.ok(await service.publicOrderForm(key));
     const second = await service.publicPlaceOrder(key, { patientName: "Wrong Order", workName: "Night guard", teeth: [], phone: "9909228051" });
     assert.equal((await service.dashboard(labOwner)).now.newOrders, 1);
     const rejected = await service.setCaseStatus(labOwner, second.caseId, { status: "cancelled", note: "Send the impression first" });
@@ -518,7 +562,7 @@ describe("dental lab", () => {
     const pfm = rates.find((rate) => rate.name === "PFM crown")!;
     // A bad item stops the whole order: nothing is half saved.
     const before = (await service.labCases(labOwner, {})).cases.length;
-    await assert.rejects(service.labAddCase(labOwner, { clientId, patientName: "Multi Ref", rateId: zirc.id, teeth: [11], moreItems: [{ rateId: pfm.id, teeth: [19] }] }), /Item 2: .*FDI/);
+    await assert.rejects(service.labAddCase(labOwner, { clientId, patientName: "Multi Ref", rateId: zirc.id, teeth: [11], moreItems: [{ rateId: pfm.id, teeth: [19] }] }), /Item 2: .*not on the chart/);
     assert.equal((await service.labCases(labOwner, {})).cases.length, before);
 
     const made = await service.labAddCase(labOwner, { clientId, patientName: "Multi Ref", rateId: zirc.id, teeth: [11, 21], shade: "A2", moreItems: [{ rateId: pfm.id, teeth: [36], shade: "A3" }] });
@@ -562,6 +606,91 @@ describe("dental lab", () => {
       [sent.items[0]!.orderId, sent.orderId, "QR Multi"],
       [sent.items[1]!.orderId, sent.orderId, "QR Multi"],
     ], "item 1 then item 2, both under the order");
+    assert.notEqual(bill.items[0]!.doctorName, undefined, "the bill keeps who ordered it");
+    assert.match(bill.items[0]!.orderDate ?? "", /^\d{4}-\d{2}-\d{2}$/);
+  });
+
+  test("deletes a clinic, an item and a bill added by mistake, and keeps what is in use", async () => {
+    const clinic = await service.addClient(labOwner, { name: "Typo Clinic" });
+    const item = await service.saveRate(labOwner, null, { name: "Typo crown", unit: "tooth", rate: 500 });
+    await service.updateClient(labOwner, clinic.id, { rateOverrides: { [item.id]: 450 } });
+    const order = await service.labAddCase(labOwner, { clientId: clinic.id, patientName: "Del Ref", rateId: item.id, teeth: [11] });
+    await assert.rejects(service.removeRate(labOwner, item.id), { statusCode: 409, code: "ITEM_IN_USE" });
+    await assert.rejects(service.removeClient(labOwner, clinic.id), { statusCode: 409, code: "CLINIC_IN_USE" });
+
+    // A live bill is cancelled first; deleting a draft frees its order for a new bill.
+    const bill = await service.createInvoice(labOwner, { clientId: clinic.id, caseIds: [order.id], send: true });
+    await assert.rejects(service.removeInvoice(labOwner, bill.id), { statusCode: 409 });
+    await service.cancelInvoice(labOwner, bill.id);
+    await service.removeInvoice(labOwner, bill.id);
+    const draft = await service.createInvoice(labOwner, { clientId: clinic.id, caseIds: [order.id] });
+    assert.equal(draft.status, "draft");
+    await service.removeInvoice(labOwner, draft.id);
+    await assert.rejects(service.removeInvoice(labOwner, draft.id), { statusCode: 404 });
+    const paid = await service.createInvoice(labOwner, { clientId: clinic.id, caseIds: [order.id], send: true });
+    await service.labRecordPayment(labOwner, paid.id, { amount: 100, mode: "cash" });
+    await assert.rejects(service.removeInvoice(labOwner, paid.id), { statusCode: 409 });
+
+    // Nothing uses these: they go, with the clinic's special price.
+    const spare = await service.saveRate(labOwner, null, { name: "Spare crown", unit: "tooth", rate: 500 });
+    await service.updateClient(labOwner, clientId, { rateOverrides: { ...((await service.clients(labOwner)).clients.find((row) => row.id === clientId)!.rateOverrides), [spare.id]: 400 } });
+    await service.removeRate(labOwner, spare.id);
+    assert.equal((await service.rates(labOwner)).rates.some((row) => row.id === spare.id), false);
+    assert.equal(spare.id in (await service.clients(labOwner)).clients.find((row) => row.id === clientId)!.rateOverrides, false);
+    const unused = await service.addClient(labOwner, { name: "Unused Clinic" });
+    await service.removeClient(labOwner, unused.id);
+    assert.equal((await service.clients(labOwner)).clients.some((row) => row.id === unused.id), false);
+    await assert.rejects(service.removeClient(clinicOwner, clinic.id), { statusCode: 403 });
+  });
+
+  test("gives lists a page at a time, with the search and the totals worked out on the server", async () => {
+    // Items: 20 a page, numbered in order, and a full name typed is that item on any page.
+    for (let at = 1; at <= 8; at++) await service.saveRate(labOwner, null, { name: `Paged item ${at}`, material: "Pagedium", unit: "tooth", rate: 100 + at });
+    const every = (await service.rates(labOwner)).rates.filter((row) => row.active);
+    const first = await service.rates(labOwner, { page: 1, pageSize: 5, view: "active" });
+    const second = await service.rates(labOwner, { page: 2, pageSize: 5, view: "active" });
+    assert.equal(first.rates.length, 5);
+    assert.equal("total" in first && first.total, every.length);
+    assert.equal(new Set([...first.rates, ...second.rates].map((row) => row.id)).size, 10, "no item on two pages");
+    const found = await service.rates(labOwner, { page: 1, pageSize: 5, q: "pagedium item" });
+    assert.equal("total" in found && found.total, 8);
+    const exact = await service.rates(labOwner, { page: 1, pageSize: 5, q: "paged ITEM 8" });
+    assert.equal("exact" in exact && exact.exact?.name, "Paged item 8");
+    assert.equal("materialUse" in exact && exact.materialUse.Pagedium, 8);
+    assert.deepEqual((await service.rates(labOwner, { ids: [every[3]!.id] })).rates.map((row) => row.id), [every[3]!.id]);
+
+    // Bills and clinics: the same figures as adding up every bill.
+    const all = (await service.labInvoices(labOwner, {})).invoices;
+    const live = all.filter((row) => row.status !== "draft" && row.status !== "cancelled");
+    const sum = await service.invoiceSummary(labOwner);
+    const money = (value: number) => Math.round(value * 100) / 100;
+    assert.equal(sum.bills, all.length);
+    assert.equal(sum.owes, money(live.reduce((total, row) => total + row.balance, 0)));
+    const pages = [1, 2].map((page) => service.labInvoices(labOwner, { page, pageSize: 5 }));
+    const [one, two] = await Promise.all(pages);
+    assert.deepEqual([...one!.invoices, ...two!.invoices].map((row) => row.id), all.slice(0, 10).map((row) => row.id));
+    const unpaid = await service.labInvoices(labOwner, { page: 1, pageSize: 50, view: "unpaid" });
+    assert.equal("total" in unpaid && unpaid.total, live.filter((row) => row.balance > 0).length);
+    const byNo = await service.labInvoices(labOwner, { page: 1, q: all[0]!.invoiceNo });
+    assert.equal(byNo.invoices[0]!.id, all[0]!.id);
+
+    const list = await service.clients(labOwner, { page: 1, pageSize: 50, view: "owing" });
+    for (const row of list.clients) {
+      const owes = money(live.filter((bill) => bill.clientId === row.id).reduce((total, bill) => total + bill.balance, 0));
+      assert.equal("owes" in row && row.owes, owes);
+      assert.equal((await service.client(labOwner, row.id)).money?.owes, owes);
+    }
+    assert.ok(list.clients.length > 0 && list.clients.every((row) => !("orderKey" in row)));
+
+    // Orders and deliveries.
+    const orders = await service.searchCases(labOwner, { view: "all", page: 1, pageSize: 10 });
+    const next = await service.searchCases(labOwner, { view: "all", page: 2, pageSize: 10 });
+    assert.ok(orders.total > 10);
+    assert.equal(new Set([...orders.cases, ...next.cases].map((row) => row.id)).size, orders.cases.length + next.cases.length);
+    const whole = await service.deliveries(labOwner);
+    const send = await service.deliveries(labOwner, { page: 1, pageSize: 5, view: "send" });
+    assert.equal("total" in send && send.total, whole.toSend.length);
+    await assert.rejects(service.labInvoices(clinicOwner, { page: 1 }), { statusCode: 403 });
   });
 
   test("sends a clinic's work in one trip with a challan, and delivers it with who took it", async () => {
@@ -625,9 +754,9 @@ describe("dental lab", () => {
     assert.ok(board.clinics.some((row) => row.name === "City Dental"));
     assert.ok(board.activity.length > 0 && board.activity.length <= 10);
     assert.ok(typeof board.month.billed === "number");
-    assert.equal(board.setup.find((step) => step.key === "prices")?.done, true);
+    assert.equal(board.setup.some((step) => step.key === "prices"), false, "a price can be typed on the bill, so a price list is not a first step");
     assert.equal(board.setup.find((step) => step.key === "qr")?.done, true);
-    assert.equal(board.setup.find((step) => step.key === "whatsapp")?.done, false);
+    assert.equal(board.setup.some((step) => step.key === "whatsapp"), false, "a lab works without its own WhatsApp number");
   });
 
   test("lab staff work cases but not bills or rates", async () => {
@@ -644,7 +773,7 @@ describe("dental lab", () => {
     await assert.rejects(service.orderLink(tech, clientId, true), { statusCode: 403 }, "only the owner makes a new QR");
   });
 
-  test("materials list and the lab's own invoice design (colour, layout, bank, terms)", async () => {
+  test("materials list and the lab's own invoice details (tagline, bank, terms); the design is the same for every lab", async () => {
     const owner = await signIn("riya@dentalart.test", "Lab@2026pass");
     const tech = await signIn("tech@dentalart.test", "Lab@2026pass");
     const start = await service.profile(owner);
@@ -654,16 +783,22 @@ describe("dental lab", () => {
     assert.deepEqual((await service.profile(tech)).materials, ["Zirconia", "Lava Plus"], "staff see materials for cases");
     await assert.rejects(service.saveMaterials(tech, ["Wax"]), { statusCode: 403 });
 
-    await assert.rejects(service.saveInvoiceStyle(owner, { accent: "red" }), { statusCode: 400 });
     const styled = await service.saveInvoiceStyle(owner, { accent: "#7C3AED", layout: "center", tagline: "Crowns · Bridges", bankDetails: " HDFC \n A/c 123 ", terms: "Pay in 15 days", signatory: "Riya" });
-    assert.equal(styled.invoice.accent, "#7c3aed");
-    assert.equal(styled.invoice.layout, "center");
+    assert.equal(styled.invoice.accent, "#1d4d3f", "no lab picks its own colour");
+    assert.equal(styled.invoice.layout, "left");
+    await collection<{ _id: string }>("dental_lab_profiles").updateOne({ _id: labId }, { $set: { "invoice.accent": "#7c3aed", "invoice.layout": "center" } });
+    const old = (await service.profile(owner)).invoice;
+    assert.deepEqual([old.accent, old.layout, old.tagline], ["#1d4d3f", "left", "Crowns · Bridges"], "one saved before prints the same look, with its details");
     assert.equal(styled.invoice.bankDetails, "HDFC\nA/c 123");
     await assert.rejects(service.saveInvoiceStyle(tech, { layout: "left" }), { statusCode: 403 });
+    const lined = await service.saveInvoiceStyle(owner, { details: [{ label: " WhatsApp ", value: " 98765 43210 " }, { label: "", value: "Closed on Sunday" }, { label: "Website", value: " " }] });
+    assert.deepEqual(lined.invoice.details, [{ label: "WhatsApp", value: "98765 43210" }, { label: "", value: "Closed on Sunday" }], "trimmed, and lines with nothing to print are left out");
+    assert.equal(lined.invoice.signatory, "Riya", "the rest of the design stays");
+    assert.equal((await service.saveInvoiceStyle(owner, { signatory: "Riya P" })).invoice.details.length, 2, "saving something else keeps the lines");
 
-    const sample = await service.invoicePreview(owner, { accent: "#0e7490" });
+    const sample = await service.invoicePreview(owner, { signatory: "Someone else" });
     assert.equal(sample.pdf.subarray(0, 4).toString(), "%PDF");
-    assert.equal((await service.profile(owner)).invoice.accent, "#7c3aed", "a preview does not save");
+    assert.equal((await service.profile(owner)).invoice.signatory, "Riya P", "a preview does not save");
     await assert.rejects(service.invoicePreview(tech), { statusCode: 403 });
   });
 

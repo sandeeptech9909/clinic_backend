@@ -51,6 +51,12 @@ export const clientBody = z.object({
   phone: z.string().max(20).nullable().optional(),
   email: z.string().max(160).nullable().optional(),
   address: z.string().max(200).nullable().optional(),
+  contactPerson: z.string().max(80).nullable().optional(),
+  otherPhone: z.string().max(20).nullable().optional(),
+  gstin: z.string().max(20).nullable().optional(),
+  paymentDays: z.number().int().min(0).max(365).nullable().optional(),
+  notes: z.string().max(500).nullable().optional(),
+  location: z.object({ addressLine: z.string().max(200), city: z.string().max(80), state: z.string().max(60), pincode: z.string().max(10) }).nullable().optional(),
 });
 
 export const rateBody = z.object({
@@ -67,7 +73,7 @@ export const invoiceBody = z.object({
   caseIds: z.array(id).max(100).default([]),
   prices: z.record(id, z.number().min(0).max(500000)).optional(),
   extraItems: z
-    .array(z.object({ service: z.string().max(80), details: z.string().max(160).nullable().optional(), units: z.number().int().min(1).max(999), rate: z.number().min(0).max(500000), deliveryDate: isoDate.nullable().optional() }))
+    .array(z.object({ service: z.string().max(80), details: z.string().max(240).nullable().optional(), patientRef: z.string().max(80).nullable().optional(), units: z.number().int().min(1).max(999), rate: z.number().min(0).max(500000), deliveryDate: isoDate.nullable().optional() }))
     .max(50)
     .optional(),
   invoiceDate: isoDate.nullable().optional(),
@@ -90,13 +96,27 @@ export function sendFile(reply: { type: (t: string) => { header: (k: string, v: 
 }
 
 export const invoiceStyleBody = z.object({
-  accent: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
-  layout: z.enum(["left", "center"]).optional(),
   tagline: z.string().max(80).nullable().optional(),
   bankDetails: z.string().max(300).nullable().optional(),
   terms: z.string().max(600).nullable().optional(),
   signatory: z.string().max(60).nullable().optional(),
+  details: z.array(z.object({ label: z.string().max(30), value: z.string().max(120) })).max(8).optional(),
   autoReminders: z.boolean().optional(),
+});
+
+/** A sample may also try out the lab's own details before they are saved. */
+export const invoicePreviewBody = invoiceStyleBody.extend({
+  lab: z
+    .object({
+      name: z.string().trim().min(2).max(120),
+      legalName: z.string().max(120).nullable(),
+      phone: z.string().max(32).nullable(),
+      address: z.string().max(300).nullable(),
+      gstin: z.string().max(15).nullable(),
+      deskUpiVpa: z.string().max(320).nullable(),
+    })
+    .partial()
+    .optional(),
 });
 
 export const materialsBody = z.object({ materials: z.array(z.string().max(60)).max(60) });

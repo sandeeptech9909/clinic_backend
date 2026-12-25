@@ -1,7 +1,7 @@
 import { assertActiveSubscription } from "../../lib/subscription.ts";
 import { ownLineLive } from "../../lib/whatsapp-line.ts";
 import type { ClinicRecord } from "../../repositories/clinic.repository.ts";
-import { dentalItemId, ensureDentalLabCode, ensureDentalOrderKey, listDentalCases, listDentalClients, type DentalCaseStatus, type DentalLabClient } from "../../repositories/dental-lab.repository.ts";
+import { dentalItemId, ensureDentalLabCode, ensureDentalOrderKey, findDentalLabProfile, listDentalCases, listDentalClients, type DentalCaseStatus, type DentalLabClient } from "../../repositories/dental-lab.repository.ts";
 import type { InteractiveReply } from "../../whatsapp/provider.ts";
 
 const appUrl = () => (process.env.CLINIC_APP_URL || "http://localhost:3002").replace(/\/$/, "");
@@ -59,6 +59,8 @@ export async function dentalLabWhatsAppReply(lab: ClinicRecord, phone: string, t
   if (!client) {
     return `This number is not saved with ${lab.name}. Ask the lab to add your clinic's mobile number, then you can send orders here.\n\n${call}`;
   }
+  // The lab only makes bills: there is no order to send or follow.
+  if (!(await findDentalLabProfile(lab.id)).trackOrders) return call;
   const footer = "Orders by ClinicTurn";
   const wants = kind === "text" ? intent(text) : "order";
   if (wants === "order") {

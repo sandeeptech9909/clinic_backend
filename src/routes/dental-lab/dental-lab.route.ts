@@ -6,7 +6,7 @@ import { AppError } from "../../lib/errors.ts";
 import { assertRateLimit } from "../../lib/rate-limit.ts";
 import type { DentalLabService } from "../../services/dental-lab/dental-lab.service.ts";
 import type { AppInstance } from "../types.ts";
-import { caseBody, clientBody, fileBody, id, invoiceBody, isoDate, invoiceStyleBody, materialsBody, paymentBody, rateBody, sendFile, statusEnum } from "./dental-lab.schemas.ts";
+import { caseBody, clientBody, fileBody, id, invoiceBody, isoDate, invoicePreviewBody, invoiceStyleBody, materialsBody, paymentBody, rateBody, sendFile, statusEnum } from "./dental-lab.schemas.ts";
 
 /**
  * The dental lab's own desk (/dental-lab: its clinics, price list, materials, cases, invoices and
@@ -26,7 +26,15 @@ export function registerDentalLabRoutes(app: AppInstance, service: DentalLabServ
   app.get("/dental-lab/revenue", { schema: { querystring: z.object({ months: z.coerce.number().int().min(3).max(24).optional() }) } }, async (request) =>
     service.revenue(await me(request), request.query.months ?? 12),
   );
-  app.get("/dental-lab/clients", async (request) => service.clients(await me(request)));
+  // Lists come a page at a time when `page` is given; without it, whole (for pickers).
+  const paged = { page: z.coerce.number().int().min(1).max(100000).optional(), pageSize: z.coerce.number().int().min(5).max(50).optional(), q: z.string().max(80).optional() };
+  const flag = z.literal("1").optional();
+  app.get(
+    "/dental-lab/clients",
+    { schema: { querystring: z.object({ ...paged, view: z.enum(["active", "all", "inactive", "owing"]).optional(), special: flag, noContact: flag }) } },
+    async (request) => service.clients(await me(request), { ...request.query, special: Boolean(request.query.special), noContact: Boolean(request.query.noContact) }),
+  );
+  app.get("/dental-lab/clients/:clientId", { schema: { params: z.object({ clientId: id }) } }, async (request) => service.client(await me(request), request.params.clientId));
   app.post("/dental-lab/clients", { schema: { body: clientBody } }, async (request) => service.addClient(await me(request), request.body));
   app.put(
     "/dental-lab/clients/:clientId",
@@ -39,11 +47,14 @@ export function registerDentalLabRoutes(app: AppInstance, service: DentalLabServ
     async (request) => service.updateClient(await me(request), request.params.clientId, request.body),
   );
 
+  app.delete("/dental-lab/clients/:clientId", { schema: { params: z.object({ clientId: id }) } }, async (request) => service.removeClient(await me(request), request.params.clientId));
+
   app.get("/dental-lab/profile", async (request) => service.profile(await me(request)));
   app.put("/dental-lab/profile/materials", { schema: { body: materialsBody } }, async (request) => service.saveMaterials(await me(request), request.body.materials));
+  app.put("/dental-lab/profile/orders", { schema: { body: z.object({ trackOrders: z.boolean() }) } }, async (request) => service.saveTrackOrders(await me(request), request.body.trackOrders));
   app.put("/dental-lab/profile/invoice", { schema: { body: invoiceStyleBody } }, async (request) => service.saveInvoiceStyle(await me(request), request.body));
   // A sample invoice: the saved style, or the one being tried out in Settings.
-  app.post("/dental-lab/profile/invoice/preview", { schema: { body: invoiceStyleBody.optional() } }, async (request, reply) => {
+  app.post("/dental-lab/profile/invoice/preview", { schema: { body: invoicePreviewBody.optional() } }, async (request, reply) => {
     const { pdf, fileName } = await service.invoicePreview(await me(request), request.body ?? undefined);
     return sendFile(reply as never, { contentType: "application/pdf", fileName, data: pdf });
   });
@@ -76,8 +87,13 @@ export function registerDentalLabRoutes(app: AppInstance, service: DentalLabServ
       return sendFile(reply as never, { contentType: "application/pdf", fileName, data: pdf });
     },
   );
-  app.get("/dental-lab/rates", async (request) => service.rates(await me(request)));
+  app.get(
+    "/dental-lab/rates",
+    { schema: { querystring: z.object({ ...paged, view: z.enum(["active", "unpriced", "all", "hidden"]).optional(), ids: z.string().max(8000).optional() }) } },
+    async (request) => service.rates(await me(request), { ...request.query, ids: request.query.ids?.split(",") }),
+  );
   app.post("/dental-lab/rates", { schema: { body: rateBody } }, async (request) => service.saveRate(await me(request), null, request.body));
+  app.delete("/dental-lab/rates/:rateId", { schema: { params: z.object({ rateId: id }) } }, async (request) => service.removeRate(await me(request), request.params.rateId));
   app.post("/dental-lab/rates/ready", async (request) => service.addReadyItems(await me(request)));
   app.put("/dental-lab/rates/:rateId", { schema: { params: z.object({ rateId: id }), body: rateBody } }, async (request) =>
     service.saveRate(await me(request), request.params.rateId, request.body),
@@ -146,7 +162,7 @@ export function registerDentalLabRoutes(app: AppInstance, service: DentalLabServ
     async (request) => service.remakeCase(await me(request), request.params.caseId, request.body),
   );
   // ——— Delivery: trips (challans) to clinics ———
-  app.get("/dental-lab/deliveries", async (request) => service.deliveries(await me(request)));
+  app.get("/dental-lab/deliveries", { schema: { querystring: z.object({ ...paged, view: z.enum(["send", "way"]).optional() }) } }, async (request) => service.deliveries(await me(request), request.query));
   app.post(
     "/dental-lab/dispatches",
     {
@@ -184,9 +200,10 @@ export function registerDentalLabRoutes(app: AppInstance, service: DentalLabServ
     sendFile(reply as never, await service.labFile(await me(request), request.params.caseId, request.params.fileId)),
   );
 
-  app.get("/dental-lab/invoices", { schema: { querystring: z.object({ clientId: id.optional() }) } }, async (request) =>
-    service.labInvoices(await me(request), { clientId: request.query.clientId }),
+  app.get("/dental-lab/invoices", { schema: { querystring: z.object({ ...paged, clientId: id.optional(), view: z.enum(["all", "unpaid", "overdue", "draft", "paid", "cancelled"]).optional() }) } }, async (request) =>
+    service.labInvoices(await me(request), request.query),
   );
+  app.get("/dental-lab/invoices/summary", async (request) => service.invoiceSummary(await me(request)));
   app.post("/dental-lab/invoices", { schema: { body: invoiceBody } }, async (request) => service.createInvoice(await me(request), request.body));
   app.get("/dental-lab/invoices/:invoiceId", { schema: { params: z.object({ invoiceId: id }) } }, async (request) => service.labInvoice(await me(request), request.params.invoiceId));
   app.post("/dental-lab/invoices/:invoiceId/send", { schema: { params: z.object({ invoiceId: id }) } }, async (request) => service.sendInvoice(await me(request), request.params.invoiceId));
@@ -194,6 +211,7 @@ export function registerDentalLabRoutes(app: AppInstance, service: DentalLabServ
   app.post("/dental-lab/invoices/:invoiceId/payments", { schema: { params: z.object({ invoiceId: id }), body: paymentBody } }, async (request) =>
     service.labRecordPayment(await me(request), request.params.invoiceId, request.body),
   );
+  app.delete("/dental-lab/invoices/:invoiceId", { schema: { params: z.object({ invoiceId: id }) } }, async (request) => service.removeInvoice(await me(request), request.params.invoiceId));
   app.post("/dental-lab/invoices/:invoiceId/cancel", { schema: { params: z.object({ invoiceId: id }) } }, async (request) => service.cancelInvoice(await me(request), request.params.invoiceId));
   app.get("/dental-lab/invoices/:invoiceId/pdf", { schema: { params: z.object({ invoiceId: id }) } }, async (request, reply) => {
     const { pdf, fileName } = await service.labInvoicePdf(await me(request), request.params.invoiceId);

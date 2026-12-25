@@ -39,6 +39,7 @@ import {
 import { deliverVerification } from "../clinic/verification-mail.ts";
 import { pushClinicInbox } from "../inbox.notify.ts";
 import { writeAudit } from "../../repositories/audit.repository.ts";
+import { startDentalLabProfile } from "../../repositories/dental-lab.repository.ts";
 import { clinicLocation, type ClinicLocationInput } from "../../lib/location.ts";
 import {
   applyClinicAccessHold,
@@ -952,6 +953,7 @@ export function createAdminClinicService(doctors?: ReturnType<typeof createDocto
             timezone: input.timezone,
             phoneCountryCode: input.phoneCountryCode,
           });
+          if (dentalLab) await startDentalLabProfile(clinicId);
           if (dentalLab && (gstin || upiId)) await updateClinic(clinicId, { gstin, deskUpiVpa: upiId });
           // The owner picks their own password from the invite. Nobody else ever knows it.
           // Doctors are added by the owner from the desk, the same as a self-serve signup.

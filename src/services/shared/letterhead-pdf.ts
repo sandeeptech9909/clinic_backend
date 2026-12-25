@@ -340,14 +340,17 @@ export function letterheadDocument(input: {
         return heightOf(cell.text, strongSize, width, cell.strong) + (cell.sub ? heightOf(cell.sub, 8, width) + 1 : 0);
       });
       const rowH = Math.max(...cellHeights) + pad * 2;
-      if (ensure(rowH + (row.band ? 20 : 0))) head();
+      // Long names in a band wrap; the band grows with them.
+      const bandText = row.band ? heightOf(row.band, 8.5, inner - 16, true) : 0;
+      const bandH = row.band ? (bandText > 18 ? bandText + 8 : 20) : 0;
+      if (ensure(rowH + bandH)) head();
       if (row.band) {
         if (!plain) {
-          doc.rect(M, state.y, inner, 20).fill(shade(accent, 0.96));
-          doc.rect(M, state.y, inner, 20).lineWidth(0.7).strokeColor(LINE).stroke();
+          doc.rect(M, state.y, inner, bandH).fill(shade(accent, 0.96));
+          doc.rect(M, state.y, inner, bandH).lineWidth(0.7).strokeColor(LINE).stroke();
         }
         text(row.band, M + (plain ? 0 : 8), state.y + (plain ? 9 : 6), { size: 8.5, bold: true, color: accent, width: inner - 16 });
-        state.y += 20;
+        state.y += bandH;
       }
       if (input.prescription && rowIndex++ % 2) doc.rect(M, state.y, inner, rowH).fill("#f7f9fb");
       if (row.highlight) doc.rect(M, state.y, inner, rowH).fill(tint);

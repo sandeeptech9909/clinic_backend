@@ -23,6 +23,10 @@ const INK = "#102f2b";
 const MUTED = "#5b6f6a";
 const LINE = "#d5dfdb";
 
+/** What sits under one heading on a bill: a patient's work ordered on one day. A bill made before those were kept goes by its order. */
+const billGroup = (item: DentalInvoice["items"][number]) =>
+  item.orderDate ? [item.patientRef, item.doctorName, item.orderDate].join("|") : (item.groupId ?? item.patientRef ?? null);
+
 const money = (value: number) => value.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 /** A colour mixed toward white: 0 is the colour, 1 is white. */
@@ -34,6 +38,21 @@ function tint(hex: string, amount: number) {
   };
   return `#${channel(0)}${channel(1)}${channel(2)}`;
 }
+
+/** The lab's address as printed. City, state and PIN are added only when the address does not have them. */
+export function labAddress(lab: Pick<ClinicRecord, "address" | "city" | "state" | "pincode">) {
+  const address = lab.address?.trim() ?? "";
+  const has = (part: string) => address.toLowerCase().includes(part.toLowerCase());
+  return [address, ...[lab.city, lab.state, lab.pincode].filter((part): part is string => Boolean(part) && !has(part!))].filter(Boolean).join(", ");
+}
+
+const isEmail = (row: { label: string }) => /^e-?mail/i.test(row.label);
+
+/** The lab's own extra lines. Its email prints with the phone, not here again. */
+export const labDetailLines = (style: DentalInvoiceStyle | undefined) => (style?.details ?? []).filter((row) => !isEmail(row)).map((row) => (row.label ? `${row.label}: ${row.value}` : row.value));
+
+/** The sign-in email prints until the lab gives an email of its own. */
+export const labEmail = (style: DentalInvoiceStyle | undefined, ownerEmail: string | null) => style?.details?.find(isEmail)?.value ?? ownerEmail;
 
 export function formatDentalDate(iso: string | null) {
   if (!iso) return "-";
@@ -138,8 +157,8 @@ function labDocument(input: LabPdfInput) {
 
   // ——— Letterhead ———
   const legal = lab.legalName?.trim() || lab.name;
-  const address = [lab.address, [lab.city, lab.state].filter(Boolean).join(", "), lab.pincode].filter(Boolean).join(", ");
-  const contacts = [lab.phone, input.ownerEmail].filter(Boolean).join("  ·  ");
+  const address = labAddress(lab);
+  const contacts = [lab.phone, labEmail(style, input.ownerEmail)].filter(Boolean).join("  ·  ");
   let top: number;
   if (style.layout === "center") {
     drawLogo((595.28 - 54) / 2, 36, 54);
@@ -154,10 +173,10 @@ function labDocument(input: LabPdfInput) {
       text(address, left, y, { size: 9, color: MUTED, width, align: "center" });
       y += heightOf(address, 9, width) + 2;
     }
-    const line2 = [contacts, lab.gstin ? `GSTIN ${lab.gstin}` : ""].filter(Boolean).join("  ·  ");
+    const line2 = [contacts, lab.gstin ? `GSTIN ${lab.gstin}` : "", ...labDetailLines(style)].filter(Boolean).join("  ·  ");
     if (line2) {
       text(line2, left, y, { size: 9, color: MUTED, width, align: "center" });
-      y += 13;
+      y += heightOf(line2, 9, width) + 1;
     }
     top = y + 8;
   } else {
@@ -180,9 +199,9 @@ function labDocument(input: LabPdfInput) {
     let ry = 44;
     text("DENTAL LABORATORY", rx, ry, { size: 9, color: ACCENT, width: rw, align: "right" });
     ry += 16;
-    for (const line of [lab.phone, input.ownerEmail, lab.gstin ? `GSTIN ${lab.gstin}` : null].filter(Boolean) as string[]) {
+    for (const line of [lab.phone, labEmail(style, input.ownerEmail), lab.gstin ? `GSTIN ${lab.gstin}` : null, labDetailLines(style).join("  ·  ")].filter(Boolean) as string[]) {
       text(line, rx, ry, { size: 9, color: MUTED, width: rw, align: "right" });
-      ry += 13;
+      ry += Math.max(13, heightOf(line, 9, rw) + 1);
     }
     top = Math.max(y, ry, 100) + 8;
   }
@@ -234,104 +253,99 @@ export function renderDentalInvoicePdf(input: {
     title: `${title} ${invoice.invoiceNo}`,
     accent: style.accent,
     plain: true,
-    head: { name: legal, logo: input.logo ?? null, logoWidth: 150, centered: style.layout === "center" },
+    head: { name: legal, logo: input.logo ?? null, logoWidth: 120 },
     band: { label: title, meta: invoice.invoiceNo },
-    footer: { note: null, line: [legal, lab.phone, "Made with ClinicTurn"].filter(Boolean).join("  ·  ") },
+    footer: { note: null, line: "Made with ClinicTurn" },
   });
   const { doc, text, M, inner, mark } = page;
   const edge = M + inner;
 
-  // ——— The lab's name beside its logo, and what this paper is ———
-  const tagline = style.tagline || "Dental laboratory";
+  // ——— Letterhead: who it is from on the left, what this paper is on the right ———
   let y = mark.top;
-  if (style.layout === "center") {
-    y += mark.height + 8;
-    y += text(legal, M, y, { size: 17, bold: true, width: inner, align: "center" }) + 1;
-    y += text(tagline, M, y, { size: 9.5, color: MUTED, width: inner, align: "center" }) + 18;
-  } else {
-    const nameX = M + mark.width + 14;
-    const nameW = edge - 190 - nameX;
-    const nameH = page.heightOf(legal, 15, nameW, true) + page.heightOf(tagline, 9.5, nameW) + 1;
-    const nameY = y + Math.max(0, (mark.height - nameH) / 2);
-    const under = text(legal, nameX, nameY, { size: 15, bold: true, width: nameW }) + 1;
-    text(tagline, nameX, nameY + under, { size: 9.5, color: MUTED, width: nameW });
-    text(title, edge - 180, y + 2, { size: 24, bold: true, color: page.accent, width: 180, align: "right" });
-    text(invoice.invoiceNo, edge - 180, y + 37, { size: 11, bold: true, width: 180, align: "right" });
-    y += Math.max(mark.height, nameH) + 22;
-  }
+  const nameX = M + mark.width + 14;
+  const nameW = edge - 176 - nameX;
+  const tagline = style.tagline || "Dental laboratory";
+  const trade = legal.toLowerCase().includes(lab.name.trim().toLowerCase()) ? null : lab.name;
+  const under = [trade, labAddress(lab), lab.gstin ? `GSTIN ${lab.gstin}` : null].filter(Boolean).join("\n");
+  const nameH = page.heightOf(legal, 16, nameW, true) + page.heightOf(tagline, 9.5, nameW) + (under ? page.heightOf(under, 9, nameW) + 4 : 0);
+  let ny = y + Math.max(0, (mark.height - nameH) / 2) - 2;
+  ny += text(legal, nameX, ny, { size: 16, bold: true, width: nameW });
+  ny += text(tagline, nameX, ny, { size: 9.5, color: page.accent, width: nameW });
+  if (under) ny += 4 + text(under, nameX, ny + 4, { size: 9, color: MUTED, width: nameW });
+  text(title, edge - 170, y - 2, { size: 24, bold: true, color: page.accent, width: 170, align: "right" });
+  text(invoice.invoiceNo, edge - 170, y + 33, { size: 11, bold: true, width: 170, align: "right" });
+  y = Math.max(y + mark.height, ny) + 12;
+  doc.moveTo(M, y).lineTo(edge, y).lineWidth(0.8).strokeColor(LINE).stroke();
+  y += 14;
 
-  // ——— From, billed to, and the dates ———
-  const colW = 172;
-  const party = (label: string, name: string | null, lines: Array<string | null | undefined>, x: number) => {
-    page.label(label, x, y, colW);
-    const at = y + 14;
-    const nameH = name ? text(name, x, at, { size: 10.5, bold: true, width: colW }) : -2;
-    const body = lines.filter(Boolean).join("\n");
-    return at + nameH + 2 + (body ? text(body, x, at + nameH + 2, { size: 9, color: MUTED, width: colW }) : 0);
+  // ——— One row: for whom, when, and where it stands ———
+  page.label("Billed to", M, y, 260);
+  let toEnd = y + 13;
+  toEnd += text(client.name, M, toEnd, { size: 11, bold: true, width: 290 });
+  const clinicLines = [[client.doctorName !== client.name ? client.doctorName : null, client.phone].filter(Boolean).join("  ·  "), client.address, client.gstin ? `GSTIN ${client.gstin}` : null].filter(Boolean).join("\n");
+  if (clinicLines) toEnd += 1 + text(clinicLines, M, toEnd + 1, { size: 9, color: MUTED, width: 290 });
+  const fact = (label: string, value: string, x: number, w: number, color = INK) => {
+    page.label(label, x, y, w);
+    text(value, x, y + 13, { size: 10.5, bold: true, color, width: w });
   };
-  const address = [lab.address, [lab.city, lab.state].filter(Boolean).join(", "), lab.pincode].filter(Boolean).join(", ");
-  const fromEnd = party("From", null, [legal === lab.name ? null : lab.name, address, lab.phone, input.ownerEmail, lab.gstin ? `GSTIN ${lab.gstin}` : null], M);
-  const toEnd = party("Billed to", client.name, [client.doctorName !== client.name ? client.doctorName : null, client.address, client.phone], M + colW + 20);
-  const factX = M + (colW + 20) * 2;
-  const factW = edge - factX;
-  let fy = y;
-  if (style.layout === "center") {
-    text(title, factX, fy - 5, { size: 16, bold: true, color: page.accent, width: factW, align: "right" });
-    text(invoice.invoiceNo, factX, fy + 17, { size: 10.5, bold: true, width: factW, align: "right" });
-    fy += 38;
-  }
-  const fact = (label: string, value: string, tone = INK) => {
-    text(label, factX, fy, { size: 9, color: MUTED });
-    text(value, factX + 50, fy, { size: 9, bold: true, color: tone, width: factW - 50, align: "right" });
-    fy += 16;
-  };
-  fact("Date", formatDentalDate(invoice.invoiceDate));
-  if (!paidUp && invoice.dueDate) fact("Pay by", formatDentalDate(invoice.dueDate));
-  fact("Status", status, tone);
-  y = Math.max(fromEnd, toEnd, fy) + 16;
+  // Paid, or what is left and by when, is said once: in the panel under this.
+  fact("Date", formatDentalDate(invoice.invoiceDate), edge - (paidUp ? 76 : 190), 90);
+  if (!paidUp) fact("Status", status, edge - 76, 80, tone);
+  y = toEnd + 12;
 
   // ——— What is owed, by when, and the code that pays it ———
   const payable = live ? invoice.balance : 0;
   const upi = payable > 0 && lab.deskUpiVpa ? buildUpiPayUrl({ vpa: lab.deskUpiVpa, payeeName: legal, amount: payable, note: invoice.invoiceNo })?.replaceAll("+", "%20") : null;
-  const panelH = upi ? 98 : 72;
-  doc.roundedRect(M, y, inner, panelH, 8).fill(page.tint);
-  const say = paidUp ? "Paid in full" : live ? "Balance due" : invoice.status === "draft" ? "Draft total" : "Cancelled";
+  // A draft or cancelled bill owes nothing yet: its status and total say it.
+  const panelH = !live ? 0 : upi ? 72 : 46;
+  if (live) doc.roundedRect(M, y, inner, panelH, 8).fill(page.tint);
+  const say = paidUp ? "Paid in full" : "Balance due";
   const small = paidUp
     ? "Thank you. Nothing is left to pay."
     : live
-      ? [invoice.dueDate ? `Please pay by ${formatDentalDate(invoice.dueDate)}` : null, invoice.paid > 0 ? `${rupees(invoice.paid)} of ${rupees(invoice.total)} received` : null].filter(Boolean).join("  ·  ")
+      ? invoice.dueDate
+        ? `Please pay by ${formatDentalDate(invoice.dueDate)}`
+        : ""
       : "";
-  const py = y + (panelH - 50) / 2 - 2;
-  text(say, M + 18, py, { size: 9.5, bold: true, color: paidUp ? PAID : MUTED });
-  text(paidUp || !live ? rupees(invoice.total) : rupees(invoice.balance), M + 18, py + 12, { size: 24, bold: true });
-  if (small) text(small, M + 18, py + 44, { size: 9, color: MUTED, width: 300 });
+  const amount = paidUp ? "" : rupees(invoice.balance);
+  const sayTone = paidUp ? PAID : MUTED;
+  if (upi) {
+    text(say, M + 16, y + 10, { size: 9.5, bold: true, color: sayTone });
+    text(amount, M + 16, y + 21, { size: 17, bold: true });
+    if (small) text(small, M + 16, y + 48, { size: 8.5, color: MUTED, width: 280 });
+  } else if (live) {
+    // One line: what it is on the left, the amount on the right, under the items' amounts.
+    text(say, M + 16, y + (small ? 10 : 17), { size: 9.5, bold: true, color: sayTone });
+    if (small) text(small, M + 16, y + 25, { size: 8.5, color: MUTED, width: inner - 190 });
+    if (amount) text(amount, edge - 166, y + 11, { size: 17, bold: true, width: 150, align: "right" });
+  }
   if (upi) {
     // White around the code, or phones cannot find its edges.
-    const plate = 88;
-    const plateX = edge - plate - 8;
-    doc.roundedRect(plateX, y + 5, plate, plate, 5).fill("#ffffff");
+    const plate = 64;
+    const plateX = edge - plate - 4;
+    doc.roundedRect(plateX, y + 4, plate, plate, 5).fill("#ffffff");
     const code = QRCode.create(upi, { errorCorrectionLevel: "L" }).modules;
-    const size = 76;
+    const size = 55;
     const cell = size / code.size;
     for (let row = 0; row < code.size; row += 1) {
       for (let col = 0; col < code.size; col += 1) {
         // A hair over one cell, so viewers show no white lines between them.
-        if (code.get(row, col)) doc.rect(plateX + 6 + col * cell, y + 11 + row * cell, cell + 0.1, cell + 0.1);
+        if (code.get(row, col)) doc.rect(plateX + 4.5 + col * cell, y + 8.5 + row * cell, cell + 0.1, cell + 0.1);
       }
     }
     doc.fill("#000000");
     const sayW = 118;
-    text("Scan to pay by UPI", plateX - sayW - 12, y + 35, { size: 9.5, bold: true, width: sayW, align: "right" });
-    text(lab.deskUpiVpa!, plateX - sayW - 12, y + 50, { size: 8.5, color: MUTED, width: sayW, align: "right" });
+    text("Scan to pay by UPI", plateX - sayW - 12, y + 21, { size: 9.5, bold: true, width: sayW, align: "right" });
+    text(lab.deskUpiVpa!, plateX - sayW - 12, y + 36, { size: 8.5, color: MUTED, width: sayW, align: "right" });
   }
-  page.y = y + panelH + 14;
+  page.y = y + (live ? panelH + 10 : 0);
 
   // ——— Items. The delivery column is there only when something was delivered. ———
   const delivered = invoice.items.some((item) => item.deliveryDate);
   let lastGroup: string | null = null;
   page.table(
     [
-      { label: "#", width: 24 },
+      { label: "No.", width: 26 },
       { label: "Item", width: 0 },
       ...(delivered ? [{ label: "Delivered", width: 74 }] : []),
       { label: "Units", width: 42, align: "right" as const },
@@ -339,12 +353,23 @@ export function renderDentalInvoicePdf(input: {
       { label: "Amount", width: 88, align: "right" as const },
     ],
     invoice.items.map((item, index) => {
-      // A new order: one band with its id and patient ref, then its items under it.
-      const starts = Boolean(item.groupId) && item.groupId !== lastGroup;
-      lastGroup = item.groupId ?? null;
-      const sub = [item.orderId && item.orderId !== item.groupId ? item.orderId : null, item.details].filter(Boolean).join(" · ");
+      // One band says whose work it is, who ordered it and when, and its items sit under it.
+      // Orders of one patient, doctor and day share the band; each item then has its own order id.
+      const key = billGroup(item);
+      const starts = Boolean(key) && key !== lastGroup;
+      lastGroup = key;
+      const orders = [...new Set(invoice.items.filter((other) => key && billGroup(other) === key).map((other) => other.groupId).filter(Boolean))];
+      const band = [
+        orders.length === 1 ? `Order ${orders[0]}` : null,
+        item.patientRef ? `Patient ${item.patientRef}` : null,
+        item.doctorName ? (/^dr\b/i.test(item.doctorName) ? item.doctorName : `Dr. ${item.doctorName}`) : null,
+        item.orderDate ? `Ordered ${formatDentalDate(item.orderDate)}` : null,
+      ]
+        .filter(Boolean)
+        .join("  ·  ");
+      const sub = [item.orderId && (orders.length > 1 || item.orderId !== item.groupId) ? item.orderId : null, item.details].filter(Boolean).join(" · ");
       return {
-        band: starts ? `Order ${item.groupId}${item.patientRef ? `  ·  Ref ${item.patientRef}` : ""}` : null,
+        band: starts ? band : null,
         cells: [
           String(index + 1),
           { text: item.service, sub: sub || null, strong: true },
@@ -355,10 +380,13 @@ export function renderDentalInvoicePdf(input: {
         ],
       };
     }),
+    // Closer rows on a longer bill keep it on one page.
+    { dense: invoice.items.length > 1 },
   );
 
   // ——— Totals on the right, the amount in words and how to pay on the left ———
-  const rows: Array<[string, string, string?]> = [["Subtotal", rupees(invoice.subtotal)]];
+  // Without a discount or GST the subtotal is the total: not written twice.
+  const rows: Array<[string, string, string?]> = invoice.discount > 0 || invoice.gstRate > 0 ? [["Subtotal", rupees(invoice.subtotal)]] : [];
   if (invoice.discount > 0) rows.push(["Discount", `− ${rupees(invoice.discount)}`]);
   if (invoice.gstRate > 0) {
     if (invoice.gstMode === "inter") rows.push([`IGST (${invoice.gstRate}%)`, rupees(invoice.igst)]);
@@ -367,33 +395,34 @@ export function renderDentalInvoicePdf(input: {
   const boxW = 224;
   const boxX = edge - boxW;
   const leftW = inner - boxW - 32;
-  const boxH = rows.length * 18 + 38 + (invoice.paid > 0 ? 38 : 0);
+  const boxH = rows.length * 16 + 34 + (invoice.paid > 0 ? 16 : 0);
   const words = rupeesInWords(invoice.total);
-  const leftH = 13 + page.heightOf(words, 9.5, leftW) + (style.bankDetails ? page.heightOf(style.bankDetails, 9.5, leftW) + 26 : 0);
+  const leftH = 13 + page.heightOf(words, 9.5, leftW) + (style.bankDetails ? page.heightOf(style.bankDetails, 9.5, leftW) + 23 : 0) + (invoice.notes ? page.heightOf(invoice.notes, 9.5, leftW) + 23 : 0);
   page.ensure(Math.max(boxH, leftH) + 10);
   const top = page.y;
   y = top;
   const sum = (name: string, value: string, options: { strong?: boolean; color?: string } = {}) => {
     text(name, boxX, y, { size: 9.5, bold: options.strong, color: options.strong ? INK : MUTED });
     text(value, boxX + 90, y, { size: 9.5, bold: options.strong, color: options.color ?? INK, width: boxW - 90, align: "right" });
-    y += 18;
+    y += 16;
   };
   for (const [name, value] of rows) sum(name, value);
-  doc.moveTo(boxX, y + 1).lineTo(edge, y + 1).lineWidth(1).strokeColor(INK).stroke();
-  text("Total", boxX, y + 12, { size: 12, bold: true });
-  text(rupees(invoice.total), boxX + 70, y + 9, { size: 15, bold: true, color: page.accent, width: boxW - 70, align: "right" });
-  y += 40;
+  if (rows.length) doc.moveTo(boxX, y + 1).lineTo(edge, y + 1).lineWidth(1).strokeColor(INK).stroke();
+  else y -= 9;
+  text("Total", boxX, y + 10, { size: 12, bold: true });
+  text(rupees(invoice.total), boxX + 70, y + 7, { size: 15, bold: true, color: page.accent, width: boxW - 70, align: "right" });
+  y += 35;
   if (invoice.paid > 0) {
-    sum("Received", `− ${rupees(invoice.paid)}`, { color: PAID });
-    sum("Balance due", rupees(invoice.balance), { strong: true });
+    sum("Received", rupees(invoice.paid), { color: PAID });
   }
 
   page.label("Total in words", M, top, leftW);
   let ly = top + 13 + text(words, M, top + 13, { size: 9.5, width: leftW });
-  if (style.bankDetails) {
-    ly += 13;
-    page.label("Bank transfer", M, ly, leftW);
-    text(style.bankDetails, M, ly + 13, { size: 9.5, width: leftW });
+  for (const [name, body] of [["Bank transfer", style.bankDetails], ["Note", invoice.notes]] as const) {
+    if (!body) continue;
+    ly += 10;
+    page.label(name, M, ly, leftW);
+    ly += 13 + text(body, M, ly + 13, { size: 9.5, width: leftW });
   }
   page.y = Math.max(top + boxH, top + leftH) + 12;
 
@@ -401,10 +430,9 @@ export function renderDentalInvoicePdf(input: {
   const received = invoice.payments.filter((payment) => payment.amount !== 0).sort((a, b) => a.date.localeCompare(b.date));
   if (received.length) {
     let left = invoice.total;
-    page.ensure(90);
-    page.section("Payments received");
+    page.ensure(74);
     page.table(
-      [{ label: "Date", width: 90 }, { label: "Paid by", width: 0 }, { label: "Amount", width: 100, align: "right" }, { label: "Left to pay", width: 100, align: "right" }],
+      [{ label: "Payment received", width: 110 }, { label: "Paid by", width: 0 }, { label: "Amount", width: 100, align: "right" }, { label: "Left to pay", width: 100, align: "right" }],
       received.map((payment) => {
         left = Math.max(0, Math.round((left - payment.amount) * 100) / 100);
         return {
@@ -419,25 +447,61 @@ export function renderDentalInvoicePdf(input: {
       { dense: true },
     );
   }
-  if (invoice.notes) page.note("Note", invoice.notes);
 
-  // The foot: terms on the left, the lab's signature on the right, down by the footer when there is room.
+  // The foot, down by the page's end when there is room: terms and signature, then how to reach the lab.
+  const reach = [
+    { label: "Mobile", value: lab.phone },
+    { label: "Email", value: labEmail(style, input.ownerEmail) },
+    ...(style.details ?? []).filter((row) => row.label && !isEmail(row)),
+  ].filter((row): row is { label: string; value: string } => Boolean(row.value));
+  const loose = (style.details ?? []).filter((row) => !row.label).map((row) => row.value).join("   ·   ");
+  // Each cell is as wide as its text, so an email or the hours stay on one line; what does not fit starts a new row.
+  const cells = reach.map((cell) => {
+    doc.font("latin-bold").fontSize(9);
+    return { ...cell, width: Math.min(inner, Math.max(56, doc.widthOfString(cell.value) + 6)) };
+  });
+  const reachRows: Array<typeof cells> = [];
+  for (const cell of cells) {
+    const row = reachRows.at(-1);
+    if (row && row.reduce((sum, item) => sum + item.width + 18, cell.width) <= inner) row.push(cell);
+    else reachRows.push([cell]);
+  }
+  const rowHeights = reachRows.map((row) => 11 + Math.max(...row.map((cell) => page.heightOf(cell.value, 9, cell.width, true))) + 6);
+  const looseH = loose ? page.heightOf(loose, 9, inner) + 5 : 0;
+  const reachH = reach.length || loose ? 10 + rowHeights.reduce((sum, height) => sum + height, 0) + looseH : 0;
   const signW = 180;
   const signX = M + inner - signW;
   const termsW = inner - signW - 40;
   const termsH = style.terms ? page.heightOf(style.terms, 9, termsW) + 12 : 0;
-  const footH = Math.max(56, termsH);
+  const footH = Math.max(40, termsH) + 5 + reachH;
+  // The table above leaves more room than the foot needs.
+  page.y -= 12;
   page.ensure(footH);
   const foot = Math.max(page.y, page.H - 50 - 2 - footH);
   if (style.terms) {
     page.label("Terms", M, foot, termsW);
     text(style.terms, M, foot + 12, { size: 9, color: MUTED, width: termsW });
   }
-  const signY = foot + 42;
-  text(`For ${legal}`, signX, signY - 34, { size: 9, color: MUTED, width: signW, align: "center" });
+  const signY = foot + 24;
   if (style.signatory) text(style.signatory, signX, signY - 15, { size: 10, bold: true, width: signW, align: "center" });
   doc.moveTo(signX, signY).lineTo(signX + signW, signY).lineWidth(0.8).strokeColor(INK).stroke();
   text("Authorised signature", signX, signY + 5, { size: 8, color: MUTED, width: signW, align: "center" });
+  if (reachH) {
+    let ry = foot + footH - reachH;
+    doc.moveTo(M, ry).lineTo(edge, ry).lineWidth(0.8).strokeColor(LINE).stroke();
+    ry += 10;
+    reachRows.forEach((row, at) => {
+      const gap = row.length > 1 ? Math.min(64, (inner - row.reduce((sum, cell) => sum + cell.width, 0)) / (row.length - 1)) : 0;
+      let x = M;
+      for (const cell of row) {
+        page.label(cell.label, x, ry, cell.width);
+        text(cell.value, x, ry + 11, { size: 9, bold: true, width: cell.width });
+        x += cell.width + gap;
+      }
+      ry += rowHeights[at]!;
+    });
+    if (loose) text(loose, M, ry - 1, { size: 9, color: MUTED, width: inner });
+  }
   return page.finish();
 }
 
@@ -460,21 +524,25 @@ export function renderDentalStatementPdf(input: {
   logo?: Buffer | null;
 }): Promise<Buffer> {
   const { client } = input;
-  const { doc, done, text, left, right, width, top, ACCENT, TINT, STRONG_TINT, footer } = labDocument({ ...input, title: `Statement ${client.name}` });
+  const { doc, done, text, heightOf, left, right, width, top, ACCENT, TINT, STRONG_TINT, footer } = labDocument({ ...input, title: `Statement ${client.name}` });
 
   text("Statement of account", left, top + 14, { size: 22, color: INK });
   const boxTop = top + 52;
-  doc.rect(left, boxTop, width, 70).fill(TINT);
+  const who = [client.doctorName, client.address, client.gstin ? `GSTIN ${client.gstin}` : null].filter(Boolean).join(" · ");
+  // As tall as a long name or address needs.
+  const nameH = heightOf(client.name, 13, 250);
+  const boxH = Math.max(70, 26 + nameH + 3 + (who ? heightOf(who, 9, 250) : 0) + 12);
+  doc.rect(left, boxTop, width, boxH).fill(TINT);
   text("CLINIC", left + 14, boxTop + 12, { size: 8, color: ACCENT });
   text(client.name, left + 14, boxTop + 26, { size: 13, width: 250 });
-  if (client.doctorName || client.address) text([client.doctorName, client.address].filter(Boolean).join(" · "), left + 14, boxTop + 46, { size: 9, color: MUTED, width: 250 });
+  if (who) text(who, left + 14, boxTop + 26 + nameH + 3, { size: 9, color: MUTED, width: 250 });
   text("Period", 330, boxTop + 14, { size: 10, color: MUTED });
   text(`${formatDentalDate(input.from)} – ${formatDentalDate(input.to)}`, 330, boxTop + 14, { size: 10, width: right - 344, align: "right" });
   text("Statement date", 330, boxTop + 38, { size: 10, color: MUTED });
   text(formatDentalDate(input.to), 330, boxTop + 38, { size: 10, width: right - 344, align: "right" });
 
   const cols = { date: left + 8, what: left + 82, debit: left + 290, credit: left + 360, balance: left + 430 };
-  let y = boxTop + 90;
+  let y = boxTop + boxH + 20;
   const head = () => {
     doc.rect(left, y, width, 24).fill(ACCENT);
     const cell = (label: string, x: number, w?: number) => text(label, x, y + 8, { size: 8, color: "#ffffff", width: w, align: w ? "right" : undefined });
