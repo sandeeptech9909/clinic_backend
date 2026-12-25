@@ -231,6 +231,28 @@ describe("dental lab", () => {
     );
   });
 
+  test("paid while billing, then any amount on any day until it is cleared", async () => {
+    const client = await service.addClient(labOwner, { name: "Parts Clinic" });
+    const body = { clientId: client.id, caseIds: [], extraItems: [{ service: "Denture", units: 1, rate: 10000 }], send: true };
+    const bad = async (change: object) => assert.rejects(service.createInvoice(labOwner, { ...body, ...change }), { statusCode: 400 });
+    await bad({ payment: { amount: 10001, mode: "cash" } });
+    await bad({ payment: { amount: 0, mode: "cash" } });
+    await bad({ send: false, payment: { mode: "cash" } });
+
+    const row = await service.createInvoice(labOwner, { ...body, payment: { amount: 3000, mode: "cash" } });
+    assert.deepEqual([row.status, row.paid, row.balance, row.payments.length], ["partially_paid", 3000, 7000, 1]);
+    const second = await service.labRecordPayment(labOwner, row.id, { amount: 3000, mode: "upi" });
+    assert.deepEqual([second.status, second.balance], ["partially_paid", 4000]);
+    await assert.rejects(service.labRecordPayment(labOwner, row.id, { amount: 4001, mode: "upi" }), { statusCode: 400 });
+    const last = await service.labRecordPayment(labOwner, row.id, { amount: 4000, mode: "bank" });
+    assert.deepEqual([last.status, last.balance, last.payments.length], ["paid", 0, 3]);
+    assert.equal((await service.labInvoicePdf(labOwner, row.id)).pdf.subarray(0, 5).toString(), "%PDF-");
+
+    // Paid in full with the bill: no amount needed.
+    const paid = await service.createInvoice(labOwner, { ...body, payment: { mode: "upi" } });
+    assert.deepEqual([paid.status, paid.balance], ["paid", 0]);
+  });
+
   test("payment reminders: by hand, and by themselves 1, 7, 15, 30 days after the due date", async () => {
     const client = (await service.clients(labOwner)).clients.find((row) => row.name === "Smile Care (offline)")!;
     const draft = await service.createInvoice(labOwner, { clientId: client.id, caseIds: [], extraItems: [{ service: "Night guard", units: 1, rate: 1500 }], invoiceDate: "2026-11-01", dueDate: "2026-11-10" });

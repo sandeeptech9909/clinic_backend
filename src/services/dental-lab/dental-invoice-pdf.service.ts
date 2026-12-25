@@ -2,9 +2,13 @@ import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import PDFDocument from "pdfkit";
+import QRCode from "qrcode";
+import { rupeesInWords } from "../../lib/rupees-in-words.ts";
+import { buildUpiPayUrl } from "../../lib/upi-pay.ts";
 import type { ClinicRecord } from "../../repositories/clinic.repository.ts";
 import { DEFAULT_DENTAL_INVOICE_STYLE, type DentalInvoice, type DentalInvoiceStyle, type DentalLabClient } from "../../repositories/dental-lab.repository.ts";
 import { fetchLogo, scriptRuns } from "../clinic/rx-pdf.service.ts";
+import { letterheadDocument } from "../shared/letterhead-pdf.ts";
 
 const require = createRequire(import.meta.url);
 const fontFile = (pkg: string, file: string) => require.resolve(`@fontsource/${pkg}/files/${file}`);
@@ -65,9 +69,9 @@ export async function loadLabLogo(lab: Pick<ClinicRecord, "id" | "logoUrl">): Pr
 type LabPdfInput = { lab: ClinicRecord; ownerEmail: string | null; style?: DentalInvoiceStyle; logo?: Buffer | null; title: string };
 
 /**
- * A page in the lab's own look: its letterhead (logo, or the ClinicTurn mark when it has none,
+ * A page in the lab's own look: its letterhead (logo, or its initials when it has none,
  * its colour and layout) drawn at the top, and the helpers to write the rest. Shared by the
- * invoice and the clinic statement.
+ * clinic statement and the reports.
  */
 function labDocument(input: LabPdfInput) {
   const { lab } = input;
@@ -117,23 +121,19 @@ function labDocument(input: LabPdfInput) {
     return doc.heightOfString(value, { width: w });
   };
 
-  /** The lab's logo, or the ClinicTurn mark (drawn, so it is always sharp) when it has none. */
+  /** The lab's logo, or its initials in its colour when it has none. */
   const drawLogo = (x: number, y: number, size: number) => {
     if (input.logo) {
       try {
         doc.image(input.logo, x, y, { fit: [size, size], align: "center", valign: "center" });
         return;
       } catch {
-        // A broken image falls back to the mark.
+        // A broken image falls back to the initials.
       }
     }
-    const k = size / 64;
-    doc.save();
-    doc.roundedRect(x, y, size, size, 18 * k).fill("#0f766e");
-    doc.translate(x + 6 * k, y + 6 * k).scale(0.8125 * k);
-    doc.path("M27 10h10v17h17v10H37v17H27V37H10V27h17V10Z").fill("#ffffff");
-    doc.path("M43 10h11v11M54 10 42 22M21 54H10V43M10 54l12-12").lineWidth(4).lineCap("round").lineJoin("round").strokeColor("#9af3d4").stroke();
-    doc.restore();
+    const initials = lab.name.split(/\s+/).filter((word) => /^[A-Za-z0-9]/.test(word)).slice(0, 2).map((word) => word[0]!.toUpperCase()).join("") || "+";
+    doc.roundedRect(x, y, size, size, 12).fill(ACCENT);
+    text(initials, x, y + size / 2 - 12, { size: 18, color: "#ffffff", width: size, align: "center" });
   };
 
   // ——— Letterhead ———
@@ -202,9 +202,14 @@ function labDocument(input: LabPdfInput) {
   return { doc, done, text, heightOf, left, right, width, top, legal, style, ACCENT, TINT, STRONG_TINT, footer };
 }
 
+const MODE_WORDS: Record<string, string> = { cash: "Cash", upi: "UPI", bank: "Bank transfer", cheque: "Cheque", other: "Other" };
+const PAID = "#15803d";
+const DUE = "#b91c1c";
+
 /**
- * The lab's invoice to a clinic in the lab's own look, then cases with teeth, shade, units and
- * rate, GST, payment details, bank details, terms and a signature line.
+ * The lab's invoice to a clinic, in the house style and the lab's own colour: its logo or initials,
+ * what is due large at the top, the items, the totals with the amount in words, every payment
+ * with what was left after it, a UPI code to scan, bank details, terms and a signature.
  */
 export function renderDentalInvoicePdf(input: {
   lab: ClinicRecord;
@@ -215,143 +220,182 @@ export function renderDentalInvoicePdf(input: {
   logo?: Buffer | null;
 }): Promise<Buffer> {
   const { lab, client, invoice } = input;
-  const { doc, done, text, heightOf, left, right, width, top, style, ACCENT, TINT, STRONG_TINT, footer } = labDocument({ ...input, title: `Invoice ${invoice.invoiceNo}` });
+  const style = input.style ?? DEFAULT_DENTAL_INVOICE_STYLE;
+  const legal = lab.legalName?.trim() || lab.name;
+  const rupees = (value: number) => `₹${value.toLocaleString("en-IN", { minimumFractionDigits: Number.isInteger(value) ? 0 : 2, maximumFractionDigits: 2 })}`;
+  const live = invoice.status !== "draft" && invoice.status !== "cancelled";
+  const paidUp = live && invoice.balance <= 0;
+  const status = invoice.status === "cancelled" ? "CANCELLED" : invoice.status === "draft" ? "DRAFT" : paidUp ? "PAID" : invoice.paid > 0 ? "PART PAID" : "UNPAID";
+  const tone = paidUp ? PAID : invoice.status === "cancelled" || invoice.status === "draft" ? MUTED : invoice.paid > 0 ? "#b45309" : DUE;
+  const title = invoice.gstRate > 0 && lab.gstin ? "Tax Invoice" : "Invoice";
 
-  text(invoice.gstRate > 0 && lab.gstin ? "Tax Invoice" : "Invoice", left, top + 14, { size: 24, color: INK });
-
-  // ——— Billed to, and the invoice's number and dates ———
-  const boxTop = top + 54;
-  doc.rect(left, boxTop, width, 84).fill(TINT);
-  text("BILLED TO", left + 14, boxTop + 12, { size: 8, color: ACCENT });
-  text(client.name, left + 14, boxTop + 26, { size: 13, color: INK, width: 250 });
-  if (client.doctorName) text(client.doctorName, left + 14, boxTop + 46, { size: 10, color: INK, width: 250 });
-  if (client.address) text(client.address, left + 14, boxTop + 60, { size: 9, color: MUTED, width: 250 });
-  const meta: Array<[string, string]> = [
-    ["Invoice no.", invoice.invoiceNo],
-    ["Invoice date", formatDentalDate(invoice.invoiceDate)],
-    ["Due date", formatDentalDate(invoice.dueDate)],
-  ];
-  meta.forEach(([label, value], index) => {
-    const y = boxTop + 14 + index * 22;
-    text(label, 330, y, { size: 10, color: MUTED });
-    text(value, 330, y, { size: 10, color: INK, width: right - 344, align: "right" });
+  const page = letterheadDocument({
+    title: `${title} ${invoice.invoiceNo}`,
+    accent: style.accent,
+    head: {
+      name: legal,
+      tagline: style.tagline || "Dental laboratory",
+      address: [lab.address, [lab.city, lab.state].filter(Boolean).join(", "), lab.pincode].filter(Boolean).join(", ") || null,
+      phone: lab.phone || null,
+      email: input.ownerEmail,
+      extra: lab.gstin ? [`GSTIN ${lab.gstin}`] : [],
+      logo: input.logo ?? null,
+      logoWidth: 130,
+      centered: style.layout === "center",
+    },
+    right: { title: paidUp ? rupees(invoice.total) : rupees(invoice.balance), titleSize: 22, titleColor: "ink", share: 0.25, lines: [paidUp ? "Paid in full" : "Balance due"] },
+    band: { label: title, meta: `No. ${invoice.invoiceNo}   ·   ${formatDentalDate(invoice.invoiceDate)}` },
+    footer: { note: null, line: `${legal}${lab.phone ? ` · ${lab.phone}` : ""} · Made with ClinicTurn` },
   });
+  const { doc, text, M, inner } = page;
 
-  // ——— The services: one row per case ———
-  let y = boxTop + 104;
-  text("DENTAL SERVICES", left, y, { size: 8, color: ACCENT });
-  y += 16;
-  const cols = { no: left + 8, service: left + 36, delivery: left + 260, units: left + 340, rate: left + 380, amount: left + 440 };
-  const tableHead = () => {
-    doc.rect(left, y, width, 24).fill(ACCENT);
-    const head = (label: string, x: number, w?: number, align?: "right") => text(label, x, y + 8, { size: 8, color: "#ffffff", width: w, align });
-    head("NO.", cols.no);
-    head("ITEM / DETAILS", cols.service);
-    head("DELIVERY", cols.delivery);
-    head("UNITS", cols.units, 30, "right");
-    head("RATE (₹)", cols.rate, 52, "right");
-    head("AMOUNT (₹)", cols.amount, right - cols.amount - 8, "right");
-    y += 32;
-  };
-  tableHead();
+  page.grid([
+    [
+      { label: "Billed to", value: [client.name, client.doctorName && client.doctorName !== client.name ? client.doctorName : null].filter(Boolean).join("\n"), share: 0.46, strong: true },
+      { label: "Invoice date", value: formatDentalDate(invoice.invoiceDate), share: 0.18 },
+      { label: "Pay by", value: paidUp ? "—" : formatDentalDate(invoice.dueDate), share: 0.18 },
+      { label: "Status", value: status, share: 0.18, strong: true, tone },
+    ],
+    ...(client.address || client.phone ? [[{ label: "Address and phone", value: [client.address, client.phone].filter(Boolean).join("  ·  "), share: 1 }]] : []),
+  ]);
+
+  // ——— Items. The delivery column is there only when something was delivered. ———
+  const delivered = invoice.items.some((item) => item.deliveryDate);
   let lastGroup: string | null = null;
-  invoice.items.forEach((item, index) => {
-    if (y > 700) {
-      doc.addPage();
-      y = 60;
-      tableHead();
-      lastGroup = null;
-    }
-    // A new order: one band with its id and patient ref, then its items under it.
-    if (item.groupId && item.groupId !== lastGroup) {
-      const count = invoice.items.filter((other) => other.groupId === item.groupId).length;
-      doc.rect(left, y - 6, width, 20).fill(TINT);
-      text(`ORDER ${item.groupId}${item.patientRef ? `  ·  Ref ${item.patientRef}` : ""}${count > 1 ? `  ·  ${count} items` : ""}`, cols.no, y, { size: 8.5, color: ACCENT });
-      y += 22;
-      lastGroup = item.groupId;
-    }
-    const sub = [item.orderId && item.orderId !== item.groupId ? item.orderId : null, item.details].filter(Boolean).join(" · ");
-    text(String(index + 1), cols.no, y, { size: 10 });
-    text(item.service, cols.service, y, { size: 10, width: 215 });
-    if (sub) text(sub, cols.service, y + 15, { size: 8, color: MUTED, width: 215 });
-    text(formatDentalDate(item.deliveryDate), cols.delivery, y + 1, { size: 9, color: MUTED });
-    text(String(item.units), cols.units, y, { size: 10, width: 30, align: "right" });
-    text(money(item.rate), cols.rate, y, { size: 10, width: 52, align: "right" });
-    text(money(item.amount), cols.amount, y, { size: 10, width: right - cols.amount - 8, align: "right" });
-    // A long detail line wraps: the row grows with it, so the next line never runs over it.
-    y += sub ? 26 + heightOf(sub, 8, 215) : 26;
-    doc.moveTo(left, y - 6).lineTo(right, y - 6).lineWidth(0.6).strokeColor(LINE).stroke();
-  });
+  page.table(
+    [
+      { label: "No.", width: 32 },
+      { label: "Item", width: 0 },
+      ...(delivered ? [{ label: "Delivered", width: 74 }] : []),
+      { label: "Units", width: 42, align: "right" as const },
+      { label: "Price", width: 76, align: "right" as const },
+      { label: "Amount", width: 88, align: "right" as const },
+    ],
+    invoice.items.map((item, index) => {
+      // A new order: one band with its id and patient ref, then its items under it.
+      const starts = Boolean(item.groupId) && item.groupId !== lastGroup;
+      lastGroup = item.groupId ?? null;
+      const sub = [item.orderId && item.orderId !== item.groupId ? item.orderId : null, item.details].filter(Boolean).join(" · ");
+      return {
+        band: starts ? `Order ${item.groupId}${item.patientRef ? `  ·  Ref ${item.patientRef}` : ""}` : null,
+        cells: [
+          String(index + 1),
+          { text: item.service, sub: sub || null, strong: true },
+          ...(delivered ? [formatDentalDate(item.deliveryDate)] : []),
+          String(item.units),
+          rupees(item.rate),
+          { text: rupees(item.amount), strong: true },
+        ],
+      };
+    }),
+  );
 
-  // ——— Payment details on the left, the summary on the right ———
-  y += 14;
-  if (y > 560) {
-    doc.addPage();
-    y = 60;
+  // ——— Totals on the right, the amount in words and how to pay on the left ———
+  const rows: Array<[string, string, string?]> = [["Subtotal", rupees(invoice.subtotal)]];
+  if (invoice.discount > 0) rows.push(["Discount", `− ${rupees(invoice.discount)}`]);
+  if (invoice.gstRate > 0) {
+    if (invoice.gstMode === "inter") rows.push([`IGST (${invoice.gstRate}%)`, rupees(invoice.igst)]);
+    else rows.push([`CGST (${invoice.gstRate / 2}%)`, rupees(invoice.cgst)], [`SGST (${invoice.gstRate / 2}%)`, rupees(invoice.sgst)]);
   }
-  const summaryX = 300;
-  const payWidth = summaryX - left - 20;
-  text("PAYMENT DETAILS", left, y, { size: 8, color: ACCENT });
-  text("INVOICE SUMMARY", summaryX, y, { size: 8, color: ACCENT });
-  let py = y + 18;
-  if (lab.deskUpiVpa) {
-    text("UPI", left, py, { size: 10 });
-    text(lab.deskUpiVpa, left, py + 14, { size: 9, color: MUTED, width: payWidth });
-    py += 34;
+  const boxW = 236;
+  const boxX = M + inner - boxW;
+  const leftW = inner - boxW - 24;
+  const boxH = 10 + rows.length * 18 + 34 + 8 + 2 * 20 + 8;
+  const payable = live ? invoice.balance : 0;
+  const upi = payable > 0 && lab.deskUpiVpa ? buildUpiPayUrl({ vpa: lab.deskUpiVpa, payeeName: legal, amount: payable, note: invoice.invoiceNo })?.replaceAll("+", "%20") : null;
+  const words = rupeesInWords(invoice.total);
+  const bankH = style.bankDetails ? page.heightOf(style.bankDetails, 9, leftW) + 22 : 0;
+  const leftH = 13 + page.heightOf(words, 10, leftW, true) + 12 + (upi ? 100 : 0) + bankH;
+  page.ensure(Math.max(boxH, leftH) + 10);
+  const top = page.y;
+
+  doc.roundedRect(boxX, top, boxW, boxH, 6).fill(page.tint);
+  let y = top + 10;
+  for (const [name, value] of rows) {
+    text(name, boxX + 12, y, { size: 9.5, color: MUTED, width: 110 });
+    text(value, boxX + 122, y, { size: 9.5, width: boxW - 134, align: "right" });
+    y += 18;
+  }
+  doc.rect(boxX, y, boxW, 34).fill(page.accent);
+  text("Total", boxX + 12, y + 11, { size: 11, bold: true, color: "#ffffff" });
+  text(rupees(invoice.total), boxX + 90, y + 9, { size: 14, bold: true, color: "#ffffff", width: boxW - 102, align: "right" });
+  y += 42;
+  text("Paid", boxX + 12, y, { size: 10, color: MUTED });
+  text(rupees(invoice.paid), boxX + 122, y, { size: 10, bold: true, color: invoice.paid > 0 ? PAID : INK, width: boxW - 134, align: "right" });
+  y += 20;
+  text("Balance due", boxX + 12, y, { size: 11, bold: true });
+  text(rupees(invoice.balance), boxX + 102, y - 1, { size: 12, bold: true, color: live && invoice.balance > 0 ? DUE : PAID, width: boxW - 114, align: "right" });
+
+  let ly = top;
+  page.label("Amount in words", M, ly, leftW);
+  ly += 13;
+  text(words, M, ly, { size: 10, bold: true, width: leftW });
+  ly += page.heightOf(words, 10, leftW, true) + 12;
+  if (upi) {
+    const size = 88;
+    const code = QRCode.create(upi, { errorCorrectionLevel: "M" }).modules;
+    const cell = size / code.size;
+    for (let row = 0; row < code.size; row += 1) {
+      for (let col = 0; col < code.size; col += 1) {
+        // A hair over one cell, so viewers show no white lines between them.
+        if (code.get(row, col)) doc.rect(M + col * cell, ly + row * cell, cell + 0.15, cell + 0.15);
+      }
+    }
+    doc.fill("#000000");
+    const tx = M + size + 14;
+    page.label("Scan to pay by UPI", tx, ly + 14, leftW - size - 14, page.accent);
+    text(rupees(payable), tx, ly + 28, { size: 15, bold: true });
+    text(lab.deskUpiVpa!, tx, ly + 50, { size: 9, color: MUTED, width: leftW - size - 14 });
+    ly += 100;
   }
   if (style.bankDetails) {
-    text("Bank transfer", left, py, { size: 10 });
-    text(style.bankDetails, left, py + 14, { size: 9, color: MUTED, width: payWidth });
-    py += 14 + heightOf(style.bankDetails, 9, payWidth) + 8;
+    page.label("Bank transfer", M, ly, leftW);
+    text(style.bankDetails, M, ly + 12, { size: 9, width: leftW });
   }
-  for (const payment of invoice.payments) {
-    text(`Received ₹${money(payment.amount)} on ${formatDentalDate(payment.date)} · ${payment.mode.toUpperCase()}`, left, py, { size: 9, color: MUTED, width: payWidth });
-    py += 14;
-  }
+  page.y = Math.max(top + boxH, top + leftH) + 16;
 
-  let sy = y + 18;
-  const row = (label: string, value: string, size = 10) => {
-    text(label, summaryX, sy, { size, color: INK });
-    text(value, summaryX, sy, { size, color: INK, width: right - summaryX, align: "right" });
-    sy += size + 10;
-    doc.moveTo(summaryX, sy - 5).lineTo(right, sy - 5).lineWidth(0.6).strokeColor(LINE).stroke();
-  };
-  row("Subtotal", `₹${money(invoice.subtotal)}`);
-  if (invoice.discount > 0) row("Discount", `- ₹${money(invoice.discount)}`);
-  if (invoice.gstRate > 0) {
-    if (invoice.gstMode === "inter") row(`IGST (${invoice.gstRate}%)`, `₹${money(invoice.igst)}`);
-    else {
-      row(`CGST (${invoice.gstRate / 2}%)`, `₹${money(invoice.cgst)}`);
-      row(`SGST (${invoice.gstRate / 2}%)`, `₹${money(invoice.sgst)}`);
-    }
+  // Money can come in any part on any day: each payment shows what was left after it.
+  const received = invoice.payments.filter((payment) => payment.amount !== 0).sort((a, b) => a.date.localeCompare(b.date));
+  if (received.length) {
+    let left = invoice.total;
+    page.ensure(90);
+    page.section("Payments received");
+    page.table(
+      [{ label: "Date", width: 90 }, { label: "Paid by", width: 0 }, { label: "Amount", width: 100, align: "right" }, { label: "Left to pay", width: 100, align: "right" }],
+      received.map((payment) => {
+        left = Math.max(0, Math.round((left - payment.amount) * 100) / 100);
+        return {
+          cells: [
+            formatDentalDate(payment.date),
+            [MODE_WORDS[payment.mode] ?? payment.mode, payment.ref].filter(Boolean).join(" · "),
+            { text: payment.amount < 0 ? `− ${rupees(-payment.amount)}` : rupees(payment.amount), strong: true },
+            left > 0 ? rupees(left) : { text: "Cleared", strong: true, color: PAID },
+          ],
+        };
+      }),
+      { dense: true },
+    );
   }
-  row("Invoice total", `₹${money(invoice.total)}`, 11);
-  row("Payment received (₹)", money(invoice.paid));
-  doc.rect(summaryX, sy, right - summaryX, 40).fill(STRONG_TINT);
-  text("Balance due", summaryX + 12, sy + 14, { size: 11 });
-  text(`₹${money(invoice.balance)}`, summaryX, sy + 10, { size: 18, color: ACCENT, width: right - summaryX - 12, align: "right" });
-  sy += 48;
-  const statusWord = invoice.status === "paid" ? "Paid" : invoice.paid > 0 ? "Partially paid" : invoice.status === "cancelled" ? "Cancelled" : "Unpaid";
-  text(statusWord, summaryX, sy, { size: 9, color: MUTED, width: right - summaryX, align: "right" });
+  if (invoice.notes) page.note("Note", invoice.notes);
 
-  let ny = Math.max(py, sy + 20) + 10;
-  if (invoice.notes) {
-    text(invoice.notes, left, ny, { size: 9, color: MUTED, width });
-    ny += heightOf(invoice.notes, 9, width) + 10;
-  }
+  // The foot: terms on the left, the lab's signature on the right, down by the footer when there is room.
+  const signW = 180;
+  const signX = M + inner - signW;
+  const termsW = inner - signW - 40;
+  const termsH = style.terms ? page.heightOf(style.terms, 9, termsW) + 12 : 0;
+  const footH = Math.max(62, termsH);
+  page.ensure(footH);
+  const foot = Math.max(page.y, page.H - 50 - 14 - footH);
   if (style.terms) {
-    // Only a new page when the terms would run into the footer.
-    if (ny + 13 + heightOf(style.terms, 8.5, 330) > 752) {
-      doc.addPage();
-      ny = 60;
-    }
-    text("TERMS", left, ny, { size: 8, color: ACCENT });
-    text(style.terms, left, ny + 13, { size: 8.5, color: MUTED, width: 330 });
+    page.label("Terms", M, foot, termsW);
+    text(style.terms, M, foot + 12, { size: 9, color: MUTED, width: termsW });
   }
-
-  footer();
-  doc.end();
-  return done;
+  const signY = foot + 42;
+  text(`For ${legal}`, signX, signY - 34, { size: 9, color: MUTED, width: signW, align: "center" });
+  if (style.signatory) text(style.signatory, signX, signY - 15, { size: 10, bold: true, width: signW, align: "center" });
+  doc.moveTo(signX, signY).lineTo(signX + signW, signY).lineWidth(0.8).strokeColor(INK).stroke();
+  text("Authorised signature", signX, signY + 5, { size: 8, color: MUTED, width: signW, align: "center" });
+  return page.finish();
 }
 
 export type DentalStatementRow = { date: string; particulars: string; debit: number; credit: number };

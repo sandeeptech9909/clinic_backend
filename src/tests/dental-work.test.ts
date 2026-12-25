@@ -140,7 +140,12 @@ test("a new lab starts with ready items: own IDs, no price until the lab sets on
   assert.deepEqual([crown.needsPrice, crown.rate, crown.labId], [true, 0, owner.clinicId]);
 
   const order = await service.labAddCase(owner, { clientId, rateId: crown.id, patientName: "No Price", teeth: [11, 21] });
-  await assert.rejects(service.createInvoice(owner, { clientId, caseIds: [order.id] }), /Set a price for Zirconia crown/);
+  await assert.rejects(service.createInvoice(owner, { clientId, caseIds: [order.id] }), /Enter the price of Zirconia crown/);
+  // A price typed on the bill is enough, and counts only there.
+  const typed = await service.createInvoice(owner, { clientId, caseIds: [order.id], prices: { [order.id]: 2100 } });
+  assert.deepEqual([typed.items[0]!.rate, typed.total], [2100, 2100 * typed.items[0]!.units]);
+  assert.equal((await service.rates(owner)).rates.find((row) => row.id === crown.id)!.needsPrice, true);
+  await service.cancelInvoice(owner, typed.id);
 
   // Typing the same item by hand prices the ready one: no second line, same ID.
   const priced = await service.saveRate(owner, null, { name: "zirconia crown", material: "Zirconia", unit: "tooth", rate: 2500 });

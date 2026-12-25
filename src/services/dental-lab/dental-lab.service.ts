@@ -172,6 +172,8 @@ export type CaseInput = {
 export type InvoiceInput = {
   clientId: string;
   caseIds: string[];
+  /** Unit prices typed on this bill, by case id. They count only here: the price list and the order stay as they are. */
+  prices?: Record<string, number>;
   extraItems?: Array<{ service: string; details?: string | null; units: number; rate: number; deliveryDate?: string | null }>;
   invoiceDate?: string | null;
   dueDate?: string | null;
@@ -180,6 +182,8 @@ export type InvoiceInput = {
   gstMode?: "intra" | "inter";
   notes?: string | null;
   send?: boolean;
+  /** Paid while billing (no amount: all of it): saved with the bill in one step, so the clinic is told the right balance. */
+  payment?: { amount?: number; mode: DentalInvoicePayment["mode"] } | null;
 };
 
 export type PaymentInput = { key?: string; amount: number; date?: string | null; mode: DentalInvoicePayment["mode"]; ref?: string | null };
@@ -2089,10 +2093,11 @@ export function createDentalLabService(notifications: NotificationService, secre
         const rate = row.rateId ? rates.get(row.rateId) : undefined;
         // A remake the lab made for its own mistake is not charged.
         const free = Boolean(row.remakeOf && !row.remakeOf.chargeable);
-        if (!free && row.agreedRate == null && rate && agreedPrice(rate, client) === null) {
-          throw new AppError(409, `Set a price for ${rate.name} in the Price list first, then make the invoice.`, "ITEM_NEEDS_PRICE");
+        const typed = input.prices?.[row.id];
+        if (!free && typed === undefined && row.agreedRate == null && rate && agreedPrice(rate, client) === null) {
+          throw new AppError(409, `Enter the price of ${rate.name} on this bill, or set it in Items & prices.`, "ITEM_NEEDS_PRICE");
         }
-        const unitRate = free ? 0 : row.agreedRate ?? (rate ? rateFor(rate, client) : 0);
+        const unitRate = free ? 0 : typed !== undefined ? round2(typed) : row.agreedRate ?? (rate ? rateFor(rate, client) : 0);
         const itemDetails = caseDetails(row, code, false);
         items.push({
           caseId: row.id,
@@ -2135,6 +2140,12 @@ export function createDentalLabService(notifications: NotificationService, secre
       const gstMode = input.gstMode === "inter" ? "inter" : "intra";
       const totals = invoiceTotals(items, discount, gstRate, gstMode, 0);
       if (discount > totals.subtotal) throw new AppError(400, "The discount is more than the bill.");
+      const paidNow = input.payment ? round2(input.payment.amount ?? totals.total) : 0;
+      if (input.payment) {
+        if (!input.send) throw new AppError(400, "A draft cannot take a payment.");
+        if (!(paidNow > 0)) throw new AppError(400, "Enter the amount paid.");
+        if (paidNow > totals.total) throw new AppError(400, `The bill is only ₹${totals.total.toLocaleString("en-IN")}.`);
+      }
       const prefix = (lab.invoicePrefix?.trim() || "LAB").replace(/[^A-Za-z0-9-]/g, "").slice(0, 12) || "LAB";
       const year = invoiceDate.slice(0, 4);
       const seq = await nextDentalNumber(`${lab.id}:invoice:${year}`);
@@ -2158,18 +2169,23 @@ export function createDentalLabService(notifications: NotificationService, secre
         createdAt: now,
         updatedAt: now,
       };
+      if (input.payment) {
+        const payment: DentalInvoicePayment = { kind: "payment", id: randomUUID(), date: today, amount: paidNow, mode: input.payment.mode, ref: null, recordedBy: "lab", recordedByName: staff.name, at: now };
+        Object.assign(invoice, invoiceTotals(items, discount, gstRate, gstMode, paidNow), { payments: [payment] });
+      }
+      const issued = statusAfterPayment({ status: "sent" }, invoice);
       await transaction(async () => {
         for(const row of picked) if(row) await unchanged(row);
-        if(input.send) await checkLimit(lab.id,client.id,invoice.total);
+        if(input.send && invoice.balance > 0) await checkLimit(lab.id,client.id,invoice.balance);
         const taken = await setCasesInvoice(lab.id,caseIds,invoice.id);
         if(taken!==caseIds.length) throw new AppError(409,"An item was already invoiced. Refresh and retry.");
-        await insertDentalInvoice({...invoice,...(input.send ? {status:"sent" as const,sentAt:now,issuedBy:staff.id} : {})});
+        await insertDentalInvoice({...invoice,...(input.send ? {status:issued,sentAt:now,issuedBy:staff.id} : {})});
         await writeAudit({ clinicId: lab.id, actor: staff.id, action: "dental_invoice.create", entity: "dental_invoice", entityId: invoice.id, detail: invoice.invoiceNo });
       });
       let notified: "whatsapp" | "email" | "none" | null = null;
       if (input.send) {
 
-        notified = await sendInvoice(lab, { ...invoice, status: "sent", sentAt: now });
+        notified = await sendInvoice(lab, { ...invoice, status: issued, sentAt: now });
         await updateDentalInvoice(invoice.id,{channel:notified});
       }
       return { ...(await findDentalInvoice(invoice.id))!, clientName: client.name, notified };

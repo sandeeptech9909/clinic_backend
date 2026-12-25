@@ -65,6 +65,7 @@ export const rateBody = z.object({
 export const invoiceBody = z.object({
   clientId: id,
   caseIds: z.array(id).max(100).default([]),
+  prices: z.record(id, z.number().min(0).max(500000)).optional(),
   extraItems: z
     .array(z.object({ service: z.string().max(80), details: z.string().max(160).nullable().optional(), units: z.number().int().min(1).max(999), rate: z.number().min(0).max(500000), deliveryDate: isoDate.nullable().optional() }))
     .max(50)
@@ -75,6 +76,7 @@ export const invoiceBody = z.object({
   gstRate: z.number().optional(),
   gstMode: z.enum(["intra", "inter"]).optional(),
   notes: z.string().max(400).nullable().optional(),
+  payment: z.object({ amount: z.number().positive().max(100_000_000).optional(), mode: z.enum(["cash", "upi", "bank", "cheque", "other"]) }).nullable().optional(),
   send: z.boolean().optional(),
 });
 

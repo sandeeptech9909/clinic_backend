@@ -37,6 +37,10 @@ export type Letterhead = {
   /** Extra lines under the contact, like a GSTIN or NABL number. */
   extra?: string[];
   logo?: Buffer | null;
+  /** The widest a logo may print. Most logos are a wide name; without this they shrink into a square. */
+  logoWidth?: number;
+  /** Logo and name in the middle of the page. */
+  centered?: boolean;
 };
 
 export type Cell = { label: string; value: string; share: number; strong?: boolean; tone?: string };
@@ -54,7 +58,7 @@ export function letterheadDocument(input: {
   accent?: string | null;
   head: Letterhead;
   /** Right of the letterhead: the document's big id and lines under it (doctor, status…). */
-  right?: { title: string; titleColor?: "accent" | "ink"; titleSize?: number; lines?: string[] } | null;
+  right?: { title: string; titleColor?: "accent" | "ink"; titleSize?: number; lines?: string[]; /** Its part of the page width; 0.36 by default. */ share?: number } | null;
   /** The band under the letterhead: "TEST ORDER" on the left, "No. … · date" on the right. */
   band: { label: string; meta?: string | null };
   footer: { note?: string | null; line: string };
@@ -121,13 +125,18 @@ export function letterheadDocument(input: {
   let y = 28;
   let textX = M;
   const logoSize = 56;
+  const centered = Boolean(input.head.centered) && !input.prescription;
   let drewLogo = false;
+  let logoW = logoSize;
   if (input.head.logo) {
     try {
-      doc.image(input.head.logo, M, y, { fit: [logoSize, logoSize] });
+      const image = (doc as unknown as { openImage(src: Buffer): { width: number; height: number } }).openImage(input.head.logo);
+      if (input.head.logoWidth) logoW = Math.max(28, Math.min(input.head.logoWidth, (logoSize * image.width) / image.height));
+      doc.image(input.head.logo, centered ? (W - logoW) / 2 : M, y, { fit: [logoW, logoSize], valign: "center" });
       drewLogo = true;
     } catch {
       drewLogo = false;
+      logoW = logoSize;
     }
   }
   if (!drewLogo) {
@@ -139,10 +148,11 @@ export function letterheadDocument(input: {
         .slice(0, 2)
         .map((word) => word[0]!.toUpperCase())
         .join("") || "+";
-    doc.roundedRect(M, y, logoSize, logoSize, 12).fill(accent);
-    text(initials, M, y + 17, { size: 18, bold: true, color: onAccent, width: logoSize, align: "center" });
+    const markX = centered ? (W - logoSize) / 2 : M;
+    doc.roundedRect(markX, y, logoSize, logoSize, 12).fill(accent);
+    text(initials, markX, y + 17, { size: 18, bold: true, color: onAccent, width: logoSize, align: "center" });
   }
-  textX = M + logoSize + 14;
+  textX = M + logoW + 14;
   if (input.prescription) {
     const metaWidth = 134;
     const metaX = W - M - metaWidth;
@@ -160,7 +170,20 @@ export function letterheadDocument(input: {
     if (contact) y += 8 + text(contact, M, y + 8, { size: 10.5, color: MUTED, width: inner });
     y += 14;
   } else {
-    const rightW = input.right ? inner * 0.36 : 0;
+    if (centered) {
+      let cy = y + logoSize + 8;
+      const line = (value: string, size: number, color: string, bold = false) => {
+        text(value, M, cy, { size, color, bold, width: inner, align: "center" });
+        cy += heightOf(value, size, inner, bold) + 1;
+      };
+      line(input.head.name, 18, INK, true);
+      if (input.head.tagline) line(input.head.tagline, 9, accent);
+      if (input.head.address) line(input.head.address, 8.5, MUTED);
+      const reach = [input.head.phone ? `Phone ${input.head.phone}` : null, input.head.email, ...(input.head.extra ?? [])].filter(Boolean).join("  ·  ");
+      if (reach) line(reach, 8.5, MUTED);
+      y = cy + 10;
+    } else {
+    const rightW = input.right ? inner * (input.right.share ?? 0.36) : 0;
     const leftW = inner - (textX - M) - rightW - 10;
     text(input.head.name, textX, y - 2, { size: 17, bold: true, width: leftW });
     let ly = doc.y + 1;
@@ -184,6 +207,7 @@ export function letterheadDocument(input: {
       }
     }
     y = Math.max(ly, ry, 28 + logoSize) + 12;
+    }
     doc.moveTo(M, y).lineTo(W - M, y).lineWidth(1).strokeColor(LINE).stroke();
     y += 12;
 
@@ -271,10 +295,10 @@ export function letterheadDocument(input: {
   };
 
   /** A bordered table; its header repeats on a new page. A row's `band` starts a group (an order). */
-  const table = (columns: Column[], rows: TableRow[], options: { empty?: string } = {}) => {
+  const table = (columns: Column[], rows: TableRow[], options: { empty?: string; dense?: boolean } = {}) => {
     const cellSize = input.prescription ? 11.5 : 9.5;
     const strongSize = input.prescription ? 12 : 10;
-    const pad = input.prescription ? 10 : 7;
+    const pad = input.prescription ? 10 : options.dense ? 4 : 7;
     const headerHeight = input.prescription ? 32 : 22;
     const widths = columns.map((column) => column.width);
     const flex = widths.findIndex((width) => width === 0);
