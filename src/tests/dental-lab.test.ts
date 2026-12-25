@@ -272,7 +272,7 @@ describe("dental lab", () => {
 
   test("remakes: a linked new case with the reason; the lab's own mistakes are free on the invoice; counted in revenue", async () => {
     const client = (await service.clients(labOwner)).clients.find((row) => row.name === "Smile Care (offline)")!;
-    const zirconia = (await service.rates(labOwner)).rates.find((row) => row.active)!;
+    const zirconia = (await service.rates(labOwner)).rates.find((row) => row.active && !row.needsPrice)!;
     const first = await service.labAddCase(labOwner, { clientId: client.id, patientName: "Meena", rateId: zirconia.id, teeth: [11, 21], shade: "A2", notes: "Match the shade photo" });
     await assert.rejects(service.remakeCase(labOwner, first.id, { reason: "Shade mismatch", fault: "lab" }), { statusCode: 409 }, "not before it went to the clinic");
     await service.setCaseStatus(labOwner, first.id, { status: "dispatched" });

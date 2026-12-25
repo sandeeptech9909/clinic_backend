@@ -43,6 +43,10 @@ export type DentalLabRate = {
   active: boolean;
   /** How long the lab guarantees this work after delivery, in months (none if null). */
   warrantyMonths?: number | null;
+  /** The item's number in this lab, printed as "CDL-IT-001". It never changes, even if the item is renamed. */
+  itemNo?: number | null;
+  /** A ready item the lab has not priced yet: it can be ordered, but not billed until it has a price. */
+  needsPrice?: boolean;
   createdAt: string;
 };
 
@@ -335,6 +339,9 @@ export async function ensureDentalLabCode(labId: string, labName: string): Promi
 /** "CDL-0042": the lab's code and the order number. */
 export const dentalOrderId = (labCode: string, caseNo: number) => `${labCode}-${String(caseNo).padStart(4, "0")}`;
 
+/** The id of a price-list item: "CDL-IT-001". */
+export const dentalRateCode = (labCode: string, itemNo: number) => `${labCode}-IT-${String(itemNo).padStart(3, "0")}`;
+
 /** The id of one item: "CDL-0042" on a one-item order, "CDL-0042-2" for the 2nd item of a bigger one. */
 export const dentalItemId = (labCode: string, row: { caseNo: number; orderNo?: number | null; itemNo?: number | null }) =>
   row.orderNo ? `${dentalOrderId(labCode, row.orderNo)}-${row.itemNo ?? 1}` : dentalOrderId(labCode, row.caseNo);
@@ -400,6 +407,50 @@ export async function findDentalRate(labId: string, rateId: string) {
 
 export async function insertDentalRate(row: DentalLabRate) {
   await rates().insertOne(toDoc(row), mongoOptions());
+}
+
+/** Takes `count` numbers from the lab's item series and returns the first. */
+async function reserveItemNumbers(labId: string, count: number) {
+  const row = await counters().findOneAndUpdate({ _id: `${labId}:item` }, { $inc: { seq: count } }, { upsert: true, returnDocument: "after", ...mongoOptions() });
+  return (row?.seq ?? count) - count + 1;
+}
+
+export const nextDentalItemNo = (labId: string) => reserveItemNumbers(labId, 1);
+
+/**
+ * Puts ready items in one lab's own list. Each has a fixed id per lab, so two requests at once
+ * never add an item twice, and an item the lab has already edited is left as it is.
+ */
+export async function addReadyDentalRates(labId: string, items: ({ key: string } & Pick<DentalLabRate, "name" | "material" | "unit">)[]) {
+  if (items.length === 0) return;
+  const first = await reserveItemNumbers(labId, items.length);
+  const createdAt = new Date().toISOString();
+  try {
+    await rates().bulkWrite(
+      items.map(({ key, ...item }, index) => ({
+        updateOne: {
+          filter: { _id: `${labId}-${key}` },
+          update: { $setOnInsert: { labId, ...item, rate: 0, active: true, warrantyMonths: null, itemNo: first + index, needsPrice: true, createdAt } },
+          upsert: true,
+        },
+      })) as never,
+      { ordered: false, ...mongoOptions() },
+    );
+  } catch (error) {
+    // Another request added the same item at the same moment.
+    if ((error as { code?: number }).code !== 11000) throw error;
+  }
+}
+
+/** Gives a number to items made before items had one, oldest first. */
+export async function numberDentalRates(labId: string, rows: DentalLabRate[]) {
+  const waiting = rows.filter((row) => !row.itemNo).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  if (waiting.length === 0) return;
+  const first = await reserveItemNumbers(labId, waiting.length);
+  await rates().bulkWrite(
+    waiting.map((row, index) => ({ updateOne: { filter: { _id: row.id, labId, itemNo: { $in: [null, 0] } }, update: { $set: { itemNo: first + index } } } })) as never,
+    { ordered: false, ...mongoOptions() },
+  );
 }
 
 export async function updateDentalRate(labId: string, rateId: string, patch: Partial<Omit<DentalLabRate, "id" | "labId" | "createdAt">>) {

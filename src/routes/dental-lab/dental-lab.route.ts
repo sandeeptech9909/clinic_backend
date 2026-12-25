@@ -78,6 +78,7 @@ export function registerDentalLabRoutes(app: AppInstance, service: DentalLabServ
   );
   app.get("/dental-lab/rates", async (request) => service.rates(await me(request)));
   app.post("/dental-lab/rates", { schema: { body: rateBody } }, async (request) => service.saveRate(await me(request), null, request.body));
+  app.post("/dental-lab/rates/ready", async (request) => service.addReadyItems(await me(request)));
   app.put("/dental-lab/rates/:rateId", { schema: { params: z.object({ rateId: id }), body: rateBody } }, async (request) =>
     service.saveRate(await me(request), request.params.rateId, request.body),
   );

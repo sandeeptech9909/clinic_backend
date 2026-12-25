@@ -130,3 +130,44 @@ test("credit limit, opening balance and large clinic ledger", async () => {
     30100,
   );
 });
+test("a new lab starts with ready items: own IDs, no price until the lab sets one, and no bill before that", async () => {
+  const { rates, readyItemsLeft } = await service.rates(owner);
+  assert.equal(readyItemsLeft, 0);
+  const codes = rates.map((row) => row.itemCode);
+  assert.ok(codes.every((code) => /^[A-Z0-9]+-IT-\d{3}$/.test(code ?? "")));
+  assert.equal(new Set(codes).size, rates.length, "every item has its own ID");
+  const crown = rates.find((row) => row.name === "Zirconia crown")!;
+  assert.deepEqual([crown.needsPrice, crown.rate, crown.labId], [true, 0, owner.clinicId]);
+
+  const order = await service.labAddCase(owner, { clientId, rateId: crown.id, patientName: "No Price", teeth: [11, 21] });
+  await assert.rejects(service.createInvoice(owner, { clientId, caseIds: [order.id] }), /Set a price for Zirconia crown/);
+
+  // Typing the same item by hand prices the ready one: no second line, same ID.
+  const priced = await service.saveRate(owner, null, { name: "zirconia crown", material: "Zirconia", unit: "tooth", rate: 2500 });
+  assert.deepEqual([priced.id, priced.itemCode, priced.needsPrice], [crown.id, crown.itemCode, false]);
+  const invoice = await service.createInvoice(owner, { clientId, caseIds: [order.id] });
+  assert.equal(invoice.total, 5000, "the waiting order is billed at the price set later");
+
+  // Renamed for this lab: the ID stays, and "add ready items" does not bring the old name back.
+  const renamed = await service.saveRate(owner, crown.id, { name: "Zirconia premium", unit: "tooth", rate: 3000 });
+  assert.equal(renamed.itemCode, crown.itemCode);
+  assert.equal((await service.addReadyItems(owner)).rates.length, rates.length);
+});
+test("two first visits at once add the ready items once; a lab with its own list is left alone until it asks", async () => {
+  const other = { ...owner, clinicId: "ready-lab" };
+  await collection("clinics").insertOne({ ...(await collection("clinics").findOne({ _id: owner.clinicId } as never)), _id: "ready-lab", id: "ready-lab", name: "Ready Lab", slug: "ready-lab", code: "ready-lab" } as never);
+  await Promise.all([service.rates(other), service.rates(other), service.rates(other)]);
+  const { rates } = await service.rates(other);
+  assert.equal(new Set(rates.map((row) => row.name)).size, rates.length);
+  assert.equal(rates.find((row) => row.name === "Zirconia crown")!.needsPrice, true, "another lab's price does not reach this lab");
+
+  await collection("dental_lab_rates").deleteMany({ labId: "ready-lab" });
+  await collection("dental_lab_rates").insertOne({ _id: "old-1", labId: "ready-lab", name: "Zirconia crown", material: null, unit: "tooth", rate: 1800, active: true, createdAt: "2026-01-01T00:00:00.000Z" } as never);
+  const old = await service.rates(other);
+  assert.equal(old.rates.length, 1);
+  assert.match(old.rates[0]!.itemCode!, /-IT-\d{3}$/, "an old item gets its ID");
+  assert.equal(old.readyItemsLeft, 17);
+  const filled = await service.addReadyItems(other);
+  assert.equal(filled.rates.length, 18);
+  assert.equal(filled.rates.find((row) => row.id === "old-1")!.rate, 1800);
+});

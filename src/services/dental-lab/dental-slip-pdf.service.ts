@@ -35,6 +35,8 @@ export function renderDentalOrderSlipPdf(input: {
   style?: DentalInvoiceStyle;
   logo?: Buffer | null;
   groupId?: string | null;
+  /** The price-list id of the item, "CDL-IT-001"; none on work typed by hand. */
+  itemCode?: string | null;
   orderItems?: Array<{ id: string; orderId: string; workName: string; material: string | null; teeth: number[]; shade: string | null; units: number; statusLabel: string }>;
 }): Promise<Buffer> {
   const row = input.caseRow;
@@ -45,7 +47,7 @@ export function renderDentalOrderSlipPdf(input: {
     accent: input.style?.accent,
     head: dentalLabHead(input.lab, input.style, input.ownerEmail, input.logo),
     right: { title: input.orderId, lines: [items.length ? `Item ${row.itemNo ?? 1} of ${items.length} · order ${input.groupId}` : "Order", input.statusLabel] },
-    band: { label: "Order slip", meta: `Received ${received}${row.dueDate ? `   ·   Needed by ${formatDentalDate(row.dueDate)}` : ""}` },
+    band: { label: "Order slip", meta: `${row.status === "placed" ? "Ordered" : "Received"} ${received}${row.dueDate ? `   ·   Needed by ${formatDentalDate(row.dueDate)}` : ""}` },
     footer: { note: "Keep this slip with the work at every stage. Quote the item id for any query or warranty claim.", line: `${input.lab.name}${input.lab.phone ? ` · ${input.lab.phone}` : ""} · Order slip made with ClinicTurn` },
   });
   const { doc, text } = page;
@@ -80,7 +82,7 @@ export function renderDentalOrderSlipPdf(input: {
       { label: "Arch", width: 60 },
       { label: "Units", width: 50, align: "right" },
     ],
-    [{ cells: [{ text: row.workName, strong: true, sub: row.teeth.length ? `Teeth ${row.teeth.join(", ")}` : null }, row.material ?? "—", row.shade ?? "—", row.arch ? (ARCH_WORDS[row.arch] ?? row.arch) : "—", { text: String(row.units), strong: true }] }],
+    [{ cells: [{ text: row.workName, strong: true, sub: [input.itemCode, row.teeth.length ? `Teeth ${row.teeth.join(", ")}` : null].filter(Boolean).join(" · ") || null }, row.material ?? "—", row.shade ?? "—", row.arch ? (ARCH_WORDS[row.arch] ?? row.arch) : "—", { text: String(row.units), strong: true }] }],
   );
 
   // ——— Every item of the order: whoever holds this slip knows what goes out with it ———
