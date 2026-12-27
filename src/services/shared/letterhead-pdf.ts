@@ -55,6 +55,15 @@ const H = 841.89;
 const M = 40;
 const FOOTER = 50;
 
+/** How light a #rrggbb colour is: 0 is black, 1 is white. */
+export function luminanceOf(hex: string) {
+  const [r, g, b] = [1, 3, 5].map((index) => {
+    const channel = parseInt(hex.slice(index, index + 2), 16) / 255;
+    return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+  });
+  return r! * 0.2126 + g! * 0.7152 + b! * 0.0722;
+}
+
 export function letterheadDocument(input: {
   title: string;
   prescription?: { date: string; number?: string };
@@ -71,11 +80,7 @@ export function letterheadDocument(input: {
 }) {
   const accent = input.accent && /^#[0-9a-f]{6}$/i.test(input.accent) ? input.accent : DEFAULT_ACCENT;
   // Contrasting text for custom prescription backgrounds; leave other documents alone.
-  const [r, g, b] = [1, 3, 5].map(index => {
-    const channel = parseInt(accent.slice(index, index + 2), 16) / 255;
-    return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
-  });
-  const luminance = r! * 0.2126 + g! * 0.7152 + b! * 0.0722;
+  const luminance = luminanceOf(accent);
   const onAccent = input.prescription && luminance > 0.18 ? "#000000" : "#ffffff";
   const accentText = input.prescription && luminance > 0.14 ? INK : accent;
   const tint = shade(accent, 0.93);

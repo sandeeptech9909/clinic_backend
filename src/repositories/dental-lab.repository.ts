@@ -256,7 +256,9 @@ const profiles = () => collection<{ _id: string } & Omit<DentalLabProfile, "labI
 
 /** How the lab's invoice looks: its letterhead and the lines it prints. The logo is the lab's own logoUrl. */
 export type DentalInvoiceStyle = {
-  /** Every lab's papers have the same look: the colour and layout are fixed, only the details are the lab's own. */
+  /** The colour the lab chose for its invoices, order slips and reports; null prints the usual one. */
+  color: string | null;
+  /** The colour that prints: the lab's own or the usual one. The layout is the same for every lab. */
   accent: string;
   layout: "left" | "center";
   /** A line under the lab's name, e.g. "Crowns · Bridges · Dentures". */
@@ -293,7 +295,7 @@ export type DentalLabProfile = { labId: string; materials: string[]; invoice: De
 
 export const DEFAULT_DENTAL_MATERIALS = ["Zirconia", "E-max (lithium disilicate)", "PFM (porcelain fused to metal)", "Metal (Ni-Cr)", "Cobalt chrome", "Acrylic", "Flexible (Valplast)", "PMMA (temporary)", "Composite", "Wax"];
 
-export const DEFAULT_DENTAL_INVOICE_STYLE: DentalInvoiceStyle = { accent: "#1d4d3f", layout: "left", tagline: null, bankDetails: null, terms: null, signatory: null, details: [], autoReminders: false };
+export const DEFAULT_DENTAL_INVOICE_STYLE: DentalInvoiceStyle = { color: null, accent: "#1d4d3f", layout: "left", tagline: null, bankDetails: null, terms: null, signatory: null, details: [], autoReminders: false };
 
 /** The labs with any automation on. */
 export async function listLabsWithAutomation() {
@@ -320,8 +322,8 @@ export async function findDentalLabProfile(labId: string): Promise<DentalLabProf
   return {
     labId,
     materials: row?.materials ?? DEFAULT_DENTAL_MATERIALS,
-    // A colour or layout saved when labs could choose one is no longer used.
-    invoice: { ...DEFAULT_DENTAL_INVOICE_STYLE, ...(row?.invoice ?? {}), accent: DEFAULT_DENTAL_INVOICE_STYLE.accent, layout: DEFAULT_DENTAL_INVOICE_STYLE.layout },
+    // An `accent` or layout saved by an older version is no longer used: only `color` is the lab's choice.
+    invoice: { ...DEFAULT_DENTAL_INVOICE_STYLE, ...(row?.invoice ?? {}), accent: row?.invoice?.color ?? DEFAULT_DENTAL_INVOICE_STYLE.accent, layout: DEFAULT_DENTAL_INVOICE_STYLE.layout },
     automation: { ...DEFAULT_DENTAL_AUTOMATION, ...(row?.automation ?? {}) },
     trackOrders: row?.trackOrders ?? true,
     runs: row?.runs ?? {},

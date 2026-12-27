@@ -257,7 +257,7 @@ export function renderDentalInvoicePdf(input: {
   const title = invoice.gstRate > 0 && lab.gstin ? "Tax Invoice" : "Invoice";
 
   const page = letterheadDocument({
-    title: `${title} ${invoice.invoiceNo}`,
+    title: `${client.name} · ${title} ${invoice.invoiceNo}`,
     accent: style.accent,
     plain: true,
     head: { name: legal, logo: input.logo ?? null, logoWidth: 120 },
@@ -466,11 +466,11 @@ export function renderDentalInvoicePdf(input: {
     y += lineH;
   }
 
-  // What is still owed, right under the sums.
+  // What is still owed, right under the sums. Paid or not, the box keeps the lab's colour; the status above says PAID.
   if (live) {
     const at = top + boxH - pad - owedH;
     const small = paidUp ? "Nothing is left to pay" : invoice.dueDate && invoice.dueShown !== false ? `Please pay by ${formatDentalDate(invoice.dueDate)}` : "";
-    doc.roundedRect(sumX, at, sumW, owedH, 6).fill(paidUp ? PAID : page.accent);
+    doc.roundedRect(sumX, at, sumW, owedH, 6).fill(page.accent);
     text(paidUp ? "Paid in full" : "Balance due", sumX + 10, at + (small ? 3 : 8), { size: 9.5, bold: true, color: "#ffffff" });
     if (small) text(small, sumX + 10, at + 16, { size: 7, color: "#e3ece9" });
     text(rupees(paidUp ? 0 : invoice.balance), sumX + sumW - 130, at + 5, { size: 14, bold: true, color: "#ffffff", width: 120, align: "right" });

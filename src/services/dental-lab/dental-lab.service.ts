@@ -77,6 +77,7 @@ import {
   type DentalInvoice,
   type DentalInvoiceItem,
   type DentalInvoiceStyle,
+  DEFAULT_DENTAL_INVOICE_STYLE,
   type DentalInvoicePayment,
   type DentalLabClient,
   type DentalLabRate,
@@ -84,6 +85,7 @@ import {
 import { findStaffById, listClinicStaff } from "../../repositories/staff.repository.ts";
 import { sendDentalLabEmail } from "../email/mail.service.ts";
 import type { NotificationService } from "../whatsapp/notification.service.ts";
+import { luminanceOf } from "../shared/letterhead-pdf.ts";
 import { teethText } from "./teeth.ts";
 import { READY_DENTAL_ITEMS } from "./ready-items.ts";
 import { formatDentalDate, loadLabLogo, renderDentalInvoicePdf, renderDentalReportPdf, renderDentalStatementPdf, type DentalStatementRow } from "./dental-invoice-pdf.service.ts";
@@ -128,6 +130,14 @@ const NEXT_STEPS: Record<DentalCaseStatus, DentalCaseStatus[]> = {
   rework: ["in_progress", "trial", "dispatched"],
   cancelled: [],
 };
+
+/** A PDF's file name: the clinic first, so a folder of them sorts by clinic. "Bright-Teeth-Clinic-CDL-2026-005.pdf". Only plain letters, which every phone and mail app keeps. */
+function paperName(clinic: string | null | undefined, paper: string) {
+  let name = (clinic ?? "").replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "");
+  // A long name stops at a whole word.
+  if (name.length > 50) name = name.slice(0, 51).replace(/-[^-]*$/, "").slice(0, 50);
+  return `${name ? `${name}-` : ""}${paper}.pdf`;
+}
 
 /** The lab's delivery challan number: "CDL-DC-0007". */
 export function challanId(labCode: string, no: number) {
@@ -314,6 +324,11 @@ export function createDentalLabService(notifications: NotificationService, secre
     return { ...row, needsPrice: row.needsPrice === true, itemCode: row.itemNo ? dentalRateCode(await codeOf(lab), row.itemNo) : null };
   }
 
+  /** What a lab's bill numbers start with: its own prefix, or the code made from its name ("CDL-2026-001"). */
+  async function billPrefix(lab: ClinicRecord) {
+    return lab.invoicePrefix?.replace(/[^A-Za-z0-9-]/g, "").slice(0, 12) || (await codeOf(lab));
+  }
+
   const missingReadyItems = (rows: DentalLabRate[]) => READY_DENTAL_ITEMS.filter((item) => !rows.some((row) => row.id.endsWith(`-${item.key}`) || sameName(row.name, item.name)));
 
   /** The lab's order-id code ("CDL"), made once and then remembered. */
@@ -440,8 +455,13 @@ export function createDentalLabService(notifications: NotificationService, secre
   function cleanStyle(input: Partial<DentalInvoiceStyle>, current: DentalInvoiceStyle): DentalInvoiceStyle {
     const block = (value: string | null | undefined, fallback: string | null, max: number) =>
       value === undefined ? fallback : (value ?? "").replace(/\r/g, "").split("\n").map((line) => line.trim()).join("\n").trim().slice(0, max) || null;
+    const color = input.color === undefined ? current.color : input.color?.trim().toLowerCase() || null;
+    if (color && !/^#[0-9a-f]{6}$/.test(color)) throw new AppError(400, "Choose a colour.");
+    // White words sit on this colour: 0.18 is the lightest they can still be read on.
+    if (color && luminanceOf(color) > 0.18) throw new AppError(400, "Choose a darker colour, so the white words on it can be read.");
     return {
-      accent: current.accent,
+      color,
+      accent: color ?? DEFAULT_DENTAL_INVOICE_STYLE.accent,
       layout: current.layout,
       tagline: input.tagline === undefined ? current.tagline : clean(input.tagline, 80),
       bankDetails: block(input.bankDetails, current.bankDetails, 300),
@@ -607,7 +627,7 @@ export function createDentalLabService(notifications: NotificationService, secre
       subject: `Invoice ${invoice.invoiceNo} from ${lab.name}`,
       lines: [`${lab.name} has sent invoice ${invoice.invoiceNo} for ${totalText}.`, `Balance due: ${balanceText}${invoice.dueShown === false ? "" : `, by ${due}`}.`],
       link: { label: "Open the invoice", url },
-      attachment: { filename: `${invoice.invoiceNo}.pdf`, content: pdf },
+      attachment: { filename: paperName(client.name, invoice.invoiceNo), content: pdf },
     });
   }
 
@@ -628,7 +648,7 @@ export function createDentalLabService(notifications: NotificationService, secre
       subject: `Payment reminder: invoice ${invoice.invoiceNo} from ${lab.name}`,
       lines: [`A friendly reminder: invoice ${invoice.invoiceNo} from ${lab.name} is ${lateText}.`, `Balance due: ${balanceText}.`, "If you have already paid, please ignore this message."],
       link: { label: "Open the invoice", url },
-      attachment: { filename: `${invoice.invoiceNo}.pdf`, content: pdf },
+      attachment: { filename: paperName(client.name, invoice.invoiceNo), content: pdf },
     });
   }
 
@@ -1138,6 +1158,9 @@ export function createDentalLabService(notifications: NotificationService, secre
       const overdue = round2(invoices.filter((row) => row.balance > 0 && row.dueDate && row.dueDate < today).reduce((sum, row) => sum + row.balance, 0));
       const kind = (row: DentalCase) => (row.remakeOf?.type === "warranty" ? "Warranty" : row.remakeOf?.type === "exchange" ? "Exchange" : "Remake");
       const modes: Record<DentalInvoicePayment["mode"], string> = { cash: "Cash", upi: "UPI", bank: "Bank", cheque: "Cheque", other: "Other" };
+      const code = await codeOf(lab);
+      // "27 Dec 26": eight columns share the page, and the years are in the line under the title.
+      const shortDate = (iso: string) => formatDentalDate(day(iso)).replace(/ 20(\d\d)$/, " $1");
       const pdf = await renderDentalReportPdf({
         lab,
         title: `Clinic report · ${client.name}`,
@@ -1155,15 +1178,15 @@ export function createDentalLabService(notifications: NotificationService, secre
         sections: [
           {
             title: "Orders",
-            columns: [{ label: "Order", width: 42 }, { label: "Date", width: 68 }, { label: "Patient ref", width: 95 }, { label: "Item", width: 110 }, { label: "Teeth", width: 70 }, { label: "Status", width: 75 }, { label: "Delivered", width: 68 }, { label: "Invoice", width: 75 }],
+            columns: [{ label: "Order", width: 63 }, { label: "Date", width: 53 }, { label: "Patient", width: 53 }, { label: "Item", width: 76 }, { label: "Teeth", width: 60 }, { label: "Status", width: 60 }, { label: "Delivered", width: 59 }, { label: "Invoice", width: 76 }],
             rows: cases.map((row) => [
-              `#${row.caseNo}`,
-              formatDentalDate(day(row.createdAt)),
+              dentalItemId(code, row),
+              shortDate(row.createdAt),
               row.patientName,
               `${row.workName}${row.remakeOf ? ` (${kind(row).toLowerCase()})` : ""}`,
               teethText(row.teeth) || row.arch || "-",
               STATUS_WORDS[row.status],
-              row.deliveredAt ? formatDentalDate(day(row.deliveredAt)) : "-",
+              row.deliveredAt ? shortDate(row.deliveredAt) : "-",
               row.invoiceId ? (invoiceNo.get(row.invoiceId) ?? "-") : "Not billed",
             ]),
             empty: "No orders in this period.",
@@ -1183,8 +1206,8 @@ export function createDentalLabService(notifications: NotificationService, secre
           },
           {
             title: "Remakes, warranty and exchanges",
-            columns: [{ label: "Order", width: 50 }, { label: "Of order", width: 55 }, { label: "Type", width: 70 }, { label: "Patient ref", width: 100 }, { label: "Reason", width: 140 }, { label: "Fault", width: 55 }, { label: "Charge", width: 60 }],
-            rows: claims.map((row) => [`#${row.caseNo}`, `#${row.remakeOf!.caseNo}`, kind(row), row.patientName, row.remakeOf!.reason, FAULT_WORDS[row.remakeOf!.fault], row.remakeOf!.chargeable ? "Charged" : "Free"]),
+            columns: [{ label: "Order", width: 70 }, { label: "Of order", width: 70 }, { label: "Type", width: 65 }, { label: "Patient ref", width: 90 }, { label: "Reason", width: 120 }, { label: "Fault", width: 55 }, { label: "Charge", width: 60 }],
+            rows: claims.map((row) => [dentalItemId(code, row), row.remakeOf!.orderLabel ?? `#${row.remakeOf!.caseNo}`, kind(row), row.patientName, row.remakeOf!.reason, FAULT_WORDS[row.remakeOf!.fault], row.remakeOf!.chargeable ? "Charged" : "Free"]),
             empty: "None in this period.",
           },
         ],
@@ -1192,8 +1215,7 @@ export function createDentalLabService(notifications: NotificationService, secre
         style: profile.invoice,
         logo,
       });
-      const safe = client.name.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40) || "clinic";
-      return { pdf, fileName: `report-${safe}-${from}-to-${to}.pdf` };
+      return { pdf, fileName: paperName(client.name, `report-${from}-to-${to}`) };
     },
 
     async duesReport(staff: StaffRecord) {
@@ -1403,8 +1425,9 @@ export function createDentalLabService(notifications: NotificationService, secre
 
     async profile(staff: StaffRecord) {
       const lab = await labFor(staff);
+      const labCode = await codeOf(lab);
       const profile = await findDentalLabProfile(lab.id);
-      return { materials: profile.materials, invoice: profile.invoice, automation: profile.automation, trackOrders: profile.trackOrders, logoUrl: lab.logoUrl ?? null, suggestedMaterials: DEFAULT_DENTAL_MATERIALS };
+      return { labCode, materials: profile.materials, invoice: profile.invoice, automation: profile.automation, trackOrders: profile.trackOrders, logoUrl: lab.logoUrl ?? null, suggestedMaterials: DEFAULT_DENTAL_MATERIALS };
     },
 
     /** Orders with their work and deliveries, or only bills. Orders already there are kept, and come back when it is on again. */
@@ -1521,10 +1544,11 @@ export function createDentalLabService(notifications: NotificationService, secre
           const overdue = (await listDentalInvoices({ labId: lab.id })).filter((row) => remindable(row) && row.dueDate && row.dueDate < today);
           const overdueMoney = overdue.reduce((sum, row) => sum + row.balance, 0);
           const clinicOf = new Map((await listDentalClients(lab.id)).map((client) => [client.id, client.name]));
+          const code = await codeOf(lab);
           const lines = [
             "Production · "+open.filter(r=>r.work?.stage==="qc").length+" awaiting QC · "+open.filter(r=>r.work?.paused).length+" held · "+open.filter(r=>r.work?.stage?.startsWith("trial")).length+" in trial · "+open.filter(r=>!r.work?.technician).length+" unassigned.",
-            ...(dueToday.length ? [`Due today (${dueToday.length}): ${dueToday.slice(0, 8).map((row) => `#${row.caseNo} ${clinicOf.get(row.clientId) ?? "-"}, ${row.workName} (ref ${row.patientName})`).join("; ")}`] : []),
-            ...(late.length ? [`Late (${late.length}): ${late.slice(0, 8).map((row) => `#${row.caseNo} ${clinicOf.get(row.clientId) ?? "-"} (ref ${row.patientName}, due ${formatDentalDate(row.dueDate)})`).join("; ")}`] : []),
+            ...(dueToday.length ? [`Due today (${dueToday.length}): ${dueToday.slice(0, 8).map((row) => `${dentalItemId(code, row)} ${clinicOf.get(row.clientId) ?? "-"}, ${row.workName} (ref ${row.patientName})`).join("; ")}`] : []),
+            ...(late.length ? [`Late (${late.length}): ${late.slice(0, 8).map((row) => `${dentalItemId(code, row)} ${clinicOf.get(row.clientId) ?? "-"} (ref ${row.patientName}, due ${formatDentalDate(row.dueDate)})`).join("; ")}`] : []),
             ...(toBill ? [`${toBill} delivered order${toBill === 1 ? " is" : "s are"} not billed yet.`] : []),
             ...(overdue.length ? [`${overdue.length} invoice${overdue.length === 1 ? " is" : "s are"} overdue: ${money(overdueMoney)}.`] : []),
           ];
@@ -1585,7 +1609,7 @@ export function createDentalLabService(notifications: NotificationService, secre
         id: "preview",
         labId: lab.id,
         clientId: "preview",
-        invoiceNo: `${(lab.invoicePrefix?.trim() || "LAB").slice(0, 12)}-SAMPLE`,
+        invoiceNo: `${await billPrefix(lab)}-${today.slice(0, 4)}-001`,
         invoiceDate: today,
         dueDate: today,
         dueShown: false,
@@ -1638,8 +1662,7 @@ export function createDentalLabService(notifications: NotificationService, secre
       const overdue = round2(invoices.filter((row) => row.balance > 0 && row.dueDate && row.dueDate < today).reduce((sum, row) => sum + row.balance, 0));
       const [profile, logo, email] = await Promise.all([findDentalLabProfile(lab.id), loadLabLogo(lab), ownerEmail(lab.id)]);
       const pdf = await renderDentalStatementPdf({ lab, client, from, to, opening: round2(opening), rows, overdue, ownerEmail: email, style: profile.invoice, logo });
-      const safe = client.name.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40) || "clinic";
-      return { pdf, fileName: `statement-${safe}-${from}-to-${to}.pdf` };
+      return { pdf, fileName: paperName(client.name, `statement-${from}-to-${to}`) };
     },
 
     async rates(staff: StaffRecord, filter: { page?: number; pageSize?: number; q?: string; view?: "active" | "unpriced" | "all" | "hidden"; ids?: string[] } = {}) {
@@ -2184,7 +2207,7 @@ export function createDentalLabService(notifications: NotificationService, secre
           warranty: warrantyLine({ ...row, deliveredAt: row.deliveredAt ?? trip.at }),
         })),
       });
-      return { pdf, fileName: `challan-${id}.pdf` };
+      return { pdf, fileName: paperName(client?.name, `challan-${id}`) };
     },
 
     /**
@@ -2309,7 +2332,7 @@ export function createDentalLabService(notifications: NotificationService, secre
       const groupId = row.orderNo ? dentalOrderId(code, row.orderNo) : null;
       const rate = row.rateId ? await findDentalRate(lab.id, row.rateId) : null;
       const pdf = await renderDentalOrderSlipPdf({ itemCode: rate?.itemNo ? dentalRateCode(code, rate.itemNo) : null, lab, caseRow: row, orderId, clientName: client?.name ?? "-", statusLabel: STATUS_WORDS[row.status], ownerEmail: email, style: profile.invoice, logo, groupId, orderItems });
-      return { pdf, fileName: `order-${orderId}.pdf` };
+      return { pdf, fileName: paperName(client?.name, `order-${orderId}`) };
     },
 
     async labAddFile(staff: StaffRecord, caseId: string, input: { fileName: string; data: string }) {
@@ -2458,7 +2481,7 @@ export function createDentalLabService(notifications: NotificationService, secre
         if (paidOn && (!isValidIsoDate(paidOn) || paidOn > today)) throw new AppError(400, "The money cannot be received after today.");
         if (paidNow > totals.total) throw new AppError(400, `The bill is only ₹${totals.total.toLocaleString("en-IN")}.`);
       }
-      const prefix = (lab.invoicePrefix?.trim() || "LAB").replace(/[^A-Za-z0-9-]/g, "").slice(0, 12) || "LAB";
+      const prefix = await billPrefix(lab);
       const year = invoiceDate.slice(0, 4);
       const seq = await nextDentalNumber(`${lab.id}:invoice:${year}`);
       const now = new Date().toISOString();
@@ -2648,7 +2671,7 @@ export function createDentalLabService(notifications: NotificationService, secre
       const lab = await finance(staff);
       const row = await findDentalInvoice(invoiceId);
       if (!row || row.labId !== lab.id) throw new AppError(404, "Invoice not found");
-      return { pdf: await invoicePdf(row), fileName: `${row.invoiceNo}.pdf` };
+      return { pdf: await invoicePdf(row), fileName: paperName((await findDentalClient(row.labId, row.clientId))?.name, row.invoiceNo) };
     },
 
     // ——— Public ———
@@ -2739,7 +2762,7 @@ export function createDentalLabService(notifications: NotificationService, secre
       // A closed lab's links stop with it.
       const lab = await findClinicById(row.labId);
       if (!lab || lab.deletedAt) return null;
-      return { pdf: await invoicePdf(row), fileName: `${row.invoiceNo}.pdf` };
+      return { pdf: await invoicePdf(row), fileName: paperName((await findDentalClient(row.labId, row.clientId))?.name, row.invoiceNo) };
     },
   };
   return api;

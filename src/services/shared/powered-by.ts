@@ -9,7 +9,6 @@ export function drawPoweredBy(doc: PDFKit.PDFDocument, x: number, y: number, opt
   const parts = [
     { text: "Powered by ", font: "latin", color: DARK },
     { text: "ClinicTurn", font: options.font ?? "latin-bold", color: GREEN },
-    { text: "   clinicturn.com", font: "latin", color: "#5b6f6a" },
   ].map((part) => ({ ...part, width: doc.font(part.font).fontSize(size).widthOfString(part.text) }));
   const width = mark + 5 + parts.reduce((sum, part) => sum + part.width, 0);
   const left = options.align === "center" ? x - width / 2 : options.align === "right" ? x - width : x;

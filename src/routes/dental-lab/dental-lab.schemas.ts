@@ -100,6 +100,7 @@ export function sendFile(reply: { type: (t: string) => { header: (k: string, v: 
 }
 
 export const invoiceStyleBody = z.object({
+  color: z.string().max(7).nullable().optional(),
   tagline: z.string().max(80).nullable().optional(),
   bankDetails: z.string().max(300).nullable().optional(),
   terms: z.string().max(600).nullable().optional(),

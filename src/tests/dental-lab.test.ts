@@ -218,7 +218,14 @@ describe("dental lab", () => {
       dueDate: getClinicToday("Asia/Kolkata"),
     });
     invoiceId = draft.id;
-    assert.match(draft.invoiceNo, /^LAB-\d{4}-001$/);
+    const { labCode } = await service.profile(labOwner);
+    const { ensureDentalLabCode } = await import("../repositories/dental-lab.repository.ts");
+    assert.match(labCode, /^[A-Z]{2,3}\d*$/, "made from the lab's name");
+    assert.equal((await ensureDentalLabCode("code-three-words", "Quartz Yellow Xeno")), "QYX", "the first letter of each word");
+    assert.equal((await ensureDentalLabCode("code-two-words", "Quartz Yellow")), "QY");
+    assert.equal((await ensureDentalLabCode("code-same-letters", "Quick Yard")), "QY2", "two labs never share their letters");
+    await collection<{ _id: string }>("dental_lab_profiles").deleteMany({ _id: { $in: ["code-three-words", "code-two-words", "code-same-letters"] } });
+    assert.equal(draft.invoiceNo, `${labCode}-${draft.invoiceDate.slice(0, 4)}-001`, "the bill number starts with the lab's own letters");
     assert.equal(draft.subtotal, 3400 + 1200 + 800, "2 × ₹1,700 (clinic's rate) + PFM + retainer");
     assert.equal(draft.status, "draft");
     assert.equal(draft.items.at(-1)?.patientRef, "R. Shah");
@@ -290,7 +297,9 @@ describe("dental lab", () => {
     await assert.rejects(service.labRecordPayment(labOwner, row.id, { amount: 4001, mode: "upi" }), { statusCode: 400 });
     const last = await service.labRecordPayment(labOwner, row.id, { amount: 4000, mode: "bank" });
     assert.deepEqual([last.status, last.balance, last.payments.length], ["paid", 0, 3]);
-    assert.equal((await service.labInvoicePdf(labOwner, row.id)).pdf.subarray(0, 5).toString(), "%PDF-");
+    const paper = await service.labInvoicePdf(labOwner, row.id);
+    assert.equal(paper.pdf.subarray(0, 5).toString(), "%PDF-");
+    assert.match(paper.fileName, new RegExp(`^[A-Za-z0-9-]+-${row.invoiceNo}\\.pdf$`), "a download is named after the clinic");
 
     // Paid in full with the bill: no amount needed.
     const paid = await service.createInvoice(labOwner, { ...body, payment: { mode: "upi" } });
@@ -332,7 +341,7 @@ describe("dental lab", () => {
     const client = (await service.clients(labOwner)).clients.find((row) => row.name === "Smile Care (offline)")!;
     const statement = await service.clientStatement(labOwner, client.id, { from: "2026-11-01", to: "2026-12-31" });
     assert.equal(statement.pdf.subarray(0, 4).toString(), "%PDF");
-    assert.match(statement.fileName, /^statement-Smile-Care-offline-2026-11-01-to-2026-12-31\.pdf$/);
+    assert.match(statement.fileName, /^Smile-Care-offline-statement-2026-11-01-to-2026-12-31\.pdf$/);
     await assert.rejects(service.clientStatement(labOwner, client.id, { from: "2026-12-31", to: "2026-11-01" }), { statusCode: 400 });
   });
 
@@ -375,7 +384,7 @@ describe("dental lab", () => {
 
     const slip = await service.caseSlip(labOwner, free.id);
     assert.equal(slip.pdf.subarray(0, 4).toString(), "%PDF");
-    assert.equal(slip.fileName, `order-${free.orderId}.pdf`);
+    assert.match(slip.fileName, new RegExp(`^[A-Za-z0-9-]+-order-${free.orderId}\\.pdf$`), "named after the clinic");
   });
 
   test("warranty: free replacement only while it runs; exchange for different work; search finds any work", async () => {
@@ -747,7 +756,7 @@ describe("dental lab", () => {
     assert.equal(trip.items.length, 3, "one trip, three items of two orders");
     assert.equal(trip.carrier, "DTDC");
     const challan = await service.dispatchChallan(labOwner, sent.dispatchId);
-    assert.ok(challan.pdf.length > 1000 && challan.fileName.includes(sent.challanId));
+    assert.ok(challan.pdf.length > 1000 && /^[A-Za-z0-9-]+-challan-/.test(challan.fileName) && challan.fileName.endsWith(`${sent.challanId}.pdf`), "named after the clinic");
 
     await assert.rejects(service.dispatchItems(labOwner, { caseIds: [single.id], mode: "own" }), { statusCode: 409 }, "already on the way");
     const done = await service.deliverItems(labOwner, { caseIds: ids, receivedBy: "Reception" });
@@ -810,7 +819,7 @@ describe("dental lab", () => {
     await assert.rejects(service.orderLink(tech, clientId, true), { statusCode: 403 }, "only the owner makes a new QR");
   });
 
-  test("materials list and the lab's own invoice details (tagline, bank, terms); the design is the same for every lab", async () => {
+  test("materials list and the lab's own invoice details (colour, tagline, bank, terms); the layout is the same for every lab", async () => {
     const owner = await signIn("riya@dentalart.test", "Lab@2026pass");
     const tech = await signIn("tech@dentalart.test", "Lab@2026pass");
     const start = await service.profile(owner);
@@ -821,11 +830,17 @@ describe("dental lab", () => {
     await assert.rejects(service.saveMaterials(tech, ["Wax"]), { statusCode: 403 });
 
     const styled = await service.saveInvoiceStyle(owner, { accent: "#7C3AED", layout: "center", tagline: "Crowns · Bridges", bankDetails: " HDFC \n A/c 123 ", terms: "Pay in 15 days", signatory: "Riya" });
-    assert.equal(styled.invoice.accent, "#1d4d3f", "no lab picks its own colour");
+    assert.equal(styled.invoice.accent, "#1d4d3f", "only `color` sets the colour");
     assert.equal(styled.invoice.layout, "left");
     await collection<{ _id: string }>("dental_lab_profiles").updateOne({ _id: labId }, { $set: { "invoice.accent": "#7c3aed", "invoice.layout": "center" } });
     const old = (await service.profile(owner)).invoice;
     assert.deepEqual([old.accent, old.layout, old.tagline], ["#1d4d3f", "left", "Crowns · Bridges"], "one saved before prints the same look, with its details");
+    const coloured = await service.saveInvoiceStyle(owner, { color: " #1D4ED8 " });
+    assert.deepEqual([coloured.invoice.color, coloured.invoice.accent], ["#1d4ed8", "#1d4ed8"], "the lab's own colour prints");
+    assert.equal((await service.saveInvoiceStyle(owner, { signatory: "Riya" })).invoice.accent, "#1d4ed8", "saving something else keeps it");
+    await assert.rejects(service.saveInvoiceStyle(owner, { color: "#ffee00" }), /darker/, "white words could not be read on it");
+    await assert.rejects(service.saveInvoiceStyle(owner, { color: "blue" }), /colour/);
+    assert.equal((await service.saveInvoiceStyle(owner, { color: null })).invoice.accent, "#1d4d3f", "back to the usual colour");
     assert.equal(styled.invoice.bankDetails, "HDFC\nA/c 123");
     await assert.rejects(service.saveInvoiceStyle(tech, { layout: "left" }), { statusCode: 403 });
     const lined = await service.saveInvoiceStyle(owner, { details: [{ label: " WhatsApp ", value: " 98765 43210 " }, { label: "", value: "Closed on Sunday" }, { label: "Website", value: " " }] });
