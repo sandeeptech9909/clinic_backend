@@ -1,3 +1,4 @@
+import { drawPoweredBy } from "./powered-by.ts";
 import PDFDocument from "pdfkit";
 import { BOLD, FONTS, scriptRuns } from "./pdf-fonts.ts";
 
@@ -45,7 +46,9 @@ export type Letterhead = {
 
 export type Cell = { label: string; value: string; share: number; strong?: boolean; tone?: string };
 export type Column = { label: string; width: number; align?: "left" | "right" | "center" };
-export type TableRow = { cells: Array<string | { text: string; sub?: string | null; strong?: boolean; color?: string }>; band?: string | null; highlight?: boolean };
+/** A cell that draws itself: it says how high it is, and gets its place and width. */
+export type CellDrawing = { height: number; draw: (x: number, y: number, width: number) => void };
+export type TableRow = { cells: Array<string | { text: string; sub?: string | null; strong?: boolean; color?: string } | CellDrawing>; band?: string | null; highlight?: boolean };
 
 const W = 595.28;
 const H = 841.89;
@@ -61,7 +64,8 @@ export function letterheadDocument(input: {
   right?: { title: string; titleColor?: "accent" | "ink"; titleSize?: number; lines?: string[]; /** Its part of the page width; 0.36 by default. */ share?: number } | null;
   /** The band under the letterhead: "TEST ORDER" on the left, "No. … · date" on the right. */
   band: { label: string; meta?: string | null };
-  footer: { note?: string | null; line: string };
+  /** powered: "Powered by ClinicTurn" with its mark, in place of words in the line. */
+  footer: { note?: string | null; line: string; powered?: boolean };
   /** White page, thin lines and no bands. The caller draws the top of the first page itself. */
   plain?: boolean;
 }) {
@@ -337,6 +341,7 @@ export function letterheadDocument(input: {
       const cellHeights = row.cells.map((cell, index) => {
         const width = cellW(index);
         if (typeof cell === "string") return heightOf(cell, cellSize, width);
+        if ("draw" in cell) return cell.height;
         return heightOf(cell.text, strongSize, width, cell.strong) + (cell.sub ? heightOf(cell.sub, 8, width) + 1 : 0);
       });
       const rowH = Math.max(...cellHeights) + pad * 2;
@@ -360,6 +365,8 @@ export function letterheadDocument(input: {
         const left = x + gutter(index);
         const align = columns[index]!.align;
         if (typeof cell === "string") text(cell, left, state.y + pad, { size: cellSize, width, align });
+        // In the middle of the row, whatever the other cells hold.
+        else if ("draw" in cell) cell.draw(left, state.y + (rowH - cell.height) / 2, width);
         else {
           text(cell.text, left, state.y + pad, { size: strongSize, bold: cell.strong, color: cell.color ?? INK, width, align });
           if (cell.sub) text(cell.sub, left, doc.y + 1, { size: 8, color: MUTED, width, align });
@@ -412,11 +419,13 @@ export function letterheadDocument(input: {
       let fy = H - FOOTER + 9;
       if (input.footer.note) {
         // One line of note at most: a long note is cut, so it never runs into the line under it.
-        doc.font("latin").fontSize(7.5).fillColor(MUTED).text(input.footer.note, M, fy, { width: inner - 80, height: 11, ellipsis: true, lineBreak: false });
+        doc.font("latin").fontSize(7.5).fillColor(MUTED).text(input.footer.note, M, fy, { width: inner - (input.footer.powered ? 190 : 80), height: 11, ellipsis: true, lineBreak: false });
         fy += 15;
       } else fy += 8;
       text(input.footer.line, M, fy, { size: 7.5, color: MUTED, width: inner - 80 });
-      text(`Page ${index - range.start + 1} of ${range.count}`, W - M - 70, H - FOOTER + 18, { size: 7.5, color: MUTED, width: 70, align: "right" });
+      // In the middle of a plain page; over the page number where the foot has lines of its own.
+      if (input.footer.powered) drawPoweredBy(doc, plain ? W / 2 : W - M, H - FOOTER + (plain ? 15 : 8), { align: plain ? "center" : "right" });
+      text(`Page ${index - range.start + 1} of ${range.count}`, W - M - 70, H - FOOTER + (input.footer.powered && !plain ? 28 : 18), { size: 7.5, color: MUTED, width: 70, align: "right" });
     }
     doc.end();
     return done;

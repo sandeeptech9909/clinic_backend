@@ -1,4 +1,4 @@
-import { teethText, toothNumber } from "../services/dental-lab/teeth.ts";
+import { splitTeeth, teethText } from "../services/dental-lab/teeth.ts";
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import type { StaffRecord } from "../domain.ts";
@@ -116,14 +116,17 @@ describe("dental lab", () => {
     assert.equal(settings.clinic?.kind, "dental_lab");
   });
 
-  test("teeth are stored as FDI and shown as 1 to 32, A to T for milk teeth", () => {
-    const row = (...quadrants: number[][]) => quadrants.flat().map(toothNumber).join(" ");
-    const down = (from: number, count: number) => Array.from({ length: count }, (_, i) => from - i);
-    const up = (from: number, count: number) => Array.from({ length: count }, (_, i) => from + i);
-    assert.equal(row(down(18, 8), up(21, 8)), up(1, 16).join(" "), "upper, right to left");
-    assert.equal(row(down(38, 8), up(41, 8)), up(17, 16).join(" "), "lower, left to right");
-    assert.equal(row(down(55, 5), up(61, 5), down(75, 5), up(81, 5)), "A B C D E F G H I J K L M N O P Q R S T");
-    assert.equal(teethText([21, 11, 36]), "#8, #9, #19");
+  test("teeth are stored as FDI and shown the Palmer way, 1 to 8 and A to E for milk teeth", () => {
+    const all = [1, 2, 3, 4].flatMap((quadrant) => Array.from({ length: 8 }, (_, i) => quadrant * 10 + i + 1)).concat([5, 6, 7, 8].flatMap((quadrant) => Array.from({ length: 5 }, (_, i) => quadrant * 10 + i + 1)));
+    assert.equal(teethText([21, 11, 36, 18, 47]), "UR8, UR1, UL1, LR7, LL6");
+    assert.equal(teethText([55, 61, 74, 83]), "URE, ULA, LRC, LLD");
+    // A bill keeps its teeth as text: every tooth reads back as itself.
+    for (const tooth of all) assert.deepEqual(splitTeeth(`Tooth ${teethText([tooth])}`), { teeth: [tooth], rest: "" });
+    // Bills made before: 1 to 32 with "#", A to T for milk teeth, and plain FDI numbers.
+    assert.deepEqual(splitTeeth("Zirconia · Teeth #1, #8, #9, #16, #17, #24, #25, #32 · Shade A2"), { teeth: [18, 11, 21, 28, 38, 31, 41, 48], rest: "Zirconia · Shade A2" });
+    assert.deepEqual(splitTeeth("Teeth #A, #E, #F, #J, #K, #O, #P, #T").teeth, [55, 51, 61, 65, 75, 71, 81, 85]);
+    assert.deepEqual(splitTeeth("Tooth 46 · PFM"), { teeth: [46], rest: "PFM" });
+    assert.deepEqual(splitTeeth("Teeth front six · PFM"), { teeth: [], rest: "Teeth front six · PFM" }, "what cannot be read stays");
   });
 
   test("a dental lab login reaches only the lab desk and account pages", () => {
@@ -258,10 +261,10 @@ describe("dental lab", () => {
     assert.deepEqual([inter.cgst, inter.sgst, inter.igst, inter.total], [0, 0, 180, 1180]);
   });
 
-  test("an invoice with no due date gets 15 days to pay; a due date before the invoice is refused", async () => {
+  test("an invoice with no due date gets 15 days to pay from the day it is made; a due date before the invoice is refused", async () => {
     const client = (await service.clients(labOwner)).clients.find((row) => row.name === "Smile Care (offline)")!;
     const row = await service.createInvoice(labOwner, { clientId: client.id, caseIds: [], extraItems: [{ service: "Repair", units: 1, rate: 300 }], invoiceDate: "2026-12-01" });
-    assert.equal(row.dueDate, "2026-12-16");
+    assert.equal(row.dueDate, new Date(Date.parse(getClinicToday("Asia/Kolkata")) + 15 * 86_400_000).toISOString().slice(0, 10));
     await assert.rejects(
       service.createInvoice(labOwner, { clientId: client.id, caseIds: [], extraItems: [{ service: "Repair", units: 1, rate: 300 }], invoiceDate: "2026-12-10", dueDate: "2026-12-01" }),
       { statusCode: 400 },
@@ -618,18 +621,42 @@ describe("dental lab", () => {
     await assert.rejects(service.removeRate(labOwner, item.id), { statusCode: 409, code: "ITEM_IN_USE" });
     await assert.rejects(service.removeClient(labOwner, clinic.id), { statusCode: 409, code: "CLINIC_IN_USE" });
 
-    // A live bill is cancelled first; deleting a draft frees its order for a new bill.
+    // Deleting a live or a cancelled bill, or a draft, frees its order for a new bill.
     const bill = await service.createInvoice(labOwner, { clientId: clinic.id, caseIds: [order.id], send: true });
-    await assert.rejects(service.removeInvoice(labOwner, bill.id), { statusCode: 409 });
-    await service.cancelInvoice(labOwner, bill.id);
     await service.removeInvoice(labOwner, bill.id);
+    const cancelled = await service.createInvoice(labOwner, { clientId: clinic.id, caseIds: [order.id], send: true });
+    await service.cancelInvoice(labOwner, cancelled.id);
+    await service.removeInvoice(labOwner, cancelled.id);
     const draft = await service.createInvoice(labOwner, { clientId: clinic.id, caseIds: [order.id] });
     assert.equal(draft.status, "draft");
     await service.removeInvoice(labOwner, draft.id);
     await assert.rejects(service.removeInvoice(labOwner, draft.id), { statusCode: 404 });
     const paid = await service.createInvoice(labOwner, { clientId: clinic.id, caseIds: [order.id], send: true });
     await service.labRecordPayment(labOwner, paid.id, { amount: 100, mode: "cash" });
-    await assert.rejects(service.removeInvoice(labOwner, paid.id), { statusCode: 409 });
+    await assert.rejects(service.removeInvoice(labOwner, paid.id), { statusCode: 409 }, "money on it: not without saying so");
+    await service.removeInvoice(labOwner, paid.id, true);
+    await assert.rejects(service.labInvoice(labOwner, paid.id), { statusCode: 404 });
+    await service.createInvoice(labOwner, { clientId: clinic.id, caseIds: [order.id], send: true });
+
+    // Made at the end of the month for an earlier day, with the day its money came.
+    const old = await service.createInvoice(labOwner, { clientId: clinic.id, caseIds: [], extraItems: [{ service: "Old crown", units: 1, rate: 900 }], invoiceDate: "2026-11-30", payment: { mode: "cash", date: "2026-12-02" }, send: true });
+    assert.deepEqual([old.invoiceDate, old.payments[0]!.date, old.status], ["2026-11-30", "2026-12-02", "paid"]);
+    assert.ok(old.dueDate! > getClinicToday("Asia/Kolkata"), "the days to pay start when it is made, so it is not late at once");
+    await assert.rejects(service.createInvoice(labOwner, { clientId: clinic.id, caseIds: [], extraItems: [{ service: "Later", units: 1, rate: 900 }], payment: { mode: "cash", date: "2199-01-01" }, send: true }), { statusCode: 400 });
+
+    // Bills only, then orders too, then back: every bill and order is still there.
+    const all = async () => [(await service.labInvoice(labOwner, old.id)).total, (await service.labCase(labOwner, order.id)).status];
+    const before = await all();
+    for (const trackOrders of [false, true]) {
+      await service.saveTrackOrders(labOwner, trackOrders);
+      assert.deepEqual(await all(), before);
+    }
+
+    // A warranty of its own for one order; without one, the item's. An edit can change it.
+    const own = await service.labAddCase(labOwner, { clientId: clinic.id, patientName: "Own Warranty", rateId: item.id, teeth: [11], warrantyMonths: 18, moreItems: [{ rateId: item.id, teeth: [21] }] });
+    assert.equal(own.warrantyMonths, 18);
+    assert.equal((await service.labCase(labOwner, own.items![1]!.id)).warrantyMonths, null, "each item has its own");
+    assert.equal((await service.editCase(labOwner, own.id, { patientName: "Own Warranty", rateId: item.id, teeth: [11], warrantyMonths: 0 })).warrantyMonths, null);
 
     // Nothing uses these: they go, with the clinic's special price.
     const spare = await service.saveRate(labOwner, null, { name: "Spare crown", unit: "tooth", rate: 500 });

@@ -9,6 +9,9 @@ import type { ClinicRecord } from "../../repositories/clinic.repository.ts";
 import { DEFAULT_DENTAL_INVOICE_STYLE, type DentalInvoice, type DentalInvoiceStyle, type DentalLabClient } from "../../repositories/dental-lab.repository.ts";
 import { fetchLogo, scriptRuns } from "../clinic/rx-pdf.service.ts";
 import { letterheadDocument } from "../shared/letterhead-pdf.ts";
+import { drawPoweredBy } from "../shared/powered-by.ts";
+import { teethColumn, teethDrawing } from "./teeth-pdf.ts";
+import { splitTeeth, teethWords } from "./teeth.ts";
 
 const require = createRequire(import.meta.url);
 const fontFile = (pkg: string, file: string) => require.resolve(`@fontsource/${pkg}/files/${file}`);
@@ -212,7 +215,7 @@ function labDocument(input: LabPdfInput) {
     const fy = 762;
     doc.moveTo(left, fy).lineTo(right, fy).lineWidth(0.8).strokeColor(LINE).stroke();
     text(`For ${legal}`, left, fy + 10, { size: 10, color: INK, width: 300 });
-    text("Generated with ClinicTurn", left, fy + 26, { size: 7.5, color: MUTED });
+    drawPoweredBy(doc, left, fy + 30, { font: "latin" });
     if (style.signatory) text(style.signatory, 400, fy + 12, { size: 9, color: INK, width: right - 400, align: "center" });
     doc.moveTo(400, fy + 30).lineTo(right, fy + 30).lineWidth(0.6).strokeColor(MUTED).stroke();
     text("Authorised signature", 400, fy + 36, { size: 9, color: MUTED, width: right - 400, align: "center" });
@@ -255,7 +258,7 @@ export function renderDentalInvoicePdf(input: {
     plain: true,
     head: { name: legal, logo: input.logo ?? null, logoWidth: 120 },
     band: { label: title, meta: invoice.invoiceNo },
-    footer: { note: null, line: "Made with ClinicTurn" },
+    footer: { note: null, line: "", powered: true },
   });
   const { doc, text, M, inner, mark } = page;
   const edge = M + inner;
@@ -342,11 +345,14 @@ export function renderDentalInvoicePdf(input: {
 
   // ——— Items. The delivery column is there only when something was delivered. ———
   const delivered = invoice.items.some((item) => item.deliveryDate);
+  const parts = invoice.items.map((item) => splitTeeth(item.details));
+  const teethW = teethColumn(parts.map((part) => part.teeth), delivered ? 110 : 150);
   let lastGroup: string | null = null;
   page.table(
     [
       { label: "No.", width: 26 },
       { label: "Item", width: 0 },
+      ...(teethW ? [{ label: "Teeth", width: teethW, align: "center" as const }] : []),
       ...(delivered ? [{ label: "Delivered", width: 74 }] : []),
       { label: "Units", width: 42, align: "right" as const },
       { label: "Price", width: 76, align: "right" as const },
@@ -367,12 +373,15 @@ export function renderDentalInvoicePdf(input: {
       ]
         .filter(Boolean)
         .join("  ·  ");
-      const sub = [item.orderId && (orders.length > 1 || item.orderId !== item.groupId) ? item.orderId : null, item.details].filter(Boolean).join(" · ");
+      const sub = [item.orderId && (orders.length > 1 || item.orderId !== item.groupId) ? item.orderId : null, parts[index]!.rest].filter(Boolean).join(" · ");
+      // Which teeth, on which side, in words; the cross beside it shows the same.
+      const under = [teethWords(parts[index]!.teeth), sub].filter(Boolean).join("\n");
       return {
         band: starts ? band : null,
         cells: [
           String(index + 1),
-          { text: item.service, sub: sub || null, strong: true },
+          { text: item.service, sub: under || null, strong: true },
+          ...(teethW ? [parts[index]!.teeth.length ? teethDrawing(page, parts[index]!.teeth) : ""] : []),
           ...(delivered ? [formatDentalDate(item.deliveryDate)] : []),
           String(item.units),
           rupees(item.rate),

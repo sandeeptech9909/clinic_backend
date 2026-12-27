@@ -211,7 +211,9 @@ export function registerDentalLabRoutes(app: AppInstance, service: DentalLabServ
   app.post("/dental-lab/invoices/:invoiceId/payments", { schema: { params: z.object({ invoiceId: id }), body: paymentBody } }, async (request) =>
     service.labRecordPayment(await me(request), request.params.invoiceId, request.body),
   );
-  app.delete("/dental-lab/invoices/:invoiceId", { schema: { params: z.object({ invoiceId: id }) } }, async (request) => service.removeInvoice(await me(request), request.params.invoiceId));
+  app.delete("/dental-lab/invoices/:invoiceId", { schema: { params: z.object({ invoiceId: id }), querystring: z.object({ payments: z.literal("delete").optional() }) } }, async (request) =>
+    service.removeInvoice(await me(request), request.params.invoiceId, request.query.payments === "delete"),
+  );
   app.post("/dental-lab/invoices/:invoiceId/cancel", { schema: { params: z.object({ invoiceId: id }) } }, async (request) => service.cancelInvoice(await me(request), request.params.invoiceId));
   app.get("/dental-lab/invoices/:invoiceId/pdf", { schema: { params: z.object({ invoiceId: id }) } }, async (request, reply) => {
     const { pdf, fileName } = await service.labInvoicePdf(await me(request), request.params.invoiceId);

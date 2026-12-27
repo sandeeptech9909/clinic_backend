@@ -14,6 +14,8 @@ export const itemBody = z.object({
   arch: z.enum(["upper", "lower", "both"]).nullable().optional(),
   shade: z.string().max(20).nullable().optional(),
   units: z.number().int().min(1).max(64).nullable().optional(),
+  /** In months. Not sent: the item's own from the price list. 0 or null: none. */
+  warrantyMonths: z.number().int().min(0).max(240).nullable().optional(),
 });
 
 export const caseBody = z.object({
@@ -28,6 +30,8 @@ export const caseBody = z.object({
   arch: z.enum(["upper", "lower", "both"]).nullable().optional(),
   shade: z.string().max(20).nullable().optional(),
   units: z.number().int().min(1).max(64).nullable().optional(),
+  /** In months. Not sent: the item's own from the price list. 0 or null: none. */
+  warrantyMonths: z.number().int().min(0).max(240).nullable().optional(),
   dueDate: isoDate.nullable().optional(),
   urgent: z.boolean().optional(),
   notes: z.string().max(600).nullable().optional(),
@@ -82,7 +86,7 @@ export const invoiceBody = z.object({
   gstRate: z.number().optional(),
   gstMode: z.enum(["intra", "inter"]).optional(),
   notes: z.string().max(400).nullable().optional(),
-  payment: z.object({ amount: z.number().positive().max(100_000_000).optional(), mode: z.enum(["cash", "upi", "bank", "cheque", "other"]) }).nullable().optional(),
+  payment: z.object({ amount: z.number().positive().max(100_000_000).optional(), date: isoDate.nullable().optional(), mode: z.enum(["cash", "upi", "bank", "cheque", "other"]) }).nullable().optional(),
   send: z.boolean().optional(),
 });
 
