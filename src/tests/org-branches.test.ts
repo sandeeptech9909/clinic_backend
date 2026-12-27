@@ -84,6 +84,38 @@ describe("Multi-branch same owner", () => {
     assert.equal(staff?.clinicId, primary.id);
   });
 
+  test("an owner who sees patients is the right doctor in each branch", async () => {
+    const { branches } = await org.listBranches(owner);
+    const primary = branches.find((row) => row.orgPrimary)!;
+    const side = branches.find((row) => !row.orgPrimary)!;
+    const doctors = createDoctorService({} as never);
+    const addSelf = async (branchId: string) => {
+      const session = (await org.switchBranch(owner, branchId)) as { doctorId: string | null };
+      owner = { ...owner, clinicId: branchId, doctorId: session.doctorId };
+      if (session.doctorId) return session.doctorId;
+      return (await doctors.create(owner, { name: "Dr. Owner", self: true, specialty: null, avgConsultMinutes: 10 })).id;
+    };
+    const here = await addSelf(side.id);
+    const main = await addSelf(primary.id);
+    assert.notEqual(here, main);
+    const week = (startTime: string, endTime: string) => [{ weekday: 2, startTime, endTime, maxTokens: 20 }];
+    // Now in the main clinic. No hours in the branch yet, so nothing runs into it.
+    assert.equal((await doctors.saveSchedule(owner, main, week("10:00", "18:00"))).otherBranch, null);
+    owner = await auth.requireStaff(`Bearer ${(await auth.login("owner@cityclinic.test", "owner12345")).token}`);
+    await org.switchBranch(owner, side.id);
+    owner = { ...owner, clinicId: side.id, doctorId: here };
+    assert.match(String((await doctors.saveSchedule(owner, here, week("17:00", "20:00"))).otherBranch), /^Tuesday: .* from 10:00 AM to 6:00 PM/);
+    assert.equal((await doctors.saveSchedule(owner, here, week("18:00", "20:00"))).otherBranch, null, "back to back is fine");
+    const inSide = (await org.switchBranch(owner, side.id)) as { doctorId: string | null };
+    assert.equal(inSide.doctorId, here);
+    const inMain = (await org.switchBranch({ ...owner, clinicId: side.id }, primary.id)) as { doctorId: string | null };
+    assert.equal(inMain.doctorId, main);
+    owner = { ...owner, clinicId: primary.id, doctorId: main };
+    // The seat tests below count the doctors that were there before.
+    await collection("doctors").deleteMany({ _id: { $in: [here, main] } } as never);
+    await collection("schedules").deleteMany({ doctorId: { $in: [here, main] } } as never);
+  });
+
   test("primary plan sync copies to sibling; downgrade freezes extra", async () => {
     const listed = await org.listBranches(owner);
     assert.ok(listed.branches.length >= 2);
@@ -159,5 +191,18 @@ describe("Multi-branch same owner", () => {
       org.createBranch(owner, { name: "Blocked", phone: phone() }),
       (err: { statusCode?: number }) => err.statusCode === 403 || err.statusCode === 409,
     );
+  });
+
+  test("a branch with booked patients cannot be archived until they are dealt with", async () => {
+    owner = { ...owner, clinicId };
+    const side = (await org.listBranches(owner)).branches.find((row) => !row.orgPrimary)!;
+    const booked = { _id: "side-visit", clinicId: side.id, doctorId: "branch-Dr. West A", visitDate: "2099-01-05", status: "booked", deletedAt: null };
+    await collection("appointments").insertOne(booked as never);
+    await assert.rejects(org.retireBranch(owner, side.id), /1 patient is still booked or waiting at City Clinic West/);
+    assert.ok(!(await findClinicById(side.id))?.deletedAt);
+    await collection("appointments").updateOne({ _id: "side-visit" } as never, { $set: { status: "cancelled" } });
+    await org.retireBranch(owner, side.id);
+    assert.equal((await org.listBranches(owner)).branches.length, 1);
+    assert.equal((await findStaffByEmail("owner@cityclinic.test"))?.clinicId, clinicId, "the owner's login stays with the main clinic");
   });
 });

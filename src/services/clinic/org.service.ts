@@ -1,6 +1,8 @@
 import { setClinicSeats } from "../../repositories/clinic.repository.ts";
 import { randomUUID } from "node:crypto";
-import { type StaffRecord, planLimitsFor } from "../../domain.ts";
+import { PLAN_LIMITS, type StaffRecord, planLimitsFor } from "../../domain.ts";
+import { getClinicToday } from "../../lib/dates.ts";
+import { countOpenAppointmentsForClinic } from "../../repositories/appointment.repository.ts";
 import { clinicOf } from "../../lib/access.ts";
 import { AppError } from "../../lib/errors.ts";
 import { assertActiveSubscription } from "../../lib/subscription.ts";
@@ -15,7 +17,7 @@ import {
   type ClinicRecord,
 } from "../../repositories/clinic.repository.ts";
 import { softDeleteClinic } from "../../repositories/clinic-lifecycle.repository.ts";
-import { setStaffClinicId } from "../../repositories/staff.repository.ts";
+import { findStaffById, setStaffClinicId } from "../../repositories/staff.repository.ts";
 import { uniqueSlug } from "./auth.service.ts";
 import { enforceOrgBranchCap } from "../../lib/org-branches.ts";
 import { writeAudit } from "../../repositories/audit.repository.ts";
@@ -78,7 +80,7 @@ export function createOrgService(options: {
       assertActiveSubscription(primary);
       const limits = planLimitsFor(primary);
       if (limits.maxBranches <= 1) {
-        throw new AppError(403, "Extra branches need Pro (up to 2) or Enterprise (up to 5).");
+        throw new AppError(403, `Extra branches need Pro (up to ${PLAN_LIMITS.pro.maxBranches}) or Enterprise (up to ${PLAN_LIMITS.enterprise.maxBranches}).`);
       }
       if (branches.length >= limits.maxBranches) {
         throw new AppError(
@@ -143,7 +145,7 @@ export function createOrgService(options: {
       // The owner's seats (bought and free) are shared: the new branch reads the same limits.
       await setClinicSeats(id, { extraSeats: primary.extraSeats, bonusSeats: primary.bonusSeats });
       await setStaffClinicId(staff.id, id);
-      const nextStaff = { ...staff, clinicId: id };
+      const nextStaff = (await findStaffById(staff.id)) ?? { ...staff, clinicId: id, doctorId: null };
       return {
         branch: {
           id,
@@ -169,7 +171,7 @@ export function createOrgService(options: {
       }
       if (target.deletedAt) throw new AppError(404, "Branch not found");
       await setStaffClinicId(staff.id, target.id);
-      const nextStaff = { ...staff, clinicId: target.id };
+      const nextStaff = (await findStaffById(staff.id)) ?? { ...staff, clinicId: target.id, doctorId: null };
       return options.sessionFor(nextStaff);
     },
 
@@ -229,6 +231,11 @@ export function createOrgService(options: {
       if (!target) throw new AppError(404, "That branch is not in your organisation.");
       if (target.orgPrimary || target.id === primary.id) {
         throw new AppError(409, "Archive a side branch, not the primary clinic. Contact ClinicTurn to close the whole practice.");
+      }
+      // Those patients would arrive at a closed door: the owner sees or cancels them first (a cancel tells them).
+      const openVisits = await countOpenAppointmentsForClinic(target.id, getClinicToday(target.timezone || "Asia/Kolkata"));
+      if (openVisits > 0) {
+        throw new AppError(409, `${openVisits} patient${openVisits === 1 ? " is" : "s are"} still booked or waiting at ${target.name}. See or cancel ${openVisits === 1 ? "that visit" : "those visits"} first, then archive.`);
       }
       if (staff.clinicId === target.id) {
         await setStaffClinicId(staff.id, primary.id);

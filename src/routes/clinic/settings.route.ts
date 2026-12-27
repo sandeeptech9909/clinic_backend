@@ -60,6 +60,30 @@ export function registerSettingsRoutes(app: AppInstance, controller: SettingsCon
     async (request) => controller.updateSettings(request.headers.authorization, request.body),
   );
 
+  app.post(
+    "/settings/hours-preview",
+    {
+      schema: {
+        body: z.object({ clinicWeeklyHours: clinicWeeklyHoursSchema.optional(), clinicHolidays: clinicHolidaysSchema.optional() }),
+        response: {
+          200: z.object({
+            visits: z.array(
+              z.object({
+                id: z.string(),
+                patientName: z.string(),
+                doctorName: z.string(),
+                visitDate: z.string(),
+                timeSlot: z.string().nullable(),
+                dayClosed: z.boolean(),
+              }),
+            ),
+          }),
+        },
+      },
+    },
+    async (request) => controller.previewHours(request.headers.authorization, request.body),
+  );
+
   // Optional: clinic's own Razorpay so online advances settle to their account (not ClinicTurn).
   app.put(
     "/settings/razorpay",

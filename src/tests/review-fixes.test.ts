@@ -8,7 +8,7 @@ import { findDoctor, listDoctors, replaceSchedules } from "../repositories/docto
 import { createAdminClinicService } from "../services/admin/admin-clinic.service.ts";
 import { createAuthService } from "../services/clinic/auth.service.ts";
 import { createBookingService } from "../services/clinic/booking.service.ts";
-import { newlyClosedDates, noticeNewlyClosedDays } from "../services/clinic/closure-notice.service.ts";
+import { newlyClosedDates, noticeNewlyClosedDays, previewHoursChange } from "../services/clinic/closure-notice.service.ts";
 import { createDoctorService } from "../services/clinic/doctor.service.ts";
 import { createQueueService } from "../services/clinic/queue.service.ts";
 import { createBotService } from "../services/whatsapp/bot.service.ts";
@@ -80,6 +80,21 @@ describe("patients are never left stranded", () => {
     assert.equal(result.told, 1);
     assert.equal(await leaveNoticeFor(id), 1);
     assert.deepEqual(newlyClosedDates(after, after, today), [], "a day already closed is not announced again");
+  });
+
+  test("before the hours change, the owner sees which booked visits it touches", async () => {
+    const day = addDays(today, 9);
+    const at = (timeSlot: string, name: string) =>
+      booking.book({ clinicId, doctorId: mehtaId, visitDate: day, name, phone: phone(), age: 30, source: "web", consent: true, timeSlot });
+    await at("9:00 AM - 9:15 AM", "Early Patient");
+    await at("11:00 AM - 11:15 AM", "Late Morning Patient");
+    const before = (await findClinicById(clinicId))!;
+    const names = async (holiday: object) =>
+      (await previewHoursChange(before, { ...before, clinicHolidays: [{ date: day, ...holiday }] } as typeof before))
+        .map((visit) => `${visit.patientName}:${visit.dayClosed}`);
+    assert.deepEqual(await names({ closed: false, shifts: [{ openTime: "10:00", closeTime: "13:00" }] }), ["Early Patient:false"]);
+    assert.deepEqual((await names({ closed: true })).sort(), ["Early Patient:true", "Late Morning Patient:true"]);
+    assert.deepEqual(await names({ closed: false, open24Hours: true }), []);
   });
 
   test("a doctor with booked visits cannot be taken off the roster", async () => {

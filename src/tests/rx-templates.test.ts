@@ -160,6 +160,27 @@ describe("prescription templates and repeat last Rx", () => {
     assert.equal(help.usualFollowUpDays, 5, "the follow-up this doctor gives most");
   });
 
+  test("a child's dose is never offered as the doctor's habit for an adult", async () => {
+    const syrup = { medicineName: "Syp. Child Paracetamol", dosage: "5 ml", duration: "3 Days", instruction: "SOS", days: 3 };
+    const tablet = { medicineName: "Tab. Adult Paracetamol", dosage: "1 Tab", duration: "3 Days", instruction: "1-1-1", days: 3 };
+    const visit = async (phone: string, age: number, medicines: object[]) => {
+      const id = await booking.book({ clinicId, doctorId: doctor.doctorId!, visitDate: addDays(today, 1), name: `Age ${phone.slice(-3)}`, phone, age, guardianName: age < 18 ? "Meena Shah" : null, source: "whatsapp", consent: true });
+      if (medicines.length) await savePrescription(id, { doctorId: doctor.doctorId!, doctorName: "Dr. Mehta", createdAt: new Date().toISOString(), diagnosis: "Seasonal flu", medicines } as never);
+      return id;
+    };
+    await visit("+919811177201", 5, [syrup]);
+    await visit("+919811177202", 5, [syrup]);
+    await visit("+919811177203", 40, [tablet]);
+    const adult = await rx.forVisit(doctor, await visit("+919811177204", 34, []));
+    const flu = adult.patterns.find((row) => row.diagnosis === "Seasonal flu");
+    assert.equal(flu?.count, 1);
+    assert.deepEqual(flu?.medicines.map((row) => row.medicineName), ["Tab. Adult Paracetamol"]);
+    assert.ok(!adult.frequent.some((row) => row.medicineName === "Syp. Child Paracetamol"));
+    // For a child the list still helps: the desk empties every dose there.
+    const child = await rx.forVisit(doctor, await visit("+919811177205", 6, []));
+    assert.ok(child.frequent.some((row) => row.medicineName === "Syp. Child Paracetamol"));
+  });
+
   test("a prescription keeps its group and the ready one it came from; an older desk does not clear them", async () => {
     const made = await rx.create(doctor, { ...fever, name: "Skin rash", group: "skin", fromReady: "ready-allergy" });
     assert.equal(made.group, "skin");

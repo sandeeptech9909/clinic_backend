@@ -100,6 +100,13 @@ export function timeToMinutes(value: string): number {
   return (hour ?? 0) * 60 + (minute ?? 0);
 }
 
+/** "10:30 AM" from minutes after midnight, the format time slots are saved in. */
+export function clockLabel(total: number): string {
+  const hours = Math.floor(total / 60) % 24;
+  const minutes = total % 60;
+  return `${hours % 12 || 12}:${String(minutes).padStart(2, "0")} ${hours < 12 ? "AM" : "PM"}`;
+}
+
 export function formatClinicDate(
   isoDate: string,
   dateFormat: ClinicDateFormat = "DD/MM/YYYY",

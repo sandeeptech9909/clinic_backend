@@ -10,7 +10,7 @@ import {
 } from "../../domain.ts";
 import { AppError } from "../../lib/errors.ts";
 import { assertActiveSubscription } from "../../lib/subscription.ts";
-import { addDays, ageFromBirthDate, formatClinicDate, getClinicTimeParts, getClinicToday, isValidIsoDate, timeToMinutes, weekdayOf } from "../../lib/dates.ts";
+import { addDays, ageFromBirthDate, clockLabel, formatClinicDate, getClinicTimeParts, getClinicToday, isValidIsoDate, timeToMinutes, weekdayOf } from "../../lib/dates.ts";
 import { namesLikelySame } from "../../lib/patient-name.ts";
 import { toE164 } from "../../lib/phone.ts";
 import { createTtlCache } from "../../lib/ttl-cache.ts";
@@ -101,6 +101,8 @@ export type BookingInput = {
    * The confirmation template would only repeat it, and cost a credit.
    */
   confirmInChat?: boolean;
+  /** "See now": the doctor is with the patient already, so hours, a closed day and the day's limit do not stop it. */
+  seeNow?: boolean;
   consent: boolean;
   timeSlot?: string | null;
   priority?: ApptPriority;
@@ -143,6 +145,7 @@ async function bookInside(notifications: NotificationService, input: BookingInpu
     throw new AppError(400, `Bookings open up to ${MAX_DAYS_AHEAD} days ahead. Check the date.`);
   }
 
+  const visitDay = formatClinicDate(input.visitDate, clinic.dateFormat, { monthStyle: "short" });
   // Desk walk-ins ignore clinic closed/holiday — only the doctor's leave + OPD hours matter.
   // Appointments / WhatsApp / self-book still respect clinic closed days.
   if (input.source !== "walkin") {
@@ -151,14 +154,14 @@ async function bookInside(notifications: NotificationService, input: BookingInpu
       const label = holiday.label?.trim();
       throw new AppError(
         400,
-        label ? `Clinic is closed on ${input.visitDate} (${label}).` : `Clinic is closed on ${input.visitDate}.`,
+        label ? `Clinic is closed on ${visitDay} (${label}).` : `Clinic is closed on ${visitDay}.`,
       );
     }
     // No holiday override → weekly closed day means every doctor is off.
     if (!holiday) {
       const weeklyDay = (clinic.clinicWeeklyHours ?? []).find((row) => row.weekday === weekdayOf(input.visitDate));
       if (weeklyDay?.closed) {
-        throw new AppError(400, `Clinic is closed on ${input.visitDate}. No doctor bookings that day.`);
+        throw new AppError(400, `Clinic is closed on ${visitDay}. No doctor bookings that day.`);
       }
     }
   }
@@ -212,17 +215,17 @@ async function bookInside(notifications: NotificationService, input: BookingInpu
   }
   const allSchedules = await listSchedules(doctor.id);
   const daySchedules = allSchedules.filter((row) => row.weekday === weekdayOf(input.visitDate));
-  if (daySchedules.length === 0) throw new AppError(400, "The doctor does not work that day");
+  if (daySchedules.length === 0 && !input.seeNow) throw new AppError(400, "The doctor does not work that day");
   if (await findLeave(doctor.id, input.visitDate)) throw new AppError(400, "The doctor is on leave that day");
   const activeCount = await countActive(doctor.id, input.visitDate);
   const totalMaxTokens = daySchedules.reduce((sum, s) => sum + s.maxTokens, 0);
-  if (activeCount >= totalMaxTokens) {
+  if (activeCount >= totalMaxTokens && !input.seeNow) {
     throw new AppError(409, "That day is full");
   }
 
   // Walk-in only during this doctor's OPD windows. After hours end, still allow while
   // waiting/serving tokens remain so the desk can finish the line (doctor stays effectively on).
-  if (input.source === "walkin") {
+  if (input.source === "walkin" && !input.seeNow) {
     const now = getClinicTimeParts(clinic.timezone || "Asia/Kolkata");
     if (input.visitDate === now.date) {
       const insideOpd = daySchedules.some(
@@ -262,8 +265,9 @@ async function bookInside(notifications: NotificationService, input: BookingInpu
     });
     if (!insideDoctorShift) {
       const windows = daySchedules
-        .map((row) => `${row.startTime}–${row.endTime}`)
-        .sort()
+        .map((row) => [timeToMinutes(row.startTime), timeToMinutes(row.endTime)] as const)
+        .sort((a, b) => a[0] - b[0])
+        .map(([open, close]) => `${clockLabel(open)} – ${clockLabel(close)}`)
         .join(", ");
       throw new AppError(
         400,
@@ -276,14 +280,14 @@ async function bookInside(notifications: NotificationService, input: BookingInpu
     if (input.source !== "walkin") {
       const clinicWindows = clinicOpenWindowsForDate(clinic, input.visitDate);
       if (clinicWindows === "closed") {
-        throw new AppError(400, `Clinic is closed on ${input.visitDate}.`);
+        throw new AppError(400, `Clinic is closed on ${visitDay}.`);
       }
       if (clinicWindows !== "open24" && clinicWindows.length > 0) {
         const insideClinic = clinicWindows.some(
           (window) => slotStart >= window.open && slotEnd <= window.close,
         );
         if (!insideClinic) {
-          const label = clinicWindows.map((window) => `${minutesToHhmm(window.open)}–${minutesToHhmm(window.close)}`).join(", ");
+          const label = clinicWindows.map((window) => `${clockLabel(window.open)} – ${clockLabel(window.close)}`).join(", ");
           throw new AppError(400, `That time is outside clinic hours (${label}).`);
         }
       }
@@ -388,11 +392,12 @@ async function bookInside(notifications: NotificationService, input: BookingInpu
     await updateStatus(appointmentId, "arrived", { arrivedAt: new Date().toISOString() }, "booked");
   }
   // Re-check after insert so concurrent bookings inside a transaction cannot both overfill the day.
-  if ((await countActive(doctor.id, input.visitDate)) > totalMaxTokens) {
+  if (!input.seeNow && (await countActive(doctor.id, input.visitDate)) > totalMaxTokens) {
     throw new AppError(409, "That day is full");
   }
   await queueTurnAlerts(notifications, input.clinicId, doctor.id, input.visitDate);
-  if (!input.confirmInChat && !input.noWhatsApp) await queueConfirmation(notifications, input.clinicId, appointmentId);
+  // Seen now: there is no line to follow, so no queue number either.
+  if (!input.confirmInChat && !input.noWhatsApp && !input.seeNow) await queueConfirmation(notifications, input.clinicId, appointmentId);
   // Walk-in already lands on the doctor desktop / queue — no inbox noise for desk tokens.
   if (input.source !== "walkin") {
     const { pushClinicInbox } = await import("../inbox.notify.ts");
@@ -1065,12 +1070,6 @@ export async function describeDay(clinicId: string, doctorId: string, visitDate:
   return { doctor, delay, paused, rows, serving, clock };
 }
 
-function minutesToHhmm(total: number): string {
-  const hours = Math.floor(total / 60) % 24;
-  const mins = total % 60;
-  return `${String(hours).padStart(2, "0")}:${String(mins).padStart(2, "0")}`;
-}
-
 /** Weekly or holiday open windows for a date. `open24` skips clinic-hour slot checks. */
 export function clinicOpenWindowsForDate(
   clinic: NonNullable<Awaited<ReturnType<typeof findClinicById>>>,
@@ -1104,13 +1103,6 @@ export function clinicOpenWindowsForDate(
   return shifts
     .map((shift) => ({ open: timeToMinutes(shift.openTime), close: timeToMinutes(shift.closeTime) }))
     .filter((row) => row.close > row.open);
-}
-
-/** "10:30 AM" from minutes after midnight, the format time slots are saved in. */
-function clockLabel(total: number) {
-  const hours = Math.floor(total / 60) % 24;
-  const minutes = total % 60;
-  return `${hours % 12 || 12}:${String(minutes).padStart(2, "0")} ${hours < 12 ? "AM" : "PM"}`;
 }
 
 function parseTimeMinutes(str: string): number | null {

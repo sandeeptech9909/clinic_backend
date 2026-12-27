@@ -79,6 +79,7 @@ export function createVisitOps(ctx: QueueContext) {
         birthDate: input.birthDate ?? null,
         source: input.timeSlot ? "web" : "walkin",
         timeSlot: input.timeSlot ?? null,
+        seeNow: input.seeNow === true,
         // The desk registers the walk-in either way; the switch decides only WhatsApp messages.
         consent: true,
         noWhatsApp: input.consent === false,

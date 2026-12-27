@@ -2,7 +2,7 @@ import type { ClinicRecord } from "../../repositories/clinic.repository.ts";
 import { addDays, formatClinicDate, getClinicToday } from "../../lib/dates.ts";
 import { listClinicBookedOnDates } from "../../repositories/appointment.repository.ts";
 import type { NotificationService } from "../whatsapp/notification.service.ts";
-import { clinicOpenWindowsForDate } from "./booking.service.ts";
+import { clinicOpenWindowsForDate, parseSlotRange } from "./booking.service.ts";
 import { pushClinicInbox } from "./inbox-notify.service.ts";
 
 /** How far ahead a newly closed day is looked for. Bookings further out are rare. */
@@ -18,6 +18,36 @@ export function newlyClosedDates(before: ClinicRecord, after: ClinicRecord, toda
     }
   }
   return dates;
+}
+
+/** Whether a booked time fits the clinic's open windows on its day. A visit without a time always fits an open day. */
+function fitsHours(clinic: ClinicRecord, visitDate: string, timeSlot: string | null | undefined) {
+  const windows = clinicOpenWindowsForDate(clinic, visitDate);
+  if (windows === "closed") return false;
+  const range = timeSlot ? parseSlotRange(timeSlot) : null;
+  if (windows === "open24" || windows.length === 0 || !range) return true;
+  return windows.some((window) => range[0] >= window.open && range[1] <= window.close);
+}
+
+/**
+ * What new hours or holidays would do to visits already booked, asked before the owner saves.
+ * On a closed day the patients get a WhatsApp notice; a time outside shorter hours is the desk's to move.
+ */
+export async function previewHoursChange(before: ClinicRecord, after: ClinicRecord) {
+  const today = getClinicToday(after.timezone || "Asia/Kolkata");
+  const dates = Array.from({ length: LOOK_AHEAD_DAYS + 1 }, (_, offset) => addDays(today, offset));
+  const closed = new Set(newlyClosedDates(before, after, today));
+  const visits = (await listClinicBookedOnDates(after.id, dates)).filter(
+    (visit) => fitsHours(before, visit.visitDate, visit.timeSlot) && !fitsHours(after, visit.visitDate, visit.timeSlot),
+  );
+  return visits.map((visit) => ({
+    id: visit.id,
+    patientName: visit.patientName,
+    doctorName: visit.doctorName,
+    visitDate: visit.visitDate,
+    timeSlot: visit.timeSlot ?? null,
+    dayClosed: closed.has(visit.visitDate),
+  }));
 }
 
 /**
@@ -46,7 +76,7 @@ export async function noticeNewlyClosedDays(notifications: NotificationService, 
       clinicId: after.id,
       type: "leave",
       title: "Clinic closed on a booked day",
-      body: `${booked.length} booked patient${booked.length === 1 ? "" : "s"} on ${days.join(", ")} were asked on WhatsApp to pick another day.`,
+      body: `${booked.length} booked patient${booked.length === 1 ? "" : "s"} on ${days.map((day) => formatClinicDate(day, after.dateFormat, { monthStyle: "short" })).join(", ")} were asked on WhatsApp to pick another day.`,
       href: "/app/appointments",
     });
   }

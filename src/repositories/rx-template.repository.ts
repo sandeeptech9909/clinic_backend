@@ -1,3 +1,4 @@
+import { ageFromBirthDate } from "../lib/dates.ts";
 import { collection, mongoOptions } from "../db/database.ts";
 import type { DigitalRx, PrescriptionItem } from "../domain.ts";
 
@@ -119,16 +120,34 @@ export async function lastPrescriptionBefore(clinicId: string, patientId: string
   return row?.digitalRx ? { appointmentId: row._id, visitDate: row.visitDate, doctorName: row.digitalRx.doctorName ?? row.doctorName ?? null, rx: row.digitalRx } : null;
 }
 
-/** The medicines this doctor prescribes most, from their recent prescriptions. */
-export async function frequentMedicines(clinicId: string, doctorId: string, limit = 12) {
-  const rows = await collection<VisitRxDoc>("appointments")
+/** Below this age a dose goes by weight (the desk's ready prescriptions use the same age). */
+const CHILD_AGE = 12;
+
+export const isChildAge = (age: number | null | undefined) => age != null && age < CHILD_AGE;
+
+/** Only adults' prescriptions: a dose written for a child must never be offered for an adult. */
+async function adultsOnly(clinicId: string, rows: VisitRxDoc[]) {
+  const patients = await collection<{ _id: string; clinicId: string; age?: number | null; birthDate?: string | null }>("patients")
+    .find({ clinicId, _id: { $in: [...new Set(rows.map((row) => row.patientId))] } } as never, { projection: { age: 1, birthDate: 1 }, ...mongoOptions() })
+    .toArray();
+  const byId = new Map(patients.map((row) => [row._id, row]));
+  return rows.filter((row) => {
+    const patient = byId.get(row.patientId);
+    return !isChildAge(ageFromBirthDate(patient?.birthDate ?? null, row.visitDate) ?? patient?.age);
+  });
+}
+
+/** The medicines this doctor prescribes most, from their recent prescriptions. For a child the desk leaves every dose empty. */
+export async function frequentMedicines(clinicId: string, doctorId: string, forChild: boolean, limit = 12) {
+  const found = await collection<VisitRxDoc>("appointments")
     .find({ clinicId, doctorId, "digitalRx.medicines.0": { $exists: true } } as never, {
-      projection: { "digitalRx.medicines": 1 },
+      projection: { patientId: 1, visitDate: 1, "digitalRx.medicines": 1 },
       sort: { visitDate: -1 },
       limit: 300,
       ...mongoOptions(),
     })
     .toArray();
+  const rows = forChild ? found : await adultsOnly(clinicId, found);
   const counts = new Map<string, { item: PrescriptionItem; count: number }>();
   for (const row of rows) {
     for (const item of row.digitalRx?.medicines ?? []) {
@@ -166,18 +185,19 @@ const mode = <T>(values: T[]) => {
 };
 
 /**
- * What this doctor usually writes for each diagnosis, from their recent prescriptions: the medicines
+ * What this doctor usually writes for each diagnosis, from their recent prescriptions for adults: the medicines
  * in at least half of them (the latest way each was written), the advice and the follow-up they give most.
  */
 export async function doctorRxPatterns(clinicId: string, doctorId: string, excludeAppointmentId: string, limit = 40) {
-  const rows = await collection<VisitRxDoc>("appointments")
+  const found = await collection<VisitRxDoc>("appointments")
     .find({ clinicId, doctorId, _id: { $ne: excludeAppointmentId }, "digitalRx.diagnosis": { $nin: [null, ""] }, deletedAt: null } as never, {
-      projection: { visitDate: 1, digitalRx: 1 },
+      projection: { patientId: 1, visitDate: 1, digitalRx: 1 },
       sort: { visitDate: -1 },
       limit: 400,
       ...mongoOptions(),
     })
     .toArray();
+  const rows = await adultsOnly(clinicId, found);
   const groups = new Map<string, { label: string; rxs: DigitalRx[] }>();
   for (const row of rows) {
     const rx = row.digitalRx;

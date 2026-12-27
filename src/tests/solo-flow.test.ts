@@ -83,6 +83,19 @@ describe("solo doctor: one login, the line runs itself", () => {
     assert.equal((await findAppointment(clinicId, result.id))?.status, "in_consultation");
   });
 
+  test("See now works on a closed day and after hours, and sends no queue number; the line still waits for OPD", async () => {
+    const hours = [0, 1, 2, 3, 4, 5, 6].map((weekday) => ({ weekday, startTime: "00:00", endTime: "23:59", maxTokens: 100 }));
+    const open = await collection("appointments").findOne({ clinicId, status: "in_consultation" } as never);
+    await queue.setStatus(await owner(), String(open!._id), "done");
+    await replaceSchedules(selfId, hours.filter((row) => row.weekday !== new Date(`${today}T00:00:00Z`).getUTCDay()));
+    const patient = { doctorId: selfId, name: "Sunday Patient", phone: "9844400009", age: 50, consent: true };
+    await assert.rejects(queue.walkIn(await owner(), patient), /does not work that day/);
+    const seen = await queue.walkIn(await owner(), { ...patient, seeNow: true });
+    assert.equal(seen.status, "in_consultation");
+    assert.equal(await collection("messages").countDocuments({ appointmentId: seen.id, template: "walkin_token" } as never), 0);
+    await replaceSchedules(selfId, hours);
+  });
+
   test("See now while someone is in the room is refused, and nothing is saved", async () => {
     const before = await collection("appointments").countDocuments({ clinicId } as never);
     await assert.rejects(

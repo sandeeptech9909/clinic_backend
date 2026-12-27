@@ -465,6 +465,14 @@ export async function countOpenAppointmentsForDoctor(doctorId: string) {
   );
 }
 
+/** Visits from today on that are booked or waiting, for a whole clinic. */
+export async function countOpenAppointmentsForClinic(clinicId: string, fromDate: string) {
+  return collection<AppointmentDoc>("appointments").countDocuments(
+    { clinicId, visitDate: { $gte: fromDate }, status: { $in: ACTIVE_STATUSES }, deletedAt: null },
+    mongoOptions(),
+  );
+}
+
 /** Lifetime completed consultations (`done`) per doctor — not day-scoped. */
 export async function countCompletedByDoctorIds(doctorIds: string[]) {
   const counts = new Map<string, number>();

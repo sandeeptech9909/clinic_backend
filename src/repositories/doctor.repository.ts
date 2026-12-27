@@ -120,6 +120,12 @@ export async function listDoctors(clinicId: string, options?: { includeArchived?
   return rows.map(mapDoctor);
 }
 
+/** The same person as a doctor, in every branch they work at. */
+export async function listDoctorsOfStaff(staffId: string): Promise<DoctorRecord[]> {
+  const rows = await collection<DoctorDoc>("doctors").find({ staffId, deletedAt: null }, mongoOptions()).toArray();
+  return rows.map(mapDoctor);
+}
+
 export async function listAllDoctors(options?: { includeArchived?: boolean }): Promise<DoctorRecord[]> {
   const rows = await collection<DoctorDoc>("doctors")
     .find(options?.includeArchived ? {} : { deletedAt: null }, mongoOptions())

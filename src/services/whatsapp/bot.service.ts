@@ -371,7 +371,7 @@ async function replyFor(booking: BookingService, clinic: ClinicRecord, phone: st
   if (keyword === "fees") return withActions(lang, await feesReply(clinic, lang), ["book", "location"]);
   if ((keyword === "rate_great" || keyword === "rate_good" || keyword === "rate_bad") && (await findPatientsByPhone(clinic.id, phone)).length > 0) {
     const label = keyword === "rate_great" ? "Excellent" : keyword === "rate_good" ? "Good" : "Not happy";
-    return ratingReply(clinic, phone, keyword === "rate_great" ? 5 : keyword === "rate_good" ? 4 : 2, label, lang);
+    return ratingReply(clinic, phone, keyword === "rate_great" ? 5 : keyword === "rate_good" ? 4 : 2, label);
   }
 
   const conversation = await freshConversation(clinic.id, phone);
@@ -472,7 +472,7 @@ async function replyFor(booking: BookingService, clinic: ClinicRecord, phone: st
 
   // Conversations saved before day choices were numbered.
   if (state === "CHANGE_DAY") return changeReply(booking, clinic, phone, lang);
-  if (state === "CANCEL_PICK") return cancelPick(booking, clinic, phone, text, context, lang);
+  if (state === "CANCEL_PICK") return cancelPick(clinic, phone, text, context, lang);
   if (state === "CANCEL_CONFIRM") return cancelConfirmAnswer(booking, clinic, phone, text, context, lang);
   if (state === "CHANGE_PICK") return changePick(booking, clinic, phone, text, context, lang);
   if (state === "ROW_PICK") return rowPick(booking, clinic, phone, text, context, lang);
@@ -662,7 +662,7 @@ async function faqFor(
   if (/^[1-5*⭐]/.test(trimmed) && (await findPatientsByPhone(clinic.id, phone)).length === 0) return undefined;
   if (/^([1-5]|\*{1,5}|⭐{1,5}|[1-5]\s*stars?)$/i.test(trimmed)) {
     const stars = /^[1-5]/.test(trimmed) ? Number(trimmed[0]) : [...trimmed].filter((char) => char === "*" || char === "⭐").length;
-    return ratingReply(clinic, phone, stars, trimmed, lang);
+    return ratingReply(clinic, phone, stars, trimmed);
   }
   return undefined;
 }
@@ -671,7 +671,7 @@ async function faqFor(
  * Saves the rating against the patient's latest visit. A happy patient is asked for a public review;
  * an unhappy one is asked what went wrong, and that reaches the clinic team privately.
  */
-async function ratingReply(clinic: ClinicRecord, phone: string, stars: number, rating: string, lang: BotLanguage): Promise<BotReply> {
+async function ratingReply(clinic: ClinicRecord, phone: string, stars: number, rating: string): Promise<BotReply> {
   const saved = await recordFeedback({ clinicId: clinic.id, phoneE164: phone, rating: stars, today: getClinicToday(clinic.timezone) });
   if (stars >= 4) {
     const reviewUrl = planLimitsFor(clinic).allowGoogleReview ? clinic.googleReviewUrl : null;
@@ -1296,7 +1296,6 @@ async function cancelVisitById(booking: BookingService, clinic: ClinicRecord, ph
 }
 
 async function cancelPick(
-  booking: BookingService,
   clinic: ClinicRecord,
   phone: string,
   text: string,

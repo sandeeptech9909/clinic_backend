@@ -22,10 +22,13 @@ type StaffDoc = {
   profile?: StaffProfile | null;
 };
 
-type DoctorLink = { _id: string; staffId: string | null };
+type DoctorLink = { _id: string; staffId: string | null; clinicId: string };
 
 async function mapStaff(row: StaffDoc): Promise<StaffRecord> {
-  const doctor = await collection<DoctorLink>("doctors").findOne({ staffId: row._id, deletedAt: null }, mongoOptions());
+  // An owner can see patients in more than one branch: the doctor is the one of the branch they are in.
+  const doctor = row.clinicId
+    ? await collection<DoctorLink>("doctors").findOne({ staffId: row._id, clinicId: row.clinicId, deletedAt: null }, mongoOptions())
+    : null;
   return {
     id: row._id,
     clinicId: row.clinicId,

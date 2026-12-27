@@ -17,6 +17,7 @@ import {
   findRxTemplate,
   findRxTemplateByName,
   frequentMedicines,
+  isChildAge,
   insertRxTemplate,
   lastPrescriptionBefore,
   listHiddenReady,
@@ -189,7 +190,7 @@ export function createRxTemplateService() {
       const clinicId = clinicOf(staff);
       const [last, frequent, patterns, followUpDays, earlier] = await Promise.all([
         lastPrescriptionBefore(clinicId, visit.patientId, visit.id, visit.visitDate),
-        frequentMedicines(clinicId, visit.doctorId),
+        frequentMedicines(clinicId, visit.doctorId, isChildAge(visit.patientAge)),
         doctorRxPatterns(clinicId, visit.doctorId, visit.id),
         usualFollowUpDays(clinicId, visit.doctorId),
         earlierPrescriptions(clinicId, visit.patientId, visit.id, visit.visitDate),

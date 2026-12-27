@@ -1,5 +1,8 @@
 import type { StaffRecord } from "../../domain.ts";
 import { findClinicById, type ClinicRecord } from "../../repositories/clinic.repository.ts";
+import { clinicOf } from "../../lib/access.ts";
+import { AppError } from "../../lib/errors.ts";
+import { previewHoursChange } from "../../services/clinic/closure-notice.service.ts";
 import type { createAuthService } from "../../services/clinic/auth.service.ts";
 import {
   connectClinicRazorpay,
@@ -91,6 +94,17 @@ export function createSettingsController(auth: AuthService, actor: ActorFn, onHo
         }
       }
       return saved;
+    },
+    /** Booked visits the new hours or holidays would leave without an open clinic. Changes nothing. */
+    previewHours: async (
+      header: string | undefined,
+      body: Pick<Partial<ClinicRecord>, "clinicWeeklyHours" | "clinicHolidays">,
+    ) => {
+      const staff = await actor(header);
+      if (staff.role !== "owner") throw new AppError(403, "Only the owner can change clinic settings");
+      const before = await findClinicById(clinicOf(staff));
+      if (!before) throw new AppError(404, "Clinic not found");
+      return { visits: await previewHoursChange(before, { ...before, ...body }) };
     },
     connectRazorpay: async (
       header: string | undefined,

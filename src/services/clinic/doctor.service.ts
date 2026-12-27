@@ -6,7 +6,7 @@ import { clinicOf } from "../../lib/access.ts";
 import { forgetCachedLogins } from "../../lib/login-cache.ts";
 import { AppError } from "../../lib/errors.ts";
 import { hashPassword, temporaryPassword } from "../../lib/password.ts";
-import { formatClinicDate, getClinicToday, isValidIsoDate, overlappingShiftDay, timeToMinutes, weekdayOf } from "../../lib/dates.ts";
+import { clockLabel, formatClinicDate, getClinicToday, isValidIsoDate, overlappingShiftDay, timeToMinutes, weekdayOf } from "../../lib/dates.ts";
 import { slotStartMinutes } from "./booking.service.ts";
 import { applyPlanCompliance } from "../../lib/plan-compliance.ts";
 import { toE164 } from "../../lib/phone.ts";
@@ -19,6 +19,7 @@ import {
   insertLeave,
   deleteLeave,
   listDoctors,
+  listDoctorsOfStaff,
   listLeaves,
   listSchedules,
   replaceSchedules,
@@ -41,6 +42,26 @@ import type { NotificationService } from "../whatsapp/notification.service.ts";
 
 /** Most days one leave request can mark: about two months. */
 export const MAX_LEAVE_DAYS = 60;
+
+/**
+ * One person cannot sit in two branches at once: an owner who sees patients in both is told when the
+ * hours just saved run into their hours elsewhere. Told, not refused, since they may be mid-change.
+ */
+async function otherBranchClash(doctorId: string, staffId: string | null, rows: Array<{ weekday: number; startTime: string; endTime: string }>) {
+  if (!staffId) return null;
+  const days = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+  for (const other of await listDoctorsOfStaff(staffId)) {
+    if (other.id === doctorId || !other.isActive) continue;
+    const clash = (await listSchedules(other.id)).find((there) =>
+      rows.some((here) => here.weekday === there.weekday && here.startTime < there.endTime && there.startTime < here.endTime),
+    );
+    if (!clash) continue;
+    const branch = await findClinicById(other.clinicId);
+    if (!branch || branch.deletedAt || branch.orgFrozen) continue;
+    return `${days[clash.weekday]}: ${other.name} is also at ${branch.name} from ${clockLabel(timeToMinutes(clash.startTime))} to ${clockLabel(timeToMinutes(clash.endTime))}. Patients could book both places at the same time.`;
+  }
+  return null;
+}
 
 export function createDoctorService(notifications: NotificationService) {
   return {
@@ -348,7 +369,7 @@ export function createDoctorService(notifications: NotificationService) {
               return start >= open && end <= close;
             });
             if (!inside) {
-              const label = windows.map((shift) => `${shift.openTime}–${shift.closeTime}`).join(", ");
+              const label = windows.map((shift) => `${clockLabel(timeToMinutes(shift.openTime))} – ${clockLabel(timeToMinutes(shift.closeTime))}`).join(", ");
               throw new AppError(
                 400,
                 `${dayLabel[row.weekday]}: doctor hours must stay inside clinic hours (${label}).`,
@@ -408,7 +429,7 @@ export function createDoctorService(notifications: NotificationService) {
         const { pushClinicInbox } = await import("../inbox.notify.ts");
         const names = offHours
           .slice(0, 5)
-          .map((visit) => `${visit.patientName} (${visit.visitDate}, ${visit.timeSlot})`)
+          .map((visit) => `${visit.patientName} (${formatClinicDate(visit.visitDate, clinic?.dateFormat, { monthStyle: "short" })}, ${visit.timeSlot})`)
           .join(", ");
         await pushClinicInbox({
           clinicId,
@@ -418,7 +439,12 @@ export function createDoctorService(notifications: NotificationService) {
           href: "/app/appointments",
         });
       }
-      return { ok: true as const, patientsTold: stranded.length, outsideHours: offHours.length };
+      return {
+        ok: true as const,
+        patientsTold: stranded.length,
+        outsideHours: offHours.length,
+        otherBranch: await otherBranchClash(doctorId, doctor?.staffId ?? null, rows),
+      };
     },
 
     /** The doctor goes on or off duty. Off duty, patients cannot book them; visits already booked stay. */

@@ -144,7 +144,9 @@ export function registerDoctorRoutes(app: AppInstance, controller: DoctorControl
             )
             .max(50),
         }),
-        response: { 200: okResponseSchema },
+        response: {
+          200: okResponseSchema.extend({ patientsTold: z.number(), outsideHours: z.number(), otherBranch: z.string().nullable() }),
+        },
       },
     },
     async (request) => controller.saveSchedule(request.headers.authorization, request.params.doctorId, request.body.rows),

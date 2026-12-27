@@ -137,7 +137,7 @@ export function createAuthService(secret: string) {
           const recoveredId = await recoverOwnerClinicId(staff.clinicId);
           if (recoveredId && recoveredId !== staff.clinicId) {
             await setStaffClinicId(staff.id, recoveredId);
-            staff = { ...staff, clinicId: recoveredId };
+            staff = (await findStaffById(staff.id)) ?? { ...staff, clinicId: recoveredId, doctorId: null };
             clinic = await findClinicById(recoveredId);
           }
         }
@@ -205,7 +205,7 @@ export function createAuthService(secret: string) {
           const recoveredId = await recoverOwnerClinicId(staff.clinicId);
           if (recoveredId && recoveredId !== staff.clinicId) {
             await setStaffClinicId(staff.id, recoveredId);
-            staff = { ...staff, clinicId: recoveredId };
+            staff = (await findStaffById(staff.id)) ?? { ...staff, clinicId: recoveredId, doctorId: null };
             clinic = await findClinicById(recoveredId);
           }
         }
