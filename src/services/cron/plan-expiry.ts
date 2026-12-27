@@ -100,6 +100,8 @@ async function sendNotices(
 }
 
 function noticeDay(clinic: ClinicRecord, now: Date): 1 | 2 | null {
+  // A suspended account is not asked to pay.
+  if (clinic.status && clinic.status !== "active") return null;
   const days = daysUntilTrialEnd(clinic, now);
   if (days !== 1 && days !== 2) return null;
   if (days === 2 && clinic.expiryMail?.d2) return null;

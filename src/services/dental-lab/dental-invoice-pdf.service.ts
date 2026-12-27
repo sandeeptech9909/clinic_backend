@@ -57,6 +57,10 @@ export const labDetailLines = (style: DentalInvoiceStyle | undefined) => (style?
 /** The sign-in email prints until the lab gives an email of its own. */
 export const labEmail = (style: DentalInvoiceStyle | undefined, ownerEmail: string | null) => style?.details?.find(isEmail)?.value ?? ownerEmail;
 
+/** Bank details are lines; the desk's own boxes save "Label: value", which prints in two columns. */
+const BANK_LINE = /^(Account name|Account no\.|IFSC|Bank): (.+)$/;
+const BANK_LABEL_W = 74;
+
 export function formatDentalDate(iso: string | null) {
   if (!iso) return "-";
   const [y, m, d] = iso.slice(0, 10).split("-").map(Number);
@@ -381,8 +385,24 @@ export function renderDentalInvoicePdf(input: {
 
   // How to pay by bank and the note, side by side when both are there.
   const extras = ([["Bank transfer", style.bankDetails], ["Note", invoice.notes]] as const).filter((row): row is readonly ["Bank transfer" | "Note", string] => Boolean(row[1]));
+  // Draws one of them, or only measures it.
+  const extraBody = (name: string, body: string, x: number, at: number, width: number, draw: boolean) => {
+    if (name !== "Bank transfer") {
+      if (draw) text(body, x, at, { size: 9.5, width });
+      return page.heightOf(body, 9.5, width);
+    }
+    let height = 0;
+    for (const line of body.split("\n")) {
+      const [, label, value] = BANK_LINE.exec(line) ?? [];
+      const indent = label ? BANK_LABEL_W : 0;
+      if (draw && label) text(label, x, at + height, { size: 9.5, color: MUTED });
+      if (draw) text(value ?? line, x + indent, at + height, { size: 9.5, bold: Boolean(label), width: width - indent });
+      height += page.heightOf(value ?? line, 9.5, width - indent, Boolean(label));
+    }
+    return height;
+  };
   const eachW = (inner - 24 * (extras.length - 1)) / Math.max(1, extras.length);
-  const extrasH = extras.length ? 13 + Math.max(...extras.map(([, body]) => page.heightOf(body, 9.5, eachW))) + 12 : 0;
+  const extrasH = extras.length ? 13 + Math.max(...extras.map(([name, body]) => extraBody(name, body, 0, 0, eachW, false))) + 12 : 0;
 
   // The foot: terms and signature, then how to reach the lab.
   const reach = [
@@ -462,7 +482,7 @@ export function renderDentalInvoicePdf(input: {
     extras.forEach(([name, body], at) => {
       const x = M + at * (eachW + 24);
       page.label(name, x, page.y, eachW);
-      text(body, x, page.y + 13, { size: 9.5, width: eachW });
+      extraBody(name, body, x, page.y + 13, eachW, true);
     });
     page.y += extrasH;
   }

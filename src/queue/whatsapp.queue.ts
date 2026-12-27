@@ -60,6 +60,16 @@ export function createWhatsAppQueue(redisUrl: string) {
         "whatsapp enqueue",
       );
     },
+    /**
+     * Takes these messages' jobs out of Redis (the account or visit they were for is gone). A job
+     * being sent this moment cannot be taken out; it finds its message stopped and ends by itself.
+     */
+    async remove(messageIds: string[]) {
+      for (let start = 0; start < messageIds.length; start += 100) {
+        const batch = messageIds.slice(start, start + 100);
+        await withTimeout(Promise.all(batch.map((id) => queue.remove(id))), ENQUEUE_TIMEOUT_MS, "whatsapp job removal");
+      }
+    },
     async close() {
       await closeQuietly(queue.close(), connection);
     },

@@ -26,6 +26,7 @@ export function createVisitChangeService(booking: BookingService, notifications:
     if (!key) throw new AppError(410, "This link has expired. Send CHANGE on WhatsApp to get a new one.");
     const clinic = await findClinicById(key.clinicId);
     if (!clinic || clinic.deletedAt) throw new AppError(404, "We could not find this clinic.");
+    if (clinic.status && clinic.status !== "active") throw new AppError(403, "This clinic is not taking changes online right now. Please call the clinic.");
     let visit: AppointmentRecord | undefined = await findAppointment(clinic.id, key.appointmentId);
     for (let hop = 0; visit?.rescheduledToDate && hop < 6; hop += 1) {
       const next: { _id: string } | null = await collection<{ _id: string }>("appointments").findOne(

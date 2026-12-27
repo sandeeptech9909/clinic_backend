@@ -26,6 +26,7 @@ import { createQueueService } from "./services/queue.service.ts";
 import { createWhatsAppProvider } from "./whatsapp/create-provider.ts";
 import { createStorageService } from "./services/storage/r2-storage.service.ts";
 import { setClinicFileRemover } from "./repositories/clinic-lifecycle.repository.ts";
+import { setMessageJobRemover } from "./repositories/stop-work.repository.ts";
 import { ensureLocalRedis, stopLocalRedis } from "./infra/ensure-infra.ts";
 import { closeRateLimitRedis, configureRateLimitRedis } from "./lib/rate-limit.ts";
 import { promoteSessionCookie } from "./lib/session-cookie.ts";
@@ -246,6 +247,8 @@ export async function buildApp(env: Env) {
   const bot = createBotService(booking, notifications);
   // A permanent clinic delete also removes its stored files (logo, banner, photos).
   setClinicFileRemover((clinicId) => storage.deleteClinicFiles(clinicId));
+  // Closing or deleting an account also takes its waiting messages out of Redis.
+  setMessageJobRemover((ids) => jobs.remove(ids));
 
   const cron = createCronService(notifications, { redisUrl: env.REDIS_URL, sessionSecret: env.SESSION_SECRET, apiPublicUrl: env.API_PUBLIC_URL });
   // Reminders only go out if something runs them. Repeat runs are safe: a reminder that is already

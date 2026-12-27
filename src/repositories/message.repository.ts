@@ -55,7 +55,7 @@ const DELIVERY_RANK: Record<string, number> = {
   undelivered: 4,
 };
 
-type MessageDoc = {
+export type MessageDoc = {
   _id: string;
   clinicId: string;
   appointmentId: string | null;

@@ -35,7 +35,7 @@ export async function sendSetupReminders(now = new Date(), send?: typeof sendSet
   const loginUrl = `${(process.env.CLINIC_APP_URL || "http://localhost:3002").replace(/\/$/, "")}/login`;
   let sent = 0;
   for (const clinic of await listClinics()) {
-    if (clinic.deletedAt || !clinic.createdAt) continue;
+    if (clinic.deletedAt || !clinic.createdAt || (clinic.status && clinic.status !== "active")) continue;
     // A dental lab is set up by ClinicTurn admin; it has no doctors or hours to finish.
     if (clinic.kind === "dental_lab") continue;
     const age = now.getTime() - new Date(clinic.createdAt).getTime();

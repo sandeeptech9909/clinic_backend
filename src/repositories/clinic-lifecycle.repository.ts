@@ -3,6 +3,7 @@ import { forgetCachedLogins } from "../lib/login-cache.ts";
 import { AppError } from "../lib/errors.ts";
 import { forgetClinic } from "../lib/sync-cache.ts";
 import type { ClinicStatus } from "../domain.ts";
+import { dropMessageJobs, stopClinicWork, stopEmailRetries, stopWaitingMessages, waitingMessageIds } from "./stop-work.repository.ts";
 
 function db(name: string) {
   return collection(name) as any;
@@ -14,7 +15,7 @@ function notDeleted() {
   return { deletedAt: null };
 }
 
-/** Pause doctors and sign every clinic login out when a clinic leaves Active. Turning Active again restores only the doctors this pause stopped. */
+/** Pause doctors, sign every clinic login out and stop what was waiting to be sent when a clinic leaves Active. Turning Active again restores only the doctors this pause stopped. */
 export async function applyClinicAccessHold(clinicId: string, next: ClinicStatus, previous: ClinicStatus) {
   if (next === "active" && previous !== "active") {
     await db("doctors").updateMany(
@@ -32,6 +33,7 @@ export async function applyClinicAccessHold(clinicId: string, next: ClinicStatus
     );
     forgetCachedLogins();
     await db("staff").updateMany({ clinicId }, { $inc: { tokenVersion: 1 } }, mongoOptions());
+    await stopClinicWork(clinicId, "the account was suspended");
   }
 }
 
@@ -85,6 +87,8 @@ export async function softDeleteClinic(clinicId: string, reason: string) {
     );
     await stampClinicRows(clinicId, now);
   });
+  await stopClinicWork(clinicId, "the account was closed");
+  await forgetClinic(clinicId);
   // If this was the org primary, promote another live sibling so plan/billing still have a home.
   try {
     const { promoteOrgPrimaryAfterArchive } = await import("../lib/org-branches.ts");
@@ -166,6 +170,14 @@ export async function hardDeleteClinic(clinicId: string) {
   const clinic = await db("clinics").findOne({ _id: clinicId }, mongoOptions());
   if (!clinic) throw new AppError(404, "Clinic not found");
 
+  // Closed first, so no booking, reminder or message starts while its data is being removed.
+  await db("clinics").updateOne(
+    { _id: clinicId },
+    { $set: { status: "inactive", deletedAt: clinic.deletedAt ?? new Date().toISOString() } },
+    mongoOptions(),
+  );
+  const waiting = await waitingMessageIds({ clinicId });
+
   // Rows keyed by doctor or login rather than by clinic.
   const doctors = await db("doctors").find({ clinicId }, mongoOptions()).toArray();
   const staff = await db("staff").find({ clinicId }, mongoOptions()).toArray();
@@ -174,6 +186,8 @@ export async function hardDeleteClinic(clinicId: string) {
   if (staffIds.length > 0) {
     await db("password_resets").deleteMany({ staffId: { $in: staffIds } }, mongoOptions());
     await db("email_verifications").deleteMany({ staffId: { $in: staffIds } }, mongoOptions());
+    // Only mails about this account: the same person may run another clinic.
+    await stopEmailRetries({ clinicId: { $in: ["", clinicId] }, to: { $in: staff.map((row: { email?: string }) => row.email).filter(Boolean) } });
   }
 
   const names = (await getDatabase().listCollections({}, { nameOnly: true }).toArray())
@@ -202,6 +216,10 @@ export async function hardDeleteClinic(clinicId: string) {
 
   await db("clinics").deleteOne({ _id: clinicId }, mongoOptions());
   forgetCachedLogins();
+  // A message being sent as the delete ran may have written one more row.
+  waiting.push(...(await waitingMessageIds({ clinicId })));
+  for (const name of ["messages", "conversations", "inbox_items", "mail_outbox"]) await db(name).deleteMany({ clinicId }, mongoOptions());
+  await dropMessageJobs([...new Set(waiting)]);
   await forgetClinic(clinicId);
 
   // Files last: the data is already gone, so a storage hiccup is logged, not shown as a failed delete.
@@ -214,6 +232,7 @@ export async function hardDeleteClinic(clinicId: string) {
 
 export async function softDeleteDoctor(clinicId: string, doctorId: string) {
   const now = new Date().toISOString();
+  const visits = await visitIds(clinicId, doctorId);
   await transaction(async () => {
     const doctor = await db("doctors").findOne(
       { _id: doctorId, clinicId },
@@ -249,6 +268,7 @@ export async function softDeleteDoctor(clinicId: string, doctorId: string) {
     }
     await archiveAppointments({ clinicId, doctorId }, "archivedWithDoctor", now);
   });
+  await stopWaitingMessages({ clinicId, appointmentId: { $in: visits } }, "the doctor was removed");
 }
 
 export async function restoreDoctor(clinicId: string, doctorId: string) {
@@ -289,6 +309,7 @@ export async function restoreDoctor(clinicId: string, doctorId: string) {
 }
 
 export async function hardDeleteDoctor(clinicId: string, doctorId: string) {
+  const visits = await visitIds(clinicId, doctorId);
   await transaction(async () => {
     const doctor = await db("doctors").findOne(
       { _id: doctorId, clinicId },
@@ -306,10 +327,12 @@ export async function hardDeleteDoctor(clinicId: string, doctorId: string) {
     if (linked) await removeStaffRow(doctor.staffId);
     await db("doctors").deleteOne({ _id: doctorId, clinicId }, mongoOptions());
   });
+  await stopWaitingMessages({ clinicId, appointmentId: { $in: visits } }, "the doctor was removed");
 }
 
 export async function softDeleteStaff(clinicId: string, staffId: string) {
   const now = new Date().toISOString();
+  const visits = await staffVisitIds(clinicId, staffId);
   await transaction(async () => {
     const staff = await db("staff").findOne(
       { _id: staffId, clinicId },
@@ -347,6 +370,7 @@ export async function softDeleteStaff(clinicId: string, staffId: string) {
       await archiveAppointments({ clinicId, doctorId: doctor._id }, "archivedWithDoctor", now);
     }
   });
+  await stopWaitingMessages({ clinicId, appointmentId: { $in: visits } }, "the doctor was removed");
 }
 
 export async function restoreStaff(clinicId: string, staffId: string) {
@@ -388,6 +412,7 @@ export async function restoreStaff(clinicId: string, staffId: string) {
 }
 
 export async function hardDeleteStaff(clinicId: string, staffId: string) {
+  const visits = await staffVisitIds(clinicId, staffId);
   await transaction(async () => {
     const staff = await db("staff").findOne({ _id: staffId, clinicId }, mongoOptions());
     if (!staff) throw new AppError(404, "Staff login not found");
@@ -406,6 +431,19 @@ export async function hardDeleteStaff(clinicId: string, staffId: string) {
     }
     await removeStaffRow(staffId);
   });
+  await stopWaitingMessages({ clinicId, appointmentId: { $in: visits } }, "the doctor was removed");
+}
+
+/** Visits whose messages may still be waiting to go out. */
+async function visitIds(clinicId: string, doctorId: string): Promise<string[]> {
+  const waiting: string[] = await db("messages").distinct("appointmentId", { clinicId, direction: "out", status: "queued", appointmentId: { $ne: null } }, mongoOptions());
+  if (waiting.length === 0) return [];
+  return db("appointments").distinct("_id", { _id: { $in: waiting }, clinicId, doctorId }, mongoOptions());
+}
+
+async function staffVisitIds(clinicId: string, staffId: string): Promise<string[]> {
+  const doctor = await db("doctors").findOne({ staffId, clinicId }, mongoOptions());
+  return doctor ? visitIds(clinicId, doctor._id) : [];
 }
 
 async function archiveAppointments(filter: Record<string, unknown>, stampField: "archivedWithClinic" | "archivedWithDoctor", now: string) {
@@ -478,6 +516,8 @@ async function removeDoctorGraph(doctorIds: string[]) {
 }
 
 async function removeStaffRow(staffId: string) {
+  const staff = await db("staff").findOne({ _id: staffId }, mongoOptions());
+  if (staff?.email) await stopEmailRetries({ clinicId: { $in: ["", staff.clinicId] }, to: staff.email });
   await db("password_resets").deleteMany({ staffId }, mongoOptions());
   await db("email_verifications").deleteMany({ staffId }, mongoOptions());
   await db("staff").deleteOne({ _id: staffId }, mongoOptions());

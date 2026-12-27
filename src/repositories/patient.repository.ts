@@ -1,3 +1,4 @@
+import { stopWaitingMessages, waitingMessageIds } from "./stop-work.repository.ts";
 import { ageFromBirthDate } from "../lib/dates.ts";
 import type { Filter } from "mongodb";
 import { collection, mongoOptions } from "../db/database.ts";
@@ -330,6 +331,7 @@ export async function pagePatients(
 }
 
 export async function softDeletePatient(clinicId: string, patientId: string, deletedAt: string) {
+  const patient = await collection<PatientDoc>("patients").findOne({ _id: patientId, clinicId, deletedAt: null }, mongoOptions());
   // Redact PII on delete so soft-delete is a privacy erase, not only a hide flag.
   await collection<PatientDoc>("patients").updateOne(
     { _id: patientId, clinicId, deletedAt: null },
@@ -351,13 +353,15 @@ export async function softDeletePatient(clinicId: string, patientId: string, del
     },
     mongoOptions(),
   );
-  // Whatever still waits to be sent to them stops here (the phone number is on the queued row).
+  // Whatever still waits to be sent to them stops here, and leaves Redis (the phone number is on the
+  // queued row). Only theirs: a family member on the same number still gets their own.
   const visits = await collection("appointments").find({ clinicId, patientId }, { projection: { _id: 1 }, ...mongoOptions() }).toArray();
-  await collection("messages").updateMany(
-    { clinicId, direction: "out", status: "queued", appointmentId: { $in: visits.map((row) => String(row._id)) } },
-    { $set: { status: "failed", error: "Not sent: the patient was deleted", attempts: 3, to: null } },
-    mongoOptions(),
-  );
+  const theirs: Array<Record<string, unknown>> = [{ appointmentId: { $in: visits.map((row) => String(row._id)) } }];
+  // A recall carries no visit, only the number and the name.
+  if (patient?.phoneE164 && patient.name) theirs.push({ appointmentId: null, to: patient.phoneE164, $or: [{ templateFullParams: patient.name }, { templateParams: patient.name }] });
+  const waiting = await waitingMessageIds({ clinicId, $or: theirs });
+  await stopWaitingMessages({ _id: { $in: waiting } }, "the patient was deleted");
+  await collection("messages").updateMany({ _id: { $in: waiting } } as never, { $set: { to: null } }, mongoOptions());
   // Invalidate prescription PDFs and typed lab results tied to this patient.
   await collection("appointments").updateMany(
     { clinicId, patientId },

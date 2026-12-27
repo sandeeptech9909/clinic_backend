@@ -13,6 +13,7 @@ import { ownLineLive } from "../../lib/whatsapp-line.ts";
 import { renderDentalOrderSlipPdf, renderDentalTripChallanPdf } from "./dental-slip-pdf.service.ts";
 import { writeAudit } from "../../repositories/audit.repository.ts";
 import { findClinicById, type ClinicRecord } from "../../repositories/clinic.repository.ts";
+import { stopWaitingMessages } from "../../repositories/stop-work.repository.ts";
 import {
   DENTAL_CASE_STATUSES,
   DEFAULT_DENTAL_MATERIALS,
@@ -357,7 +358,7 @@ export function createDentalLabService(notifications: NotificationService, secre
     const client = await findDentalClientByOrderKey(key);
     if (!client || !client.active) return null;
     const lab = await findClinicById(client.labId);
-    if (!lab || lab.kind !== "dental_lab") return null;
+    if (!lab || lab.kind !== "dental_lab" || lab.deletedAt || (lab.status && lab.status !== "active")) return null;
     // A lab whose plan has ended cannot open its desk, so it takes no orders it would never see.
     try {
       assertActiveSubscription(lab);
@@ -702,6 +703,88 @@ export function createDentalLabService(notifications: NotificationService, secre
     return { pdf, fileName: `dues-${today}.pdf`, outstanding, overdue, unpaid: unpaid.length, clinics, ownerEmail: email };
   }
 
+  /** A bill or reminder still waiting to go out on WhatsApp does not go once its bill is gone. */
+  const stopBillMessages = (labId: string, invoiceNo: string, reason: string) =>
+    stopWaitingMessages({ clinicId: labId, template: { $regex: "^dental_lab_invoice" }, $or: [{ templateFullParams: invoiceNo }, { templateParams: invoiceNo }] }, reason);
+
+  /** Everything the home of a lab that only makes bills shows: money to collect, who owes, months, last payments. */
+  function billsHome(
+    lab: ClinicRecord,
+    from: { invoices: DentalInvoice[]; clients: DentalLabClient[]; cashEvents: Awaited<ReturnType<typeof deposits>>; today: string; month: string },
+  ) {
+    const { invoices, clients, cashEvents, today, month } = from;
+    const clientOf = new Map(clients.map((row) => [row.id, row]));
+    const live = invoices.filter((row) => row.status !== "draft" && row.status !== "cancelled");
+    const drafts = invoices.filter((row) => row.status === "draft");
+    const unpaid = live.filter(remindable);
+    const late = (row: DentalInvoice) => (row.dueDate && row.dueDate < today ? daysBetween(row.dueDate, today) : 0);
+    const sum = (rows: DentalInvoice[]) => round2(rows.reduce((total, row) => total + row.balance, 0));
+    const weekEnd = new Date(Date.parse(`${today}T00:00:00Z`) + 7 * 86_400_000).toISOString().slice(0, 10);
+    const dueWeek = unpaid.filter((row) => row.dueDate && row.dueDate >= today && row.dueDate <= weekEnd);
+
+    const payments = invoices
+      .filter((row) => row.status !== "cancelled")
+      .flatMap((row) => row.payments.filter((payment) => !payment.nonCash).map((payment) => ({ invoiceId: row.id, invoiceNo: row.invoiceNo, clientName: clientOf.get(row.clientId)?.name ?? "-", date: payment.date, amount: payment.amount, mode: payment.mode, at: payment.at })));
+    const collectedIn = (prefix: string) =>
+      round2(payments.filter((row) => row.date.startsWith(prefix)).reduce((total, row) => total + row.amount, 0) + cashEvents.filter((row) => row.date.startsWith(prefix)).reduce((total, row) => total + row.delta, 0));
+    // An opening balance is old money owed, not a bill of that month.
+    const billed = live.filter((row) => !row.invoiceNo.startsWith("OPEN-"));
+
+    const [year, monthNo] = month.split("-").map(Number) as [number, number];
+    const months = Array.from({ length: 6 }, (_, index) => {
+      const key = new Date(Date.UTC(year, monthNo - 6 + index, 1)).toISOString().slice(0, 7);
+      return { month: key, billed: round2(billed.filter((row) => row.invoiceDate.startsWith(key)).reduce((total, row) => total + row.total, 0)), collected: collectedIn(key) };
+    });
+
+    const owes = new Map<string, DentalInvoice[]>();
+    for (const row of unpaid) owes.set(row.clientId, [...(owes.get(row.clientId) ?? []), row]);
+
+    // Billed in the two months before, but not yet this month: easy to forget at month end.
+    const before = [months[3]!.month, months[4]!.month];
+    const billedNow = new Set(invoices.filter((row) => row.status !== "cancelled" && row.invoiceDate.startsWith(month)).map((row) => row.clientId));
+    const toBill = clients
+      .filter((client) => client.active && !billedNow.has(client.id))
+      .map((client) => ({ clientId: client.id, name: client.name, lastBill: billed.filter((row) => row.clientId === client.id).map((row) => row.invoiceDate).sort().at(-1) ?? null }))
+      .filter((row) => row.lastBill && before.includes(row.lastBill.slice(0, 7)))
+      .sort((a, b) => a.lastBill!.localeCompare(b.lastBill!));
+
+    return {
+      total: billed.length,
+      unpaid: { count: unpaid.length, amount: sum(unpaid) },
+      dueWeek: { count: dueWeek.length, amount: sum(dueWeek) },
+      drafts: { count: drafts.length, amount: round2(drafts.reduce((total, row) => total + row.total, 0)) },
+      collectedToday: collectedIn(today),
+      /** Late ones first (the latest of all on top), then the oldest bill. */
+      collect: [...unpaid]
+        .sort((a, b) => late(b) - late(a) || a.invoiceDate.localeCompare(b.invoiceDate))
+        .slice(0, 6)
+        .map((row) => {
+          const client = clientOf.get(row.clientId);
+          return {
+            id: row.id,
+            invoiceNo: row.invoiceNo,
+            clientName: client?.name ?? "-",
+            invoiceDate: row.invoiceDate,
+            total: row.total,
+            balance: row.balance,
+            lateDays: late(row),
+            lastRemindedAt: row.lastRemindedAt ?? null,
+            /** How a reminder reaches this clinic from here; null when the lab saved no way to. */
+            remindBy: ownLineLive(lab) && client?.phone ? ("whatsapp" as const) : client?.email ? ("email" as const) : null,
+            phone: client?.phone ?? null,
+            url: invoiceUrl(row.id),
+          };
+        }),
+      owes: [...owes]
+        .map(([clientId, rows]) => ({ clientId, name: clientOf.get(clientId)?.name ?? "-", bills: rows.length, amount: sum(rows), overdue: sum(rows.filter((row) => late(row) > 0)) }))
+        .sort((a, b) => b.amount - a.amount)
+        .slice(0, 5),
+      months,
+      payments: payments.sort((a, b) => b.date.localeCompare(a.date) || b.at.localeCompare(a.at)).slice(0, 6).map(({ at: _at, ...row }) => row),
+      toBill: { count: toBill.length, clinics: toBill.slice(0, 5) },
+    };
+  }
+
   const remindable = (row: DentalInvoice) => (row.status === "sent" || row.status === "partially_paid") && row.balance > 0;
 
   async function finance(staff:StaffRecord) {
@@ -832,6 +915,8 @@ export function createDentalLabService(notifications: NotificationService, secre
       const { trackOrders } = await findDentalLabProfile(lab.id);
       return {
         today,
+        // The home of a lab that only makes bills: who to ask for money, and what to bill next.
+        bills: owner ? billsHome(lab, { invoices, clients, cashEvents, today, month }) : null,
         labName: lab.name,
         whatsappLive: ownLineLive(lab),
         owner,
@@ -1365,7 +1450,7 @@ export function createDentalLabService(notifications: NotificationService, secre
         const ownerRow = (await listClinicStaff(lab.id)).find((row) => row.role === "owner");
         const owner = ownerRow ? await findStaffById(ownerRow.id) : undefined;
         if (!owner?.email || owner.deletedAt) continue;
-        const { automation } = await findDentalLabProfile(lab.id);
+        const { automation, trackOrders } = await findDentalLabProfile(lab.id);
         const mail = (subject: string, lines: string[], attachment?: { filename: string; content: Buffer }) =>
           sendDentalLabEmail({ to: owner.email!, clinicId: lab.id, subject, greeting: `Good morning ${owner.name},`, lines, link: { label: "Open your lab desk", url: `${appUrl()}/dental-lab/cases` }, signOff: "ClinicTurn for dental labs", attachment: attachment ?? null }).catch(() => false);
 
@@ -1413,7 +1498,22 @@ export function createDentalLabService(notifications: NotificationService, secre
           }
         }
 
-        if (automation.dailyDigest && (await claimDentalAutomationRun(lab.id, "dailyDigest", today))) {
+        if (automation.dailyDigest && !trackOrders && (await claimDentalAutomationRun(lab.id, "dailyDigest", today))) {
+          // A lab that only makes bills: money, nothing about work.
+          const [invoices, clients, cashEvents] = await Promise.all([listDentalInvoices({ labId: lab.id }), listDentalClients(lab.id), deposits(lab.id)]);
+          const home = billsHome(lab, { invoices, clients, cashEvents, today, month: today.slice(0, 7) });
+          const lateRows = invoices.filter((row) => remindable(row) && row.dueDate && row.dueDate < today);
+          const lateMoney = lateRows.reduce((sum, row) => sum + row.balance, 0);
+          const lines = [
+            ...(lateRows.length ? [`${lateRows.length} bill${lateRows.length === 1 ? " is" : "s are"} overdue: ${money(lateMoney)}.`, ...home.collect.filter((row) => row.lateDays > 0).map((row) => `${row.clientName}, ${row.invoiceNo}: ${money(row.balance)}, ${row.lateDays} day${row.lateDays === 1 ? "" : "s"} late`)] : []),
+            ...(home.dueWeek.count ? [`Due in the next 7 days: ${money(home.dueWeek.amount)} on ${home.dueWeek.count} bill${home.dueWeek.count === 1 ? "" : "s"}.`] : []),
+            ...(home.drafts.count ? [`${home.drafts.count} draft bill${home.drafts.count === 1 ? " is" : "s are"} not sent yet.`] : []),
+          ];
+          if (lines.length) {
+            done.digests++;
+            await mail(`Today at ${lab.name}: ${money(home.unpaid.amount)} to collect`, lines);
+          }
+        } else if (automation.dailyDigest && (await claimDentalAutomationRun(lab.id, "dailyDigest", today))) {
           const open = await listDentalCases({ labId: lab.id, status: ["received", "in_progress", "trial", "rework"] });
           const dueToday = open.filter((row) => row.dueDate === today);
           const late = open.filter((row) => row.dueDate && row.dueDate < today);
@@ -2512,7 +2612,7 @@ export function createDentalLabService(notifications: NotificationService, secre
 
     async cancelInvoice(staff: StaffRecord, invoiceId: string) {
       const lab = await finance(staff);
-      return transaction(async () => {
+      const cancelled = await transaction(async () => {
       const row = await findDentalInvoice(invoiceId);
       if (!row || row.labId !== lab.id) throw new AppError(404, "Invoice not found");
       if (row.status === "cancelled") return row;
@@ -2523,12 +2623,15 @@ export function createDentalLabService(notifications: NotificationService, secre
       await writeAudit({ clinicId: lab.id, actor: staff.id, action: "dental_invoice.cancel", entity: "dental_invoice", entityId: row.id, detail: row.invoiceNo });
       return (await findDentalInvoice(row.id))!;
       });
+      await stopBillMessages(lab.id, cancelled.invoiceNo, "the bill was cancelled");
+      return cancelled;
     },
 
     /** Deletes a bill for good; only the owner. One with money on it goes only when the owner says its payments go too. */
     async removeInvoice(staff: StaffRecord, invoiceId: string, withPayments = false) {
       const lab = await labFor(staff, true);
-      return transaction(async () => {
+      const bill = await findDentalInvoice(invoiceId);
+      const removed = await transaction(async () => {
         const row = await findDentalInvoice(invoiceId);
         if (!row || row.labId !== lab.id) throw new AppError(404, "Invoice not found");
         if (row.payments.length && !withPayments) throw new AppError(409, "This bill has payments on it. Confirm that they are deleted with it.");
@@ -2537,6 +2640,8 @@ export function createDentalLabService(notifications: NotificationService, secre
         await writeAudit({ clinicId: lab.id, actor: staff.id, action: "dental_invoice.delete", entity: "dental_invoice", entityId: row.id, detail: `${row.invoiceNo} · ${row.total}${row.paid ? ` · ${row.paid} received` : ""}` });
         return { deleted: true };
       });
+      if (bill) await stopBillMessages(lab.id, bill.invoiceNo, "the bill was deleted");
+      return removed;
     },
 
     async labInvoicePdf(staff: StaffRecord, invoiceId: string) {
@@ -2631,6 +2736,9 @@ export function createDentalLabService(notifications: NotificationService, secre
       if (!id) return null;
       const row = await findDentalInvoice(id);
       if (!row || row.status === "draft") return null;
+      // A closed lab's links stop with it.
+      const lab = await findClinicById(row.labId);
+      if (!lab || lab.deletedAt) return null;
       return { pdf: await invoicePdf(row), fileName: `${row.invoiceNo}.pdf` };
     },
   };

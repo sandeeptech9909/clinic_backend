@@ -1,3 +1,4 @@
+import { signDentalInvoiceToken } from "../lib/dental-invoice-link.ts";
 import { splitTeeth, teethText } from "../services/dental-lab/teeth.ts";
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
@@ -858,6 +859,64 @@ describe("dental lab", () => {
     // The people directory files a dental lab's team under dental labs, not clinics.
     const people = (await admin.staffDirectory(superadmin)).staff.filter((item) => item.clinicId === labId);
     assert.ok(people.length > 0 && people.every((item) => item.clinicKind === "dental_lab"));
+  });
+
+  test("the home of a lab that only makes bills: who to ask, who is not billed yet, and what came in", async () => {
+    const owner = await signIn("riya@dentalart.test", "Lab@2026pass");
+    const today = getClinicToday("Asia/Kolkata");
+    const lastMonth = new Date(Date.UTC(Number(today.slice(0, 4)), Number(today.slice(5, 7)) - 2, 10)).toISOString().slice(0, 10);
+    const client = await service.addClient(owner, { name: "Home Bills Clinic", phone: "9800000055" });
+    const start = (await service.dashboard(owner)).bills!;
+    const bill = await service.createInvoice(owner, { clientId: client.id, caseIds: [], extraItems: [{ service: "Crown", units: 1, rate: 5000 }], invoiceDate: lastMonth, dueDate: lastMonth, send: true });
+    const home = (await service.dashboard(owner)).bills!;
+    assert.equal(home.unpaid.amount, start.unpaid.amount + 5000);
+    assert.ok(home.toBill.clinics.some((row) => row.clientId === client.id), "billed last month, not yet this month");
+    assert.equal(home.months.length, 6);
+    assert.equal(home.months[4]!.billed, start.months[4]!.billed + 5000);
+    assert.equal(home.owes.reduce((sum, row) => sum + row.amount, 0) <= home.unpaid.amount, true);
+    assert.deepEqual([...home.collect].sort((a, b) => b.lateDays - a.lateDays).map((row) => row.lateDays), home.collect.map((row) => row.lateDays), "the latest first");
+
+    await service.labRecordPayment(owner, bill.id, { key: "home-pay", amount: 2000, mode: "upi", ref: null, date: today });
+    const paid = (await service.dashboard(owner)).bills!;
+    assert.equal(paid.collectedToday, start.collectedToday + 2000);
+    assert.equal(paid.unpaid.amount, start.unpaid.amount + 3000);
+
+    // The morning email of such a lab is about money, once a day.
+    await service.saveTrackOrders(owner, false);
+    await service.saveAutomation(owner, { dailyDigest: true });
+    const morning = new Date(`${today}T05:30:00Z`);
+    assert.equal((await service.runLabAutomations(morning)).digests, 1);
+    assert.equal((await service.runLabAutomations(morning)).digests, 0);
+    await service.saveAutomation(owner, { dailyDigest: false });
+    await service.saveTrackOrders(owner, true);
+
+    // A deleted bill's waiting WhatsApp message does not go; another bill's does.
+    const put = (id: string, no: string) => collection("messages").insertOne({ _id: id, clinicId: labId, appointmentId: null, direction: "out", status: "queued", template: "dental_lab_invoice", templateParams: ["x", no], attempts: 0, createdAt: new Date().toISOString() } as never);
+    await put("bill-gone", bill.invoiceNo);
+    await put("bill-stays", "LAB-OTHER-1");
+    await service.removeInvoice(owner, bill.id, true);
+    const status = async (id: string) => (await collection<{ status: string }>("messages").findOne({ _id: id } as never))?.status;
+    assert.deepEqual([await status("bill-gone"), await status("bill-stays")], ["failed", "queued"]);
+  });
+
+  test("a suspended lab's order link stops at once, its bills stay readable; closed, those stop too; opened again, all work", async () => {
+    const owner = await signIn("riya@dentalart.test", "Lab@2026pass");
+    await service.saveTrackOrders(owner, true);
+    const client = await service.addClient(owner, { name: "Link Clinic" });
+    const key = (await service.orderLink(owner, client.id)).url.split("/order/")[1]!;
+    const bill = await service.createInvoice(owner, { clientId: client.id, caseIds: [], extraItems: [{ service: "Crown", units: 1, rate: 500 }], send: true });
+    const link = signDentalInvoiceToken(bill.id, SECRET);
+    const set = (patch: Record<string, unknown>) => collection("clinics").updateOne({ _id: labId } as never, { $set: patch } as never);
+    assert.ok(await service.publicOrderForm(key));
+    assert.ok(await service.publicInvoicePdf(link));
+    await set({ status: "suspended" });
+    assert.equal(await service.publicOrderForm(key), null);
+    assert.ok(await service.publicInvoicePdf(link));
+    await set({ status: "inactive", deletedAt: new Date().toISOString() });
+    assert.equal(await service.publicInvoicePdf(link), null);
+    await set({ status: "active", deletedAt: null });
+    assert.ok(await service.publicOrderForm(key));
+    assert.ok(await service.publicInvoicePdf(link));
   });
 
   test("free months from admin, and the trial's end asks the lab to pay", async () => {
