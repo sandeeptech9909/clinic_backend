@@ -61,13 +61,19 @@ function readTooth(word: string): number | undefined {
 }
 
 /** A bill line's details with its teeth taken out, to draw them. A part that cannot be read stays as it is written. */
-export function splitTeeth(details: string | null | undefined): { teeth: number[]; rest: string } {
+export function splitTeeth(details: string | null | undefined): { teeth: number[]; rest: string; warranty: string | null } {
   const teeth: number[] = [];
+  let warranty: string | null = null;
   const rest = (details ?? "").split(" · ").filter((part) => {
+    // "Warranty 1 year, till 5 Dec 2027" is told apart; "Warranty replacement of ..." is not one.
+    if (/^Warranty (?:\d|till )/.test(part)) {
+      warranty = part;
+      return false;
+    }
     const words = /^(?:Teeth|Tooth) (.+)$/.exec(part)?.[1]?.split(", ").map(readTooth);
     if (!words?.length || words.includes(undefined)) return Boolean(part);
     teeth.push(...(words as number[]));
     return false;
   });
-  return { teeth, rest: rest.join(" · ") };
+  return { teeth, rest: rest.join(" · "), warranty };
 }

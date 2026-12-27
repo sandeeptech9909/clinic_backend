@@ -121,12 +121,12 @@ describe("dental lab", () => {
     assert.equal(teethText([21, 11, 36, 18, 47]), "UR8, UR1, UL1, LR7, LL6");
     assert.equal(teethText([55, 61, 74, 83]), "URE, ULA, LRC, LLD");
     // A bill keeps its teeth as text: every tooth reads back as itself.
-    for (const tooth of all) assert.deepEqual(splitTeeth(`Tooth ${teethText([tooth])}`), { teeth: [tooth], rest: "" });
+    for (const tooth of all) assert.deepEqual(splitTeeth(`Tooth ${teethText([tooth])}`), { teeth: [tooth], rest: "", warranty: null });
     // Bills made before: 1 to 32 with "#", A to T for milk teeth, and plain FDI numbers.
-    assert.deepEqual(splitTeeth("Zirconia · Teeth #1, #8, #9, #16, #17, #24, #25, #32 · Shade A2"), { teeth: [18, 11, 21, 28, 38, 31, 41, 48], rest: "Zirconia · Shade A2" });
+    assert.deepEqual(splitTeeth("Zirconia · Teeth #1, #8, #9, #16, #17, #24, #25, #32 · Shade A2"), { teeth: [18, 11, 21, 28, 38, 31, 41, 48], rest: "Zirconia · Shade A2", warranty: null });
     assert.deepEqual(splitTeeth("Teeth #A, #E, #F, #J, #K, #O, #P, #T").teeth, [55, 51, 61, 65, 75, 71, 81, 85]);
-    assert.deepEqual(splitTeeth("Tooth 46 · PFM"), { teeth: [46], rest: "PFM" });
-    assert.deepEqual(splitTeeth("Teeth front six · PFM"), { teeth: [], rest: "Teeth front six · PFM" }, "what cannot be read stays");
+    assert.deepEqual(splitTeeth("Tooth 46 · PFM"), { teeth: [46], rest: "PFM", warranty: null });
+    assert.deepEqual(splitTeeth("Teeth front six · PFM"), { teeth: [], rest: "Teeth front six · PFM", warranty: null }, "what cannot be read stays");
   });
 
   test("a dental lab login reaches only the lab desk and account pages", () => {
@@ -265,6 +265,9 @@ describe("dental lab", () => {
     const client = (await service.clients(labOwner)).clients.find((row) => row.name === "Smile Care (offline)")!;
     const row = await service.createInvoice(labOwner, { clientId: client.id, caseIds: [], extraItems: [{ service: "Repair", units: 1, rate: 300 }], invoiceDate: "2026-12-01" });
     assert.equal(row.dueDate, new Date(Date.parse(getClinicToday("Asia/Kolkata")) + 15 * 86_400_000).toISOString().slice(0, 10));
+    assert.equal(row.dueShown, false, "nobody chose it, so the clinic does not see it");
+    const chosen = await service.createInvoice(labOwner, { clientId: client.id, caseIds: [], extraItems: [{ service: "Repair", units: 1, rate: 300 }], invoiceDate: "2026-12-01", dueDate: "2026-12-20" });
+    assert.deepEqual([chosen.dueDate, chosen.dueShown], ["2026-12-20", true]);
     await assert.rejects(
       service.createInvoice(labOwner, { clientId: client.id, caseIds: [], extraItems: [{ service: "Repair", units: 1, rate: 300 }], invoiceDate: "2026-12-10", dueDate: "2026-12-01" }),
       { statusCode: 400 },
@@ -657,6 +660,12 @@ describe("dental lab", () => {
     assert.equal(own.warrantyMonths, 18);
     assert.equal((await service.labCase(labOwner, own.items![1]!.id)).warrantyMonths, null, "each item has its own");
     assert.equal((await service.editCase(labOwner, own.id, { patientName: "Own Warranty", rateId: item.id, teeth: [11], warrantyMonths: 0 })).warrantyMonths, null);
+
+    // The bill says the warranty before the work is delivered too.
+    const early = await service.labAddCase(labOwner, { clientId: clinic.id, patientName: "Early Bill", rateId: item.id, teeth: [11], warrantyMonths: 18, moreItems: [{ rateId: item.id, teeth: [21], warrantyMonths: 12 }, { rateId: item.id, teeth: [22], warrantyMonths: 0 }] });
+    const earlyBill = await service.createInvoice(labOwner, { clientId: clinic.id, caseIds: early.items!.map((row) => row.id) });
+    assert.deepEqual(earlyBill.items.map((row) => splitTeeth(row.details).warranty), ["Warranty 18 months from delivery", "Warranty 1 year from delivery", null]);
+    assert.deepEqual(splitTeeth("Warranty replacement of CDL-0001 (no charge) · Teeth UR1 · Warranty till 05 Dec 2031"), { teeth: [11], rest: "Warranty replacement of CDL-0001 (no charge)", warranty: "Warranty till 05 Dec 2031" });
 
     // Nothing uses these: they go, with the clinic's special price.
     const spare = await service.saveRate(labOwner, null, { name: "Spare crown", unit: "tooth", rate: 500 });

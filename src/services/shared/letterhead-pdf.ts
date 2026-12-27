@@ -48,7 +48,7 @@ export type Cell = { label: string; value: string; share: number; strong?: boole
 export type Column = { label: string; width: number; align?: "left" | "right" | "center" };
 /** A cell that draws itself: it says how high it is, and gets its place and width. */
 export type CellDrawing = { height: number; draw: (x: number, y: number, width: number) => void };
-export type TableRow = { cells: Array<string | { text: string; sub?: string | null; strong?: boolean; color?: string } | CellDrawing>; band?: string | null; highlight?: boolean };
+export type TableRow = { cells: Array<string | { text: string; sub?: string | null; /** One more line under it, in the paper's colour. */ note?: string | null; strong?: boolean; color?: string } | CellDrawing>; band?: string | null; highlight?: boolean };
 
 const W = 595.28;
 const H = 841.89;
@@ -342,7 +342,7 @@ export function letterheadDocument(input: {
         const width = cellW(index);
         if (typeof cell === "string") return heightOf(cell, cellSize, width);
         if ("draw" in cell) return cell.height;
-        return heightOf(cell.text, strongSize, width, cell.strong) + (cell.sub ? heightOf(cell.sub, 8, width) + 1 : 0);
+        return heightOf(cell.text, strongSize, width, cell.strong) + (cell.sub ? heightOf(cell.sub, 8, width) + 1 : 0) + (cell.note ? heightOf(cell.note, 8, width, true) + 1 : 0);
       });
       const rowH = Math.max(...cellHeights) + pad * 2;
       // Long names in a band wrap; the band grows with them.
@@ -370,6 +370,7 @@ export function letterheadDocument(input: {
         else {
           text(cell.text, left, state.y + pad, { size: strongSize, bold: cell.strong, color: cell.color ?? INK, width, align });
           if (cell.sub) text(cell.sub, left, doc.y + 1, { size: 8, color: MUTED, width, align });
+          if (cell.note) text(cell.note, left, doc.y + 1, { size: 8, bold: true, color: accent, width, align });
         }
         x += widths[index]!;
 

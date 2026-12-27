@@ -150,6 +150,8 @@ const FAULT_WORDS: Record<DentalRemakeFault, string> = { lab: "Lab", clinic: "Cl
 const TYPE_WORDS: Record<DentalRemakeType, string> = { remake: "Remake", warranty: "Warranty replacement", exchange: "Exchange" };
 
 const round2 = (value: number) => Math.round(value * 100) / 100;
+/** The approved WhatsApp message reads "Balance due: ₹4,300, by …": without a date it says how to pay. */
+const NO_DUE_DATE = "UPI, cash or bank transfer";
 const clean = (value: string | null | undefined, max: number) => (value ?? "").trim().replace(/\s+/g, " ").slice(0, max) || null;
 type ClientDetails = Partial<Pick<DentalLabClient, "contactPerson" | "otherPhone" | "gstin" | "paymentDays" | "notes">>;
 /** A clinic's other details, only the ones that were sent. */
@@ -270,8 +272,10 @@ function caseDetails(row: DentalCase, labCode?: string, withIds = true) {
   else if (row.arch) parts.push(row.arch === "both" ? "Both arches" : `${row.arch[0]!.toUpperCase()}${row.arch.slice(1)} arch`);
   if (row.shade) parts.push(`Shade ${row.shade}`);
   if (row.material) parts.push(row.material);
-  const warranty = warrantyLine(row);
-  if (warranty) parts.push(warranty);
+  const { months, until, carried } = warrantyOf(row);
+  // Not delivered yet: the bill still says how long it is, and from when.
+  if (carried) parts.push(warrantyLine(row)!);
+  else if (months) parts.push(`Warranty ${months % 12 ? `${months} month${months === 1 ? "" : "s"}` : `${months / 12} year${months === 12 ? "" : "s"}`}${until ? `, till ${formatDentalDate(until)}` : " from delivery"}`);
   return parts.join(" · ");
 }
 
@@ -595,12 +599,12 @@ export function createDentalLabService(notifications: NotificationService, secre
     const url = invoiceUrl(invoice.id);
     const totalText = `₹${invoice.total.toLocaleString("en-IN")}`;
     const balanceText = `₹${invoice.balance.toLocaleString("en-IN")}`;
-    const due = formatDentalDate(invoice.dueDate);
+    const due = invoice.dueShown === false ? NO_DUE_DATE : formatDentalDate(invoice.dueDate);
     return tellClinic(lab, client, {
       template: "dental_lab_invoice",
       params: [client.name, lab.name, invoice.invoiceNo, totalText, balanceText, due, url],
       subject: `Invoice ${invoice.invoiceNo} from ${lab.name}`,
-      lines: [`${lab.name} has sent invoice ${invoice.invoiceNo} for ${totalText}.`, `Balance due: ${balanceText}, by ${due}.`],
+      lines: [`${lab.name} has sent invoice ${invoice.invoiceNo} for ${totalText}.`, `Balance due: ${balanceText}${invoice.dueShown === false ? "" : `, by ${due}`}.`],
       link: { label: "Open the invoice", url },
       attachment: { filename: `${invoice.invoiceNo}.pdf`, content: pdf },
     });
@@ -613,9 +617,9 @@ export function createDentalLabService(notifications: NotificationService, secre
     const pdf = await invoicePdf(invoice);
     const url = invoiceUrl(invoice.id);
     const balanceText = `₹${invoice.balance.toLocaleString("en-IN")}`;
-    const due = formatDentalDate(invoice.dueDate);
+    const due = invoice.dueShown === false ? NO_DUE_DATE : formatDentalDate(invoice.dueDate);
     const late = invoice.dueDate ? daysBetween(invoice.dueDate, today) : 0;
-    const lateText = late > 0 ? `${late} day${late === 1 ? "" : "s"} past its due date (${due})` : `due on ${due}`;
+    const lateText = invoice.dueShown === false ? `of ${formatDentalDate(invoice.invoiceDate)} and is not paid in full yet` : late > 0 ? `${late} day${late === 1 ? "" : "s"} past its due date (${due})` : `due on ${due}`;
     return tellClinic(lab, client, {
       // The approved invoice template: it carries the balance, due date and link.
       template: "dental_lab_invoice",
@@ -1473,7 +1477,7 @@ export function createDentalLabService(notifications: NotificationService, secre
         rate,
         amount: units * rate,
       });
-      const items = [sample("Zirconia crown", "CDL-0101 · Ref R. Shah · Teeth UR1, UL1 · Shade A2", 2, 1800, 101), sample("PFM bridge unit", "CDL-0102 · Ref A. Mehta · Teeth LR7, LR6, LR5 · Shade A3", 3, 900, 102)];
+      const items = [sample("Zirconia crown", "CDL-0101 · Ref R. Shah · Teeth UR1, UL1 · Shade A2 · Warranty 5 years from delivery", 2, 1800, 101), sample("PFM bridge unit", "CDL-0102 · Ref A. Mehta · Teeth LR7, LR6, LR5 · Shade A3", 3, 900, 102)];
       const subtotal = items.reduce((sum, item) => sum + item.amount, 0);
       const gstRate = lab.gstin ? 5 : 0;
       const gst = round2((subtotal * gstRate) / 100);
@@ -1484,6 +1488,7 @@ export function createDentalLabService(notifications: NotificationService, secre
         invoiceNo: `${(lab.invoicePrefix?.trim() || "LAB").slice(0, 12)}-SAMPLE`,
         invoiceDate: today,
         dueDate: today,
+        dueShown: false,
         items,
         subtotal,
         discount: 0,
@@ -2364,6 +2369,8 @@ export function createDentalLabService(notifications: NotificationService, secre
         invoiceNo: `${prefix}-${year}-${String(seq).padStart(3, "0")}`,
         invoiceDate,
         dueDate,
+        // On the bill only when someone chose it: here, or as the clinic's own days to pay.
+        dueShown: Boolean(input.dueDate) || client.paymentDays != null,
         items,
         discount,
         gstRate,

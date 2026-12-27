@@ -203,6 +203,8 @@ export type DentalInvoice = {
   invoiceNo: string;
   invoiceDate: string;
   dueDate: string | null;
+  /** False when nobody chose the due date: it only counts late days, and the clinic never sees it. Missing on older bills, which show theirs. */
+  dueShown?: boolean;
   items: DentalInvoiceItem[];
   subtotal: number;
   discount: number;

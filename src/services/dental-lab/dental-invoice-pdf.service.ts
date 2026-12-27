@@ -291,57 +291,11 @@ export function renderDentalInvoicePdf(input: {
     page.label(label, x, y, w);
     text(value, x, y + 13, { size: 10.5, bold: true, color, width: w });
   };
-  // Paid, or what is left and by when, is said once: in the panel under this.
-  fact("Date", formatDentalDate(invoice.invoiceDate), edge - (paidUp ? 76 : 190), 90);
-  if (!paidUp) fact("Status", status, edge - 76, 80, tone);
+  fact("Date", formatDentalDate(invoice.invoiceDate), edge - 190, 90);
+  fact("Status", status, edge - 76, 80, tone);
   y = toEnd + 12;
 
-  // ——— What is owed, by when, and the code that pays it ———
-  const payable = live ? invoice.balance : 0;
-  const upi = payable > 0 && lab.deskUpiVpa ? buildUpiPayUrl({ vpa: lab.deskUpiVpa, payeeName: legal, amount: payable, note: invoice.invoiceNo })?.replaceAll("+", "%20") : null;
-  // A draft or cancelled bill owes nothing yet: its status and total say it.
-  const panelH = !live ? 0 : upi ? 72 : 46;
-  if (live) doc.roundedRect(M, y, inner, panelH, 8).fill(page.tint);
-  const say = paidUp ? "Paid in full" : "Balance due";
-  const small = paidUp
-    ? "Thank you. Nothing is left to pay."
-    : live
-      ? invoice.dueDate
-        ? `Please pay by ${formatDentalDate(invoice.dueDate)}`
-        : ""
-      : "";
-  const amount = paidUp ? "" : rupees(invoice.balance);
-  const sayTone = paidUp ? PAID : MUTED;
-  if (upi) {
-    text(say, M + 16, y + 10, { size: 9.5, bold: true, color: sayTone });
-    text(amount, M + 16, y + 21, { size: 17, bold: true });
-    if (small) text(small, M + 16, y + 48, { size: 8.5, color: MUTED, width: 280 });
-  } else if (live) {
-    // One line: what it is on the left, the amount on the right, under the items' amounts.
-    text(say, M + 16, y + (small ? 10 : 17), { size: 9.5, bold: true, color: sayTone });
-    if (small) text(small, M + 16, y + 25, { size: 8.5, color: MUTED, width: inner - 190 });
-    if (amount) text(amount, edge - 166, y + 11, { size: 17, bold: true, width: 150, align: "right" });
-  }
-  if (upi) {
-    // White around the code, or phones cannot find its edges.
-    const plate = 64;
-    const plateX = edge - plate - 4;
-    doc.roundedRect(plateX, y + 4, plate, plate, 5).fill("#ffffff");
-    const code = QRCode.create(upi, { errorCorrectionLevel: "L" }).modules;
-    const size = 55;
-    const cell = size / code.size;
-    for (let row = 0; row < code.size; row += 1) {
-      for (let col = 0; col < code.size; col += 1) {
-        // A hair over one cell, so viewers show no white lines between them.
-        if (code.get(row, col)) doc.rect(plateX + 4.5 + col * cell, y + 8.5 + row * cell, cell + 0.1, cell + 0.1);
-      }
-    }
-    doc.fill("#000000");
-    const sayW = 118;
-    text("Scan to pay by UPI", plateX - sayW - 12, y + 21, { size: 9.5, bold: true, width: sayW, align: "right" });
-    text(lab.deskUpiVpa!, plateX - sayW - 12, y + 36, { size: 8.5, color: MUTED, width: sayW, align: "right" });
-  }
-  page.y = y + (live ? panelH + 10 : 0);
+  page.y = y;
 
   // ——— Items. The delivery column is there only when something was delivered. ———
   const delivered = invoice.items.some((item) => item.deliveryDate);
@@ -375,12 +329,12 @@ export function renderDentalInvoicePdf(input: {
         .join("  ·  ");
       const sub = [item.orderId && (orders.length > 1 || item.orderId !== item.groupId) ? item.orderId : null, parts[index]!.rest].filter(Boolean).join(" · ");
       // Which teeth, on which side, in words; the cross beside it shows the same.
-      const under = [teethWords(parts[index]!.teeth), sub].filter(Boolean).join("\n");
+      const under = [teethWords(parts[index]!.teeth), sub].filter(Boolean).join(" · ");
       return {
         band: starts ? band : null,
         cells: [
           String(index + 1),
-          { text: item.service, sub: under || null, strong: true },
+          { text: item.service, sub: under || null, note: parts[index]!.warranty, strong: true },
           ...(teethW ? [parts[index]!.teeth.length ? teethDrawing(page, parts[index]!.teeth) : ""] : []),
           ...(delivered ? [formatDentalDate(item.deliveryDate)] : []),
           String(item.units),
@@ -393,7 +347,8 @@ export function renderDentalInvoicePdf(input: {
     { dense: invoice.items.length > 1 },
   );
 
-  // ——— Totals on the right, the amount in words and how to pay on the left ———
+  // ——— One box closes the bill: the amount in words and the code that pays it on the left, the sums on
+  // the right, and under both what is still owed. A draft or cancelled bill owes nothing: no last line. ———
   // Without a discount or GST the subtotal is the total: not written twice.
   const rows: Array<[string, string, string?]> = invoice.discount > 0 || invoice.gstRate > 0 ? [["Subtotal", rupees(invoice.subtotal)]] : [];
   if (invoice.discount > 0) rows.push(["Discount", `− ${rupees(invoice.discount)}`]);
@@ -401,63 +356,35 @@ export function renderDentalInvoicePdf(input: {
     if (invoice.gstMode === "inter") rows.push([`IGST (${invoice.gstRate}%)`, rupees(invoice.igst)]);
     else rows.push([`CGST (${invoice.gstRate / 2}%)`, rupees(invoice.cgst)], [`SGST (${invoice.gstRate / 2}%)`, rupees(invoice.sgst)]);
   }
-  const boxW = 224;
-  const boxX = edge - boxW;
-  const leftW = inner - boxW - 32;
-  const boxH = rows.length * 16 + 34 + (invoice.paid > 0 ? 16 : 0);
-  const words = rupeesInWords(invoice.total);
-  const leftH = 13 + page.heightOf(words, 9.5, leftW) + (style.bankDetails ? page.heightOf(style.bankDetails, 9.5, leftW) + 23 : 0) + (invoice.notes ? page.heightOf(invoice.notes, 9.5, leftW) + 23 : 0);
-  page.ensure(Math.max(boxH, leftH) + 10);
-  const top = page.y;
-  y = top;
-  const sum = (name: string, value: string, options: { strong?: boolean; color?: string } = {}) => {
-    text(name, boxX, y, { size: 9.5, bold: options.strong, color: options.strong ? INK : MUTED });
-    text(value, boxX + 90, y, { size: 9.5, bold: options.strong, color: options.color ?? INK, width: boxW - 90, align: "right" });
-    y += 16;
-  };
-  for (const [name, value] of rows) sum(name, value);
-  if (rows.length) doc.moveTo(boxX, y + 1).lineTo(edge, y + 1).lineWidth(1).strokeColor(INK).stroke();
-  else y -= 9;
-  text("Total", boxX, y + 10, { size: 12, bold: true });
-  text(rupees(invoice.total), boxX + 70, y + 7, { size: 15, bold: true, color: page.accent, width: boxW - 70, align: "right" });
-  y += 35;
-  if (invoice.paid > 0) {
-    sum("Received", rupees(invoice.paid), { color: PAID });
-  }
-
-  page.label("Total in words", M, top, leftW);
-  let ly = top + 13 + text(words, M, top + 13, { size: 9.5, width: leftW });
-  for (const [name, body] of [["Bank transfer", style.bankDetails], ["Note", invoice.notes]] as const) {
-    if (!body) continue;
-    ly += 10;
-    page.label(name, M, ly, leftW);
-    ly += 13 + text(body, M, ly + 13, { size: 9.5, width: leftW });
-  }
-  page.y = Math.max(top + boxH, top + leftH) + 12;
-
-  // Money can come in any part on any day: each payment shows what was left after it.
+  rows.push(["Total", rupees(invoice.total)]);
+  // Money can come in any part on any day. One plain payment is told in its own line; more get a table under the box.
   const received = invoice.payments.filter((payment) => payment.amount !== 0).sort((a, b) => a.date.localeCompare(b.date));
-  if (received.length) {
-    let left = invoice.total;
-    page.ensure(74);
-    page.table(
-      [{ label: "Payment received", width: 110 }, { label: "Paid by", width: 0 }, { label: "Amount", width: 100, align: "right" }, { label: "Left to pay", width: 100, align: "right" }],
-      received.map((payment) => {
-        left = Math.max(0, Math.round((left - payment.amount) * 100) / 100);
-        return {
-          cells: [
-            formatDentalDate(payment.date),
-            [MODE_WORDS[payment.mode] ?? payment.mode, payment.ref].filter(Boolean).join(" · "),
-            { text: payment.amount < 0 ? `− ${rupees(-payment.amount)}` : rupees(payment.amount), strong: true },
-            left > 0 ? rupees(left) : { text: "Cleared", strong: true, color: PAID },
-          ],
-        };
-      }),
-      { dense: true },
-    );
-  }
+  const only = received.length === 1 && received[0]!.amount === invoice.paid && !received[0]!.ref ? received[0]! : null;
+  const paidLine = only ? `Received ${formatDentalDate(only.date)} · ${MODE_WORDS[only.mode] ?? only.mode}` : "Received";
+  if (invoice.paid > 0) rows.push([paidLine, rupees(invoice.paid)]);
+  const payable = live ? invoice.balance : 0;
+  const upi = payable > 0 && lab.deskUpiVpa ? buildUpiPayUrl({ vpa: lab.deskUpiVpa, payeeName: legal, amount: payable, note: invoice.invoiceNo })?.replaceAll("+", "%20") : null;
+  const pad = 9;
+  const plate = 60;
+  const sumW = 224;
+  const sumX = edge - pad - sumW;
+  const wordsX = M + (upi ? pad + plate + 10 : 14);
+  const wordsW = sumX - 14 - wordsX;
+  const words = rupeesInWords(invoice.total);
+  const wordsH = 11 + page.heightOf(words, 9, wordsW);
+  const scan = upi ? `Scan to pay by UPI\n${lab.deskUpiVpa}` : "";
+  const leftH = Math.max(upi ? plate : 0, wordsH + (upi ? 3 + page.heightOf(scan, 8, wordsW) : 0));
+  const owedH = live ? 29 : 0;
+  const lineH = 14.5;
+  const ruled = rows[0]![0] !== "Total";
+  const boxH = pad * 2 + Math.max(leftH, rows.length * lineH + (ruled ? 5 : 0) + 3 + owedH);
 
-  // The foot, down by the page's end when there is room: terms and signature, then how to reach the lab.
+  // How to pay by bank and the note, side by side when both are there.
+  const extras = ([["Bank transfer", style.bankDetails], ["Note", invoice.notes]] as const).filter((row): row is readonly ["Bank transfer" | "Note", string] => Boolean(row[1]));
+  const eachW = (inner - 24 * (extras.length - 1)) / Math.max(1, extras.length);
+  const extrasH = extras.length ? 13 + Math.max(...extras.map(([, body]) => page.heightOf(body, 9.5, eachW))) + 12 : 0;
+
+  // The foot: terms and signature, then how to reach the lab.
   const reach = [
     { label: "Mobile", value: lab.phone },
     { label: "Email", value: labEmail(style, input.ownerEmail) },
@@ -483,7 +410,85 @@ export function renderDentalInvoicePdf(input: {
   const termsW = inner - signW - 40;
   const termsH = style.terms ? page.heightOf(style.terms, 9, termsW) + 12 : 0;
   const footH = Math.max(40, termsH) + 5 + reachH;
-  // The table above leaves more room than the foot needs.
+
+  // The sums, the payments and the signature stay on one page: the signature never sits alone on the last one.
+  const closing = boxH + 12 + extrasH + (received.length && !only ? 34 + received.length * 22 : 0) + footH;
+  page.ensure(closing < 600 ? closing : boxH + 12);
+  const top = page.y;
+  doc.roundedRect(M, top, inner, boxH, 8).fill(page.tint);
+
+  y = top + pad;
+  if (upi) {
+    // White around the code, or phones cannot find its edges.
+    doc.roundedRect(M + pad, y, plate, plate, 5).fill("#ffffff");
+    const code = QRCode.create(upi, { errorCorrectionLevel: "L" }).modules;
+    const cell = 52 / code.size;
+    for (let row = 0; row < code.size; row += 1) {
+      for (let col = 0; col < code.size; col += 1) {
+        // A hair over one cell, so viewers show no white lines between them.
+        if (code.get(row, col)) doc.rect(M + pad + 4 + col * cell, y + 4 + row * cell, cell + 0.1, cell + 0.1);
+      }
+    }
+    doc.fill("#000000");
+  }
+  page.label("Total in words", wordsX, y, wordsW);
+  text(words, wordsX, y + 11, { size: 9, width: wordsW });
+  if (upi) text(scan, wordsX, y + wordsH + 3, { size: 8, color: MUTED, width: wordsW });
+
+  for (const [name, value] of rows) {
+    const total = name === "Total";
+    if (total && ruled) {
+      doc.moveTo(sumX + 10, y + 1).lineTo(sumX + sumW - 10, y + 1).lineWidth(0.8).strokeColor(INK).stroke();
+      y += 5;
+    }
+    text(name, sumX + 10, y + (total ? 0 : 1), { size: total ? 10 : 8.5, bold: total, color: total ? INK : MUTED });
+    text(value, sumX + sumW - 110, y - (total ? 1 : 0), { size: total ? 11 : 9, bold: total, color: name === paidLine ? PAID : INK, width: 100, align: "right" });
+    y += lineH;
+  }
+
+  // What is still owed, right under the sums.
+  if (live) {
+    const at = top + boxH - pad - owedH;
+    const small = paidUp ? "Nothing is left to pay" : invoice.dueDate && invoice.dueShown !== false ? `Please pay by ${formatDentalDate(invoice.dueDate)}` : "";
+    doc.roundedRect(sumX, at, sumW, owedH, 6).fill(paidUp ? PAID : page.accent);
+    text(paidUp ? "Paid in full" : "Balance due", sumX + 10, at + (small ? 3 : 8), { size: 9.5, bold: true, color: "#ffffff" });
+    if (small) text(small, sumX + 10, at + 16, { size: 7, color: "#e3ece9" });
+    text(rupees(paidUp ? 0 : invoice.balance), sumX + sumW - 130, at + 5, { size: 14, bold: true, color: "#ffffff", width: 120, align: "right" });
+  }
+  page.y = top + boxH + 12;
+
+  if (extras.length) {
+    page.ensure(extrasH - 12);
+    extras.forEach(([name, body], at) => {
+      const x = M + at * (eachW + 24);
+      page.label(name, x, page.y, eachW);
+      text(body, x, page.y + 13, { size: 9.5, width: eachW });
+    });
+    page.y += extrasH;
+  }
+
+  // Each payment shows what was left after it.
+  if (received.length && !only) {
+    let left = invoice.total;
+    page.ensure(74);
+    page.table(
+      [{ label: "Payment received", width: 110 }, { label: "Paid by", width: 0 }, { label: "Amount", width: 100, align: "right" }, { label: "Left to pay", width: 100, align: "right" }],
+      received.map((payment) => {
+        left = Math.max(0, Math.round((left - payment.amount) * 100) / 100);
+        return {
+          cells: [
+            formatDentalDate(payment.date),
+            [MODE_WORDS[payment.mode] ?? payment.mode, payment.ref].filter(Boolean).join(" · "),
+            { text: payment.amount < 0 ? `− ${rupees(-payment.amount)}` : rupees(payment.amount), strong: true },
+            left > 0 ? rupees(left) : { text: "Cleared", strong: true, color: PAID },
+          ],
+        };
+      }),
+      { dense: true },
+    );
+  }
+
+  // The foot goes down by the page's end when there is room. The part above leaves more space than it needs.
   page.y -= 12;
   page.ensure(footH);
   const foot = Math.max(page.y, page.H - 50 - 2 - footH);
