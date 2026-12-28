@@ -535,12 +535,12 @@ export async function listDentalClaimsOf(labId: string, caseId: string) {
   return rows.map((row) => fromDoc<DentalCase>(row)!);
 }
 
-export async function listDentalCases(filter: { labId?: string; clientId?: string; status?: DentalCaseStatus[]; uninvoiced?: boolean }, limit = 0) {
+export async function listDentalCases(filter: { labId?: string; clientId?: string; status?: DentalCaseStatus[]; uninvoiced?: boolean; draftId?: string }, limit = 0) {
   const query: Record<string, unknown> = {};
   if (filter.labId) query.labId = filter.labId;
   if (filter.clientId) query.clientId = filter.clientId;
   if (filter.status?.length) query.status = { $in: filter.status };
-  if (filter.uninvoiced) query.invoiceId = null;
+  if (filter.uninvoiced) query.invoiceId = filter.draftId ? { $in: [null, filter.draftId] } : null;
   const rows = await cases().find(query, mongoOptions()).sort({ createdAt: -1 }).limit(limit).toArray();
   return rows.map((row) => fromDoc<DentalCase>(row)!);
 }

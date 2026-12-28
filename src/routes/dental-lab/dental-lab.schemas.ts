@@ -78,7 +78,7 @@ export const invoiceBody = z.object({
   prices: z.record(id, z.number().min(0).max(500000)).optional(),
   extraItems: z
     .array(z.object({ service: z.string().max(80), details: z.string().max(240).nullable().optional(), patientRef: z.string().max(80).nullable().optional(), units: z.number().int().min(1).max(999), rate: z.number().min(0).max(500000), deliveryDate: isoDate.nullable().optional() }))
-    .max(50)
+    .max(100)
     .optional(),
   invoiceDate: isoDate.nullable().optional(),
   dueDate: isoDate.nullable().optional(),

@@ -58,14 +58,6 @@ export function registerDentalLabRoutes(app: AppInstance, service: DentalLabServ
     const { pdf, fileName } = await service.invoicePreview(await me(request), request.body ?? undefined);
     return sendFile(reply as never, { contentType: "application/pdf", fileName, data: pdf });
   });
-  app.get(
-    "/dental-lab/clients/:clientId/report",
-    { schema: { params: z.object({ clientId: id }), querystring: z.object({ from: isoDate.optional(), to: isoDate.optional() }) } },
-    async (request, reply) => {
-      const { pdf, fileName } = await service.clientReport(await me(request), request.params.clientId, request.query);
-      return sendFile(reply as never, { contentType: "application/pdf", fileName, data: pdf });
-    },
-  );
   app.put(
     "/dental-lab/profile/automation",
     { schema: { body: z.object({ dailyDigest: z.boolean().optional(), weeklyDues: z.boolean().optional(), monthlyDrafts: z.boolean().optional() }) } },
@@ -79,6 +71,11 @@ export function registerDentalLabRoutes(app: AppInstance, service: DentalLabServ
     const { pdf, fileName } = await service.revenueReport(await me(request), request.query.months ?? 12);
     return sendFile(reply as never, { contentType: "application/pdf", fileName, data: pdf });
   });
+  app.get(
+    "/dental-lab/clients/:clientId/account",
+    { schema: { params: z.object({ clientId: id }), querystring: z.object({ from: isoDate.optional(), to: isoDate.optional() }) } },
+    async (request) => service.clientAccount(await me(request), request.params.clientId, request.query),
+  );
   app.get(
     "/dental-lab/clients/:clientId/statement",
     { schema: { params: z.object({ clientId: id }), querystring: z.object({ from: isoDate.optional(), to: isoDate.optional() }) } },
@@ -101,8 +98,8 @@ export function registerDentalLabRoutes(app: AppInstance, service: DentalLabServ
 
   app.get(
     "/dental-lab/cases",
-    { schema: { querystring: z.object({ status: statusEnum.optional(), clientId: id.optional(), uninvoiced: z.enum(["1", "0"]).optional() }) } },
-    async (request) => service.labCases(await me(request), { status: request.query.status, clientId: request.query.clientId, uninvoiced: request.query.uninvoiced === "1" }),
+    { schema: { querystring: z.object({ status: statusEnum.optional(), clientId: id.optional(), uninvoiced: z.enum(["1", "0"]).optional(), draftId: id.optional() }) } },
+    async (request) => service.labCases(await me(request), { status: request.query.status, clientId: request.query.clientId, uninvoiced: request.query.uninvoiced === "1", draftId: request.query.draftId }),
   );
   app.post("/dental-lab/cases", { schema: { body: caseBody.extend({ clientId: id }) } }, async (request) => service.labAddCase(await me(request), request.body));
   app.get(
@@ -205,6 +202,7 @@ export function registerDentalLabRoutes(app: AppInstance, service: DentalLabServ
   );
   app.get("/dental-lab/invoices/summary", async (request) => service.invoiceSummary(await me(request)));
   app.post("/dental-lab/invoices", { schema: { body: invoiceBody } }, async (request) => service.createInvoice(await me(request), request.body));
+  app.put("/dental-lab/invoices/:invoiceId", { schema: { params: z.object({ invoiceId: id }), body: invoiceBody } }, async (request) => service.createInvoice(await me(request), request.body, request.params.invoiceId));
   app.get("/dental-lab/invoices/:invoiceId", { schema: { params: z.object({ invoiceId: id }) } }, async (request) => service.labInvoice(await me(request), request.params.invoiceId));
   app.post("/dental-lab/invoices/:invoiceId/send", { schema: { params: z.object({ invoiceId: id }) } }, async (request) => service.sendInvoice(await me(request), request.params.invoiceId));
   app.post("/dental-lab/invoices/:invoiceId/remind", { schema: { params: z.object({ invoiceId: id }) } }, async (request) => service.remindInvoice(await me(request), request.params.invoiceId));

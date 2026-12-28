@@ -48,7 +48,7 @@ export type Cell = { label: string; value: string; share: number; strong?: boole
 export type Column = { label: string; width: number; align?: "left" | "right" | "center" };
 /** A cell that draws itself: it says how high it is, and gets its place and width. */
 export type CellDrawing = { height: number; draw: (x: number, y: number, width: number) => void };
-export type TableRow = { cells: Array<string | { text: string; sub?: string | null; /** One more line under it, in the paper's colour. */ note?: string | null; strong?: boolean; color?: string } | CellDrawing>; band?: string | null; highlight?: boolean };
+export type TableRow = { cells: Array<string | { text: string; sub?: string | null; /** One more line under it, in the paper's colour. */ note?: string | null; strong?: boolean; color?: string } | CellDrawing>; band?: string | null; /** At the right end of the band. */ bandRight?: string | null; highlight?: boolean };
 
 const W = 595.28;
 const H = 841.89;
@@ -64,6 +64,15 @@ export function luminanceOf(hex: string) {
   return r! * 0.2126 + g! * 0.7152 + b! * 0.0722;
 }
 
+/** A colour dark enough to read as words on white: a light one is mixed toward black until it is. */
+function readable(hex: string) {
+  let color = hex;
+  for (let step = 1; step < 10 && luminanceOf(color) > 0.2; step += 1) {
+    color = `#${[1, 3, 5].map((index) => Math.round(parseInt(hex.slice(index, index + 2), 16) * (1 - step / 10)).toString(16).padStart(2, "0")).join("")}`;
+  }
+  return color;
+}
+
 export function letterheadDocument(input: {
   title: string;
   prescription?: { date: string; number?: string };
@@ -75,14 +84,14 @@ export function letterheadDocument(input: {
   band: { label: string; meta?: string | null };
   /** powered: "Powered by ClinicTurn" with its mark, in place of words in the line. */
   footer: { note?: string | null; line: string; powered?: boolean };
-  /** White page, thin lines and no bands. The caller draws the top of the first page itself. */
+  /** White page and thin lines; tables have a coloured head. The caller draws the top of the first page itself. */
   plain?: boolean;
 }) {
   const accent = input.accent && /^#[0-9a-f]{6}$/i.test(input.accent) ? input.accent : DEFAULT_ACCENT;
   // Contrasting text for custom prescription backgrounds; leave other documents alone.
   const luminance = luminanceOf(accent);
-  const onAccent = input.prescription && luminance > 0.18 ? "#000000" : "#ffffff";
-  const accentText = input.prescription && luminance > 0.14 ? INK : accent;
+  const onAccent = input.prescription && luminance > 0.18 ? "#000000" : input.plain && luminance > 0.4 ? INK : "#ffffff";
+  const accentText = input.prescription && luminance > 0.14 ? INK : input.plain ? readable(accent) : accent;
   const tint = shade(accent, 0.93);
   const strongTint = shade(accent, 0.85);
   const doc = new PDFDocument({ size: "A4", margin: 0, bufferPages: true, info: { Title: input.title, Author: input.head.name } });
@@ -133,7 +142,7 @@ export function letterheadDocument(input: {
 
   // ——— Letterhead ———
   const plain = Boolean(input.plain);
-  if (!plain) doc.rect(0, 0, W, 6).fill(accent);
+  doc.rect(0, 0, W, 6).fill(accent);
   let y = plain ? 32 : 28;
   let textX = M;
   const logoSize = 56;
@@ -240,7 +249,7 @@ export function letterheadDocument(input: {
   const ensure = (height: number) => {
     if (state.y + height <= bottom) return false;
     doc.addPage();
-    if (!plain) doc.rect(0, 0, W, 6).fill(accent);
+    doc.rect(0, 0, W, 6).fill(accent);
     text(`${input.head.name} · ${input.band.label}${input.band.meta ? ` · ${input.band.meta}` : ""} (continued)`, M, 18, { size: 8, color: MUTED, width: inner });
     state.y = 40;
     return true;
@@ -310,26 +319,29 @@ export function letterheadDocument(input: {
   };
 
   /** A bordered table; its header repeats on a new page. A row's `band` starts a group (an order). */
-  const table = (columns: Column[], rows: TableRow[], options: { empty?: string; dense?: boolean } = {}) => {
+  const table = (columns: Column[], rows: TableRow[], options: { empty?: string; dense?: boolean; /** On a plain page: a line under the head, not a filled one. */ quiet?: boolean } = {}) => {
     const cellSize = input.prescription ? 11.5 : 9.5;
     const strongSize = input.prescription ? 12 : 10;
     const pad = input.prescription ? 10 : options.dense ? 4 : 7;
     const headerHeight = input.prescription ? 32 : 22;
-    // A plain table has no box: its text lines up with the page's own edges.
-    const gutter = (index: number) => (plain && index === 0 ? 0 : 6);
-    const cellW = (index: number) => widths[index]! - gutter(index) - (plain && index === columns.length - 1 ? 0 : 6);
+    // A plain table has no box: its outer text keeps a little more off the page's edges.
+    const gutter = (index: number) => (plain && index === 0 ? 10 : 6);
+    const cellW = (index: number) => widths[index]! - gutter(index) - (plain && index === columns.length - 1 ? 10 : 6);
+    const filled = plain && !options.quiet;
+    const headText = filled || input.prescription ? onAccent : MUTED;
     const widths = columns.map((column) => column.width);
     const flex = widths.findIndex((width) => width === 0);
     if (flex >= 0) widths[flex] = inner - widths.reduce((sum, width) => sum + width, 0);
     const head = () => {
-      if (plain) doc.moveTo(M, state.y + headerHeight).lineTo(W - M, state.y + headerHeight).lineWidth(1).strokeColor(INK).stroke();
+      if (filled) doc.roundedRect(M, state.y, inner, headerHeight, 5).fill(accent);
+      else if (plain) doc.moveTo(M, state.y + headerHeight).lineTo(W - M, state.y + headerHeight).lineWidth(1).strokeColor(INK).stroke();
       else {
         doc.rect(M, state.y, inner, headerHeight).fill(input.prescription ? accent : tint);
         doc.rect(M, state.y, inner, headerHeight).lineWidth(0.7).strokeColor(LINE).stroke();
       }
       let x = M;
       columns.forEach((column, index) => {
-        text(column.label, x + gutter(index), state.y + (input.prescription ? 10 : 7), { size: input.prescription ? 10 : 8, bold: true, color: input.prescription ? onAccent : MUTED, width: cellW(index), align: column.align });
+        text(column.label, x + gutter(index), state.y + (input.prescription ? 10 : 7), { size: input.prescription ? 10 : 8, bold: true, color: headText, width: cellW(index), align: column.align });
         x += widths[index]!;
       });
       state.y += headerHeight;
@@ -351,7 +363,8 @@ export function letterheadDocument(input: {
       });
       const rowH = Math.max(...cellHeights) + pad * 2;
       // Long names in a band wrap; the band grows with them.
-      const bandText = row.band ? heightOf(row.band, 8.5, inner - 16, true) : 0;
+      const rightW = row.bandRight ? inner * 0.5 : 0;
+      const bandText = row.band ? Math.max(heightOf(row.band, 8.5, inner - 20 - rightW, true), row.bandRight ? heightOf(row.bandRight, 8, rightW - 10) : 0) : 0;
       const bandH = row.band ? (bandText > 18 ? bandText + 8 : 20) : 0;
       if (ensure(rowH + bandH)) head();
       if (row.band) {
@@ -359,7 +372,9 @@ export function letterheadDocument(input: {
           doc.rect(M, state.y, inner, bandH).fill(shade(accent, 0.96));
           doc.rect(M, state.y, inner, bandH).lineWidth(0.7).strokeColor(LINE).stroke();
         }
-        text(row.band, M + (plain ? 0 : 8), state.y + (plain ? 9 : 6), { size: 8.5, bold: true, color: accent, width: inner - 16 });
+        else doc.rect(M, state.y, inner, bandH).fill(tint);
+        text(row.band, M + (plain ? 10 : 8), state.y + (plain ? 4 : 6), { size: 8.5, bold: true, color: plain ? accentText : accent, width: inner - 20 - rightW });
+        if (row.bandRight) text(row.bandRight, M + inner - rightW, state.y + (plain ? 4.5 : 6.5), { size: 8, color: MUTED, width: rightW - 10, align: "right" });
         state.y += bandH;
       }
       if (input.prescription && rowIndex++ % 2) doc.rect(M, state.y, inner, rowH).fill("#f7f9fb");
@@ -375,7 +390,7 @@ export function letterheadDocument(input: {
         else {
           text(cell.text, left, state.y + pad, { size: strongSize, bold: cell.strong, color: cell.color ?? INK, width, align });
           if (cell.sub) text(cell.sub, left, doc.y + 1, { size: 8, color: MUTED, width, align });
-          if (cell.note) text(cell.note, left, doc.y + 1, { size: 8, bold: true, color: accent, width, align });
+          if (cell.note) text(cell.note, left, doc.y + 1, { size: 8, bold: true, color: plain ? accentText : accent, width, align });
         }
         x += widths[index]!;
 
@@ -453,6 +468,11 @@ export function letterheadDocument(input: {
     finish,
     accent,
     accentText,
+    onAccent,
+    /** Room left on this page. */
+    get room() {
+      return bottom - state.y;
+    },
     tint,
     strongTint,
     M,

@@ -343,6 +343,15 @@ describe("dental lab", () => {
     assert.equal(statement.pdf.subarray(0, 4).toString(), "%PDF");
     assert.match(statement.fileName, /^Smile-Care-offline-statement-2026-11-01-to-2026-12-31\.pdf$/);
     await assert.rejects(service.clientStatement(labOwner, client.id, { from: "2026-12-31", to: "2026-11-01" }), { statusCode: 400 });
+
+    // The page shows the same account: what was owed before, each line's balance, and what is owed after.
+    const account = await service.clientAccount(labOwner, client.id, { from: "2026-11-01", to: "2026-12-31" });
+    assert.ok(account.rows.length, "bills and payments of the period");
+    assert.equal(account.balance, Math.round((account.opening + account.invoiced - account.received) * 100) / 100);
+    assert.equal(account.rows.at(-1)!.balance, account.balance);
+    const later = await service.clientAccount(labOwner, client.id, { from: "2027-01-01", to: "2027-01-31" });
+    assert.equal(later.opening, account.balance, "the next period starts where this one ended");
+    await assert.rejects(service.clientAccount({ ...labOwner, id: "someone", role: "receptionist" }, client.id, {}), { statusCode: 403 });
   });
 
   test("remakes: a linked new case with the reason; the lab's own mistakes are free on the invoice; counted in revenue", async () => {
@@ -434,17 +443,37 @@ describe("dental lab", () => {
     assert.equal((await service.searchCases(labOwner, { warranty: "ended" })).cases.some((row) => row.id === crown.id), true);
   });
 
-  test("reports: a clinic's full report, dues and revenue, as PDFs", async () => {
+  test("a draft is changed and keeps its number; each item has its own delivery day; a saved \"LAB\" is no prefix", async () => {
     const client = (await service.clients(labOwner)).clients.find((row) => row.name === "Smile Care (offline)")!;
+    const line = (service_: string, units: number, rate: number, deliveryDate: string) => ({ service: service_, units, rate, deliveryDate });
+    const input = { clientId: client.id, caseIds: [], invoiceDate: "2026-03-31" };
+    const draft = await service.createInvoice(labOwner, { ...input, extraItems: [line("March crown", 1, 1000, "2026-03-05")] });
+    assert.equal(draft.status, "draft");
+    assert.ok(!draft.invoiceNo.startsWith("LAB-"), draft.invoiceNo);
+    const changed = await service.createInvoice(labOwner, { ...input, extraItems: [line("March crown", 2, 1000, "2026-03-05"), line("March bridge", 3, 500, "2026-03-19")] }, draft.id);
+    assert.equal(changed.id, draft.id);
+    assert.equal(changed.invoiceNo, draft.invoiceNo);
+    assert.equal(changed.total, 3500);
+    assert.deepEqual(changed.items.map((item) => item.deliveryDate), ["2026-03-05", "2026-03-19"]);
+    const month = await service.clientAccount(labOwner, client.id, { from: "2026-03-01", to: "2026-03-31" });
+    assert.equal(month.work.some((row) => row.invoiceId === draft.id), false, "a draft is not on the statement");
+    const sent = await service.createInvoice(labOwner, { ...input, extraItems: [line("March crown", 2, 1000, "2026-03-05")], send: true }, draft.id);
+    assert.equal(sent.status, "sent");
+    await assert.rejects(service.createInvoice(labOwner, { ...input, extraItems: [line("March crown", 1, 1, "2026-03-05")] }, draft.id), { statusCode: 409 });
+    const after = await service.clientAccount(labOwner, client.id, { from: "2026-03-01", to: "2026-03-31" });
+    assert.equal(after.work.find((row) => row.invoiceId === draft.id)!.date, "2026-03-05", "work sits on its delivery day, not the bill's");
+    await service.removeInvoice(labOwner, draft.id);
+    await assert.rejects(service.createInvoice(labOwner, { ...input, extraItems: [line("Late crown", 1, 1, "2199-01-01")] }), { statusCode: 400 });
+  });
+
+  test("reports: dues and revenue, as PDFs", async () => {
     for (const report of [
-      await service.clientReport(labOwner, client.id, { from: "2026-01-01", to: "2026-12-31" }),
       await service.duesReport(labOwner),
       await service.revenueReport(labOwner, 12),
     ]) {
       assert.equal(report.pdf.subarray(0, 4).toString(), "%PDF");
       assert.match(report.fileName, /\.pdf$/);
     }
-    await assert.rejects(service.clientReport(labOwner, client.id, { from: "2026-12-31", to: "2026-01-01" }), { statusCode: 400 });
   });
 
   test("automations: off until turned on; last month's drafts on the 1st, Monday dues, morning digest, each once", async () => {
