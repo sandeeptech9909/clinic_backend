@@ -685,7 +685,8 @@ export function createDentalLabService(notifications: NotificationService, secre
     const pdf = await renderDentalReportPdf({
       lab,
       title: "Dues report",
-      subtitle: `What clinics owe as on ${formatDentalDate(today)}: ${unpaid.length} unpaid invoice${unpaid.length === 1 ? "" : "s"} from ${clinics.length} clinic${clinics.length === 1 ? "" : "s"}.`,
+      period: `As on ${formatDentalDate(today)}`,
+      note: `${unpaid.length} unpaid invoice${unpaid.length === 1 ? "" : "s"} from ${clinics.length} clinic${clinics.length === 1 ? "" : "s"}.`,
       summary: [
         ["Outstanding", money(outstanding)],
         ["Overdue", money(overdue)],
@@ -904,6 +905,7 @@ export function createDentalLabService(notifications: NotificationService, secre
       invoiced: sum(rows.filter((row) => row.kind === "invoice").map((row) => row.debit)),
       received: sum(rows.filter((row) => row.kind === "payment").map((row) => row.credit - row.debit)),
       balance,
+      owedNow: sum(invoices.map((row) => row.balance)),
       advance,
       overdue: sum(invoices.filter((row) => row.balance > 0 && row.dueDate && row.dueDate < today).map((row) => row.balance)),
     };
@@ -1236,7 +1238,8 @@ export function createDentalLabService(notifications: NotificationService, secre
       const pdf = await renderDentalReportPdf({
         lab,
         title: "Revenue report",
-        subtitle: `${label(first)} to ${label(last)} (${data.monthly.length} months)`,
+        period: first === last ? label(first) : `${label(first)} to ${label(last)}`,
+        note: `${data.monthly.length} month${data.monthly.length === 1 ? "" : "s"} · Printed on ${formatDentalDate(data.today)}`,
         summary: [
           ["Billed", money(sum((row) => row.billed))],
           ["Collected", money(sum((row) => row.collected))],
