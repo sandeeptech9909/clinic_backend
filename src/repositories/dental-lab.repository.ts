@@ -102,7 +102,12 @@ export type DentalDispatch = {
   byName: string;
 };
 
+/** Anything charged besides the items, in the lab's own words: courier, urgent work, a metal try-in. */
+export type DentalCharge = { label: string; amount: number };
+
 export type DentalCase = {
+  /** Charged along with this item when it is billed. On an order of more items, the first one carries them. */
+  charges?: DentalCharge[];
   agreedRate?: number | null;
   work?: import("../services/dental-lab/production.ts").Work;
   firstDelivery?: string | null;
@@ -158,6 +163,10 @@ export type DentalCase = {
 };
 
 export type DentalInvoiceItem = {
+  /** An extra charge: a name and an amount, not work that was made. */
+  kind?: "charge";
+  /** The order item an extra charge came with (caseId stays null: it is not that item's own line). */
+  chargeOf?: string;
   caseId: string | null;
   caseNo: number | null;
   /** The item's id as billed ("CDL-0042-2", or "CDL-0042" for a one-item order). */

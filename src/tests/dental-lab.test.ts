@@ -337,6 +337,48 @@ describe("dental lab", () => {
     await service.saveInvoiceStyle(labOwner, { autoReminders: false });
   });
 
+  test("extra charges: with an order or on a bill, they are billed once and are not counted as work", async () => {
+    const client = await service.addClient(labOwner, { name: "Charge Clinic", phone: "9800000061" });
+    const order = await service.labAddCase(labOwner, {
+      clientId: client.id, patientName: "C. Rao", workName: "Charge crown", teeth: [11], units: 1,
+      moreItems: [{ workName: "Charge bridge", teeth: [21, 22], units: 2 }],
+      charges: [{ label: " Extra  zirconia ", amount: 250.5 }],
+    });
+    const [first, second] = order.items;
+    assert.deepEqual((await service.labCase(labOwner, first!.id)).charges, [{ label: "Extra zirconia", amount: 250.5 }]);
+    assert.equal((await service.labCase(labOwner, second!.id)).charges, undefined, "an order's charge is not on each of its items");
+
+    // Changed on the order, and left alone by an edit that does not mention it.
+    const same = { patientName: "C. Rao", workName: "Charge crown", teeth: [11], units: 1 };
+    await service.editCase(labOwner, first!.id, { ...same, charges: [{ label: "Extra zirconia", amount: 300 }] });
+    await service.editCase(labOwner, first!.id, { ...same, notes: "Soon" });
+    assert.equal((await service.labCase(labOwner, first!.id)).charges?.[0]?.amount, 300);
+    await assert.rejects(service.editCase(labOwner, first!.id, { ...same, charges: [{ label: " ", amount: 10 }] }), /what the extra charge is for/);
+
+    // Not billed yet, the month already shows it.
+    const waiting = await service.clientAccount(labOwner, client.id, {});
+    assert.deepEqual(waiting.work.filter((row) => row.charge).map((row) => [row.service, row.units, row.amount]), [["Extra zirconia", 0, 300]]);
+
+    // The first item is cancelled: the charge goes on with the other one.
+    await service.setCaseStatus(labOwner, first!.id, { status: "cancelled" });
+    const bill = { clientId: client.id, caseIds: [second!.id], prices: { [second!.id]: 1000 }, charges: [{ label: "Courier", amount: 80 }] };
+    const draft = await service.createInvoice(labOwner, bill);
+    assert.deepEqual(draft.items.map((item) => [item.service, item.amount, item.kind, item.chargeOf]), [["Charge bridge", 2000, undefined, undefined], ["Extra zirconia", 300, "charge", second!.id], ["Courier", 80, "charge", undefined]]);
+    assert.equal(draft.total, 2380);
+    const sent = await service.createInvoice(labOwner, { ...bill, charges: [{ label: "Courier", amount: 100 }], send: true }, draft.id);
+    assert.equal(sent.total, 2400, "saving the draft again does not add the order's charge twice");
+    assert.ok((await service.labInvoicePdf(labOwner, sent.id)).pdf.length > 1000);
+
+    const account = await service.clientAccount(labOwner, client.id, {});
+    assert.equal(account.balance, 2400);
+    assert.equal(account.work.reduce((sum, row) => sum + (row.amount ?? 0), 0), 2400);
+    assert.equal(account.work.reduce((sum, row) => sum + row.units, 0), 2);
+
+    // A bill can be charges alone, but not nothing.
+    assert.equal((await service.createInvoice(labOwner, { clientId: client.id, caseIds: [], charges: [{ label: "Visit", amount: 150 }] })).total, 150);
+    await assert.rejects(service.createInvoice(labOwner, { clientId: client.id, caseIds: [], charges: [] }), { statusCode: 400 });
+  });
+
   test("a clinic's statement: brought forward, invoices, payments and the balance, as a PDF", async () => {
     const client = (await service.clients(labOwner)).clients.find((row) => row.name === "Smile Care (offline)")!;
     const statement = await service.clientStatement(labOwner, client.id, { from: "2026-11-01", to: "2026-12-31" });

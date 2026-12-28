@@ -5,6 +5,8 @@ export const statusEnum = z.enum(["placed", "received", "in_progress", "trial", 
 export const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 export const id = z.string().min(1).max(64);
 
+const charges = z.array(z.object({ label: z.string().max(80), amount: z.number().positive().max(500000) })).max(20).optional();
+
 /** One more item in the same order: what to make, for which teeth. */
 export const itemBody = z.object({
   rateId: z.string().max(64).nullable().optional(),
@@ -37,6 +39,8 @@ export const caseBody = z.object({
   notes: z.string().max(600).nullable().optional(),
   /** Items after the first, in one order. Up to 10 in all. */
   moreItems: z.array(itemBody).max(9).optional(),
+  /** Charged besides the items. Only the lab sets them. */
+  charges,
 });
 
 export const fileBody = z.object({ fileName: z.string().max(160), data: z.string().max(12 * 1024 * 1024) });
@@ -80,6 +84,8 @@ export const invoiceBody = z.object({
     .array(z.object({ service: z.string().max(80), details: z.string().max(240).nullable().optional(), patientRef: z.string().max(80).nullable().optional(), units: z.number().int().min(1).max(999), rate: z.number().min(0).max(500000), deliveryDate: isoDate.nullable().optional() }))
     .max(100)
     .optional(),
+  /** Charges of this bill alone; those of its orders come with the orders. */
+  charges,
   invoiceDate: isoDate.nullable().optional(),
   dueDate: isoDate.nullable().optional(),
   discount: z.number().min(0).max(10_000_000).optional(),

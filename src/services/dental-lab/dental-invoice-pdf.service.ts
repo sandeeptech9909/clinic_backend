@@ -16,7 +16,7 @@ const LINE = "#d5dfdb";
 
 /** What sits under one heading on a bill: a patient's work ordered on one day. A bill made before those were kept goes by its order. */
 const billGroup = (item: DentalInvoice["items"][number]) =>
-  item.orderDate ? [item.patientRef, item.doctorName, item.orderDate].join("|") : (item.groupId ?? item.patientRef ?? null);
+  item.kind && !item.chargeOf ? "charges" : item.orderDate ? [item.patientRef, item.doctorName, item.orderDate].join("|") : (item.groupId ?? item.patientRef ?? null);
 
 /** A colour mixed toward white: 0 is the colour, 1 is white. */
 function tint(hex: string, amount: number) {
@@ -369,15 +369,16 @@ export function renderDentalInvoicePdf(input: {
       // Which teeth, on which side, in words; the cross beside it shows the same.
       const under = [teethWords(parts[index]!.teeth), sub].filter(Boolean).join(" · ");
       return {
-        band: starts ? who || order || ordered || null : null,
+        band: starts ? (key === "charges" ? "Extra charges" : who || order || ordered || null) : null,
         bandRight: starts && (who || order) ? ordered || null : null,
         cells: [
           String(index + 1),
           { text: item.service, sub: under || null, note: parts[index]!.warranty, strong: true },
           ...(teethW ? [parts[index]!.teeth.length ? teethDrawing(page, parts[index]!.teeth) : ""] : []),
           ...(delivered ? [formatDentalDate(item.deliveryDate)] : []),
-          String(item.units),
-          rupees(item.rate),
+          // An extra charge is one amount: no units, no price for one.
+          item.kind ? "" : String(item.units),
+          item.kind ? "" : rupees(item.rate),
           { text: rupees(item.amount), strong: true },
         ],
       };
@@ -463,6 +464,8 @@ export type DentalStatementRow = { date: string; kind: "invoice" | "payment"; in
 /** One item the lab made for the clinic. No amount: its price is not set yet. */
 export type DentalWorkLine = {
   date: string;
+  /** An extra charge, not work: it has no units. */
+  charge?: boolean;
   caseId: string | null;
   orderId: string | null;
   patientRef: string | null;
@@ -537,7 +540,7 @@ export function renderDentalStatementPdf(input: {
 
   if (work.length) {
     const units = work.reduce((sum, row) => sum + row.units, 0);
-    heading(page, "Work made", `${count(work.length, "item")} · ${count(units, "unit")}`);
+    heading(page, "Work made", `${count(work.filter((row) => !row.charge).length, "item")} · ${count(units, "unit")}`);
     page.table(
       [
         { label: "Delivered", width: 76 },
@@ -555,7 +558,7 @@ export function renderDentalStatementPdf(input: {
               row.delivered ? formatDentalDate(row.date) : "In work",
               row.patientRef ?? "-",
               { text: row.service, sub: [row.orderId, teethWords(teeth), rest].filter(Boolean).join(" · ") || null, note: warranty, strong: true },
-              String(row.units),
+              row.charge ? "" : String(row.units),
               row.invoiceNo ?? "Not billed",
               { text: row.amount === null ? "-" : row.amount ? rupees(row.amount) : "Free", strong: true },
             ],
