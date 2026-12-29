@@ -366,14 +366,12 @@ export function renderDentalInvoicePdf(input: {
       const who = [item.patientRef ? `Patient ${item.patientRef}` : null, doctor].filter(Boolean).join("  ·  ");
       const ordered = [who ? order : null, item.orderDate ? `Ordered ${formatDentalDate(item.orderDate)}` : null].filter(Boolean).join("  ·  ");
       const sub = [item.orderId && (orders.length > 1 || item.orderId !== item.groupId) ? item.orderId : null, parts[index]!.rest].filter(Boolean).join(" · ");
-      // Which teeth, on which side, in words; the cross beside it shows the same.
-      const under = [teethWords(parts[index]!.teeth), sub].filter(Boolean).join(" · ");
       return {
         band: starts ? (key === "charges" ? "Extra charges" : who || order || ordered || null) : null,
         bandRight: starts && (who || order) ? ordered || null : null,
         cells: [
           String(index + 1),
-          { text: item.service, sub: under || null, note: parts[index]!.warranty, strong: true },
+          { text: item.service, sub: sub || null, note: parts[index]!.warranty, strong: true },
           ...(teethW ? [parts[index]!.teeth.length ? teethDrawing(page, parts[index]!.teeth) : ""] : []),
           ...(delivered ? [formatDentalDate(item.deliveryDate)] : []),
           // An extra charge is one amount: no units, no price for one.
