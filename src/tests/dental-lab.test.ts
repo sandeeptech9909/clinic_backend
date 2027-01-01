@@ -519,15 +519,19 @@ describe("dental lab", () => {
   });
 
   test("automations: off until turned on; last month's drafts on the 1st, Monday dues, morning digest, each once", async () => {
-    const monday = new Date("2027-01-04T06:30:00Z"); // 12:00 India, the first Monday of January
+    // 12:00 India on the first Monday of next month, so the cases delivered by these tests are "last month".
+    const india = new Date(Date.now() + 5.5 * 3600_000);
+    const monday = new Date(Date.UTC(india.getUTCFullYear(), india.getUTCMonth() + 1, 1, 6, 30));
+    monday.setUTCDate(1 + ((8 - monday.getUTCDay()) % 7));
+    const hoursLater = (hours: number) => new Date(monday.getTime() + hours * 3600_000);
     assert.deepEqual(await service.runLabAutomations(monday), { digests: 0, duesReports: 0, drafts: 0 }, "nothing until the owner turns it on");
     const unbilledBefore = (await service.labCases(labOwner, { status: "delivered", uninvoiced: true })).cases.length;
     assert.ok(unbilledBefore > 0, "delivered cases wait to be billed");
     const client = (await service.clients(labOwner)).clients.find((row) => row.name === "Smile Care (offline)")!;
-    await service.labAddCase(labOwner, { clientId: client.id, patientName: "Late Lata", workName: "Bridge", teeth: [14, 15, 16], dueDate: "2026-12-30" });
+    await service.labAddCase(labOwner, { clientId: client.id, patientName: "Late Lata", workName: "Bridge", teeth: [14, 15, 16], dueDate: new Date(monday.getTime() - 5 * 86400_000).toISOString().slice(0, 10) });
     await service.saveAutomation(labOwner, { dailyDigest: true, weeklyDues: true, monthlyDrafts: true });
     assert.equal((await service.profile(labOwner)).automation.monthlyDrafts, true);
-    assert.deepEqual(await service.runLabAutomations(new Date("2027-01-04T20:30:00Z")), { digests: 0, duesReports: 0, drafts: 0 }, "not at night");
+    assert.deepEqual(await service.runLabAutomations(hoursLater(14)), { digests: 0, duesReports: 0, drafts: 0 }, "not at night");
 
     const first = await service.runLabAutomations(monday);
     assert.ok(first.drafts > 0, "draft invoices for last month's delivered cases");
@@ -537,7 +541,7 @@ describe("dental lab", () => {
     assert.ok(drafts.length >= first.drafts);
 
     assert.deepEqual(await service.runLabAutomations(monday), { digests: 0, duesReports: 0, drafts: 0 }, "once a day, week and month");
-    const tuesday = await service.runLabAutomations(new Date("2027-01-05T06:30:00Z"));
+    const tuesday = await service.runLabAutomations(hoursLater(24));
     assert.equal(tuesday.duesReports, 0, "the dues report goes on Mondays only");
     assert.equal(tuesday.drafts, 0);
     await service.saveAutomation(labOwner, { dailyDigest: false, weeklyDues: false, monthlyDrafts: false });

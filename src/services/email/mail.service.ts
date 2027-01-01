@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
 import { PLAN_LIMITS, planLimitsFor } from "../../domain.ts";
+import { mailProviderConfigured, sendBySmtp, smtpConfigured, type OutgoingMail } from "./smtp-mail.ts";
 import type { ClinicRecord } from "../../repositories/clinic.repository.ts";
 import {
   claimDueFailedEmail,
@@ -22,7 +23,7 @@ export interface SendClinicWelcomeEmailParams {
 const SUPPORT_EMAIL = "info@clinicturn.com";
 const DEFAULT_EMAIL_FROM = "ClinicTurn <noreply@support.clinicturn.com>";
 
-/** Resend has verified support.clinicturn.com, not the apex clinicturn.com address. */
+/** The mail providers have verified support.clinicturn.com, not the apex clinicturn.com address. */
 function mailFrom() {
   const raw = (process.env.EMAIL_FROM || DEFAULT_EMAIL_FROM).trim() || DEFAULT_EMAIL_FROM;
   const address = raw.match(/<([^>]+)>/)?.[1]?.trim() || raw;
@@ -235,10 +236,9 @@ Need help? Contact ${SUPPORT_EMAIL} or reply directly to this email.
   const id = randomUUID();
   const sentAt = new Date().toISOString();
 
-  // If RESEND_API_KEY is configured in production, dispatch via Resend HTTP API
   let delivered = false;
-  if (process.env.RESEND_API_KEY) {
-    delivered = await postToResend({
+  if (mailProviderConfigured()) {
+    delivered = await sendMail({
       from: mailFrom(),
       to: [ownerEmail],
       subject,
@@ -258,7 +258,7 @@ Need help? Contact ${SUPPORT_EMAIL} or reply directly to this email.
         template: "welcome_trial",
         contentHtml,
         contentText,
-        status: delivered ? "delivered" : process.env.RESEND_API_KEY ? "failed" : "sent",
+        status: delivered ? "delivered" : mailProviderConfigured() ? "failed" : "sent",
         sentAt,
         metadata: {
           ownerName,
@@ -274,7 +274,7 @@ Need help? Contact ${SUPPORT_EMAIL} or reply directly to this email.
   }
 
   // No recipient, name, or message content is logged: only the outcome.
-  console.log(`[EMAIL SERVICE] welcome email ${delivered ? "delivered via Resend" : "stored in outbox"} (${id})`);
+  console.log(`[EMAIL SERVICE] welcome email ${delivered ? "delivered" : "stored in outbox"} (${id})`);
 
   return { id, to: ownerEmail, subject, delivered };
 }
@@ -320,10 +320,16 @@ function inboxAccepted(event: string) {
   return event !== "bounced" && event !== "suppressed" && event !== "complained";
 }
 
-type MailAttachment = { filename: string; content: string };
+type MailAttachment = NonNullable<OutgoingMail["attachments"]>[number];
+
+/** SMTP (Oracle) first. Resend sends it when SMTP is not set up or did not take the message. */
+async function sendMail(mail: OutgoingMail, lift = false) {
+  if (smtpConfigured() && (await sendBySmtp(mail))) return true;
+  return postToResend(mail, lift);
+}
 
 async function postToResend(
-  body: { from: string; to: string[]; subject: string; html: string; text: string; attachments?: MailAttachment[] },
+  body: OutgoingMail,
   lift = false,
 ) {
   if (!process.env.RESEND_API_KEY) return false;
@@ -375,8 +381,8 @@ async function dispatchMail(input: {
   attachments?: MailAttachment[];
 }): Promise<boolean> {
   let delivered = false;
-  if (process.env.RESEND_API_KEY) {
-    delivered = await postToResend({
+  if (mailProviderConfigured()) {
+    delivered = await sendMail({
       from: mailFrom(),
       to: [input.to],
       subject: input.subject,
@@ -386,7 +392,7 @@ async function dispatchMail(input: {
     }, input.liftSuppression === true);
   }
 
-  const failed = !delivered && Boolean(process.env.RESEND_API_KEY);
+  const failed = !delivered && mailProviderConfigured();
   // Only a mail stored in full and without files can be sent again exactly as it was.
   const retryable = failed && input.storeHtml && !input.attachments?.length;
   try {
@@ -410,7 +416,7 @@ async function dispatchMail(input: {
     console.error(`[EMAIL SERVICE] Outbox record error: ${err instanceof Error ? err.name : "error"}`);
   }
 
-  console.log(`[EMAIL SERVICE] ${input.template} ${delivered ? "delivered via Resend" : "stored in outbox"}`);
+  console.log(`[EMAIL SERVICE] ${input.template} ${delivered ? "delivered" : "stored in outbox"}`);
   return delivered;
 }
 
@@ -419,13 +425,13 @@ async function dispatchMail(input: {
  * up to 3 more tries, 5, 10 and 20 minutes apart. Called by the cron run.
  */
 export async function retryFailedEmails(now = new Date(), limit = 20) {
-  if (!process.env.RESEND_API_KEY) return { retried: 0, delivered: 0 };
+  if (!mailProviderConfigured()) return { retried: 0, delivered: 0 };
   let retried = 0;
   let deliveredCount = 0;
   for (; retried < limit; retried += 1) {
     const mail = await claimDueFailedEmail(now);
     if (!mail) break;
-    const delivered = await postToResend(
+    const delivered = await sendMail(
       { from: mailFrom(), to: [mail.to], subject: mail.subject, html: mail.contentHtml, text: mail.contentText },
       mail.liftSuppression === true,
     );
@@ -1216,6 +1222,9 @@ export async function sendCreditAlertEmail(input: {
  * A dental lab's note to a clinic (a case moved, an invoice is ready) or a clinic's note to its lab
  * (a new order, a payment). Sent when the lab has no live WhatsApp number of its own.
  */
+/** Oracle takes mails up to 2 MB, and a file grows by about 37% inside a mail. */
+const MAX_MAIL_FILE_BYTES = 1_400_000;
+
 export async function sendDentalLabEmail(input: {
   to: string;
   /** The lab or clinic the mail is about, for the outbox log. */
@@ -1249,6 +1258,7 @@ export async function sendDentalLabEmail(input: {
     html,
     text,
     storeHtml: false,
-    ...(input.attachment ? { attachments: [{ filename: input.attachment.filename, content: input.attachment.content.toString("base64") }] } : {}),
+    // A very big file (a heavy logo) would make the mail server refuse the mail. The button opens the same paper.
+    ...(input.attachment && !(input.link && input.attachment.content.length > MAX_MAIL_FILE_BYTES) ? { attachments: [{ filename: input.attachment.filename, content: input.attachment.content.toString("base64") }] } : {}),
   });
 }
