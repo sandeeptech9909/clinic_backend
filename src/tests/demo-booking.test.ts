@@ -60,7 +60,7 @@ describe("demo booking", () => {
   };
 
   before(async () => {
-    delete process.env.RESEND_API_KEY;
+    for (const key of ["SMTP_HOST", "SMTP_USER", "SMTP_PASSWORD"]) delete process.env[key];
     delete process.env.DEMO_BOOKING_EMAIL;
     await openDatabase({ ephemeral: true });
   });

@@ -10,14 +10,9 @@ export type OutgoingMail = {
   attachments?: { filename: string; content: string }[];
 };
 
-/** Oracle Email Delivery (or any SMTP server). All three values are needed. */
+/** True when mail can really leave this server: Oracle Email Delivery (or any SMTP server). All three values are needed. */
 export function smtpConfigured() {
   return Boolean(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASSWORD);
-}
-
-/** True when mail can really leave this server, by SMTP or by Resend. */
-export function mailProviderConfigured() {
-  return smtpConfigured() || Boolean(process.env.RESEND_API_KEY);
 }
 
 let cached: { key: string; transport: Transporter } | null = null;

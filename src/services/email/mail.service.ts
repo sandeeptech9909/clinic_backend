@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
 import { PLAN_LIMITS, planLimitsFor } from "../../domain.ts";
-import { mailProviderConfigured, sendBySmtp, smtpConfigured, type OutgoingMail } from "./smtp-mail.ts";
+import { sendBySmtp, smtpConfigured, type OutgoingMail } from "./smtp-mail.ts";
 import type { ClinicRecord } from "../../repositories/clinic.repository.ts";
 import {
   claimDueFailedEmail,
@@ -23,7 +23,7 @@ export interface SendClinicWelcomeEmailParams {
 const SUPPORT_EMAIL = "info@clinicturn.com";
 const DEFAULT_EMAIL_FROM = "ClinicTurn <noreply@support.clinicturn.com>";
 
-/** The mail providers have verified support.clinicturn.com, not the apex clinicturn.com address. */
+/** Oracle Email Delivery has verified support.clinicturn.com, not the apex clinicturn.com address. */
 function mailFrom() {
   const raw = (process.env.EMAIL_FROM || DEFAULT_EMAIL_FROM).trim() || DEFAULT_EMAIL_FROM;
   const address = raw.match(/<([^>]+)>/)?.[1]?.trim() || raw;
@@ -237,14 +237,14 @@ Need help? Contact ${SUPPORT_EMAIL} or reply directly to this email.
   const sentAt = new Date().toISOString();
 
   let delivered = false;
-  if (mailProviderConfigured()) {
-    delivered = await sendMail({
+  if (smtpConfigured()) {
+    delivered = await sendBySmtp({
       from: mailFrom(),
       to: [ownerEmail],
       subject,
       html: contentHtml,
       text: contentText,
-    }, true);
+    });
   }
 
   // Record in MongoDB Outbox for audit & retry resilience
@@ -258,7 +258,7 @@ Need help? Contact ${SUPPORT_EMAIL} or reply directly to this email.
         template: "welcome_trial",
         contentHtml,
         contentText,
-        status: delivered ? "delivered" : mailProviderConfigured() ? "failed" : "sent",
+        status: delivered ? "delivered" : smtpConfigured() ? "failed" : "sent",
         sentAt,
         metadata: {
           ownerName,
@@ -279,93 +279,7 @@ Need help? Contact ${SUPPORT_EMAIL} or reply directly to this email.
   return { id, to: ownerEmail, subject, delivered };
 }
 
-function resendHeaders() {
-  return {
-    Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
-    "Content-Type": "application/json",
-  };
-}
-
-/** A previous bounce blocks every later mail to that inbox. A person asking for a code should get one more try. */
-async function liftSuppression(address: string) {
-  const target = address.trim().toLowerCase();
-  if (!target) return;
-  const list = await fetch("https://api.resend.com/suppressions", {
-    headers: resendHeaders(),
-    signal: AbortSignal.timeout(8_000),
-  });
-  if (!list.ok) return;
-  const body = await list.json() as { data?: { id: string; email: string }[] };
-  const match = (body.data ?? []).find((row) => row.email.trim().toLowerCase() === target);
-  if (!match) return;
-  await fetch(`https://api.resend.com/suppressions/${match.id}`, {
-    method: "DELETE",
-    headers: resendHeaders(),
-    signal: AbortSignal.timeout(8_000),
-  });
-}
-
-async function deliveryEvent(id: string): Promise<string> {
-  await new Promise((resolve) => setTimeout(resolve, 900));
-  const res = await fetch(`https://api.resend.com/emails/${id}`, {
-    headers: resendHeaders(),
-    signal: AbortSignal.timeout(8_000),
-  });
-  if (!res.ok) return "";
-  const body = await res.json() as { last_event?: string | null };
-  return body.last_event ?? "";
-}
-
-function inboxAccepted(event: string) {
-  return event !== "bounced" && event !== "suppressed" && event !== "complained";
-}
-
 type MailAttachment = NonNullable<OutgoingMail["attachments"]>[number];
-
-/** SMTP (Oracle) first. Resend sends it when SMTP is not set up or did not take the message. */
-async function sendMail(mail: OutgoingMail, lift = false) {
-  if (smtpConfigured() && (await sendBySmtp(mail))) return true;
-  return postToResend(mail, lift);
-}
-
-async function postToResend(
-  body: OutgoingMail,
-  lift = false,
-) {
-  if (!process.env.RESEND_API_KEY) return false;
-  try {
-    if (lift && body.to[0]) await liftSuppression(body.to[0]);
-    const res = await fetch("https://api.resend.com/emails", {
-      method: "POST",
-      headers: resendHeaders(),
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(8_000),
-    });
-    if (!res.ok) {
-      const detail = await res.text();
-      let message = detail.slice(0, 180);
-      try {
-        const parsed = JSON.parse(detail) as { message?: string };
-        if (parsed.message) message = parsed.message.slice(0, 180);
-      } catch {
-        // Keep the short raw body.
-      }
-      console.error(`[EMAIL SERVICE] Resend rejected the message (${res.status}): ${message}`);
-      return false;
-    }
-    const created = await res.json() as { id?: string };
-    if (!created.id) return true;
-    const event = await deliveryEvent(created.id);
-    if (!inboxAccepted(event)) {
-      console.error(`[EMAIL SERVICE] Inbox did not accept the message (${event || "unknown"})`);
-      return false;
-    }
-    return true;
-  } catch (err) {
-    console.error(`[EMAIL SERVICE] Resend dispatch error: ${err instanceof Error ? err.name : "error"}`);
-  }
-  return false;
-}
 
 async function dispatchMail(input: {
   clinicId: string | null;
@@ -375,24 +289,22 @@ async function dispatchMail(input: {
   html: string;
   text: string;
   storeHtml: boolean;
-  /** Ask Resend to try again when an earlier bounce blocked this inbox. */
-  liftSuppression?: boolean;
   /** Files sent with the mail (base64 content). */
   attachments?: MailAttachment[];
 }): Promise<boolean> {
   let delivered = false;
-  if (mailProviderConfigured()) {
-    delivered = await sendMail({
+  if (smtpConfigured()) {
+    delivered = await sendBySmtp({
       from: mailFrom(),
       to: [input.to],
       subject: input.subject,
       html: input.html,
       text: input.text,
       ...(input.attachments?.length ? { attachments: input.attachments } : {}),
-    }, input.liftSuppression === true);
+    });
   }
 
-  const failed = !delivered && mailProviderConfigured();
+  const failed = !delivered && smtpConfigured();
   // Only a mail stored in full and without files can be sent again exactly as it was.
   const retryable = failed && input.storeHtml && !input.attachments?.length;
   try {
@@ -408,7 +320,7 @@ async function dispatchMail(input: {
         status: delivered ? "delivered" : failed ? "failed" : "sent",
         sentAt: new Date().toISOString(),
         ...(retryable
-          ? { retryable: true, retryAttempts: 0, nextRetryAt: nextMailRetryAt(0), liftSuppression: input.liftSuppression === true }
+          ? { retryable: true, retryAttempts: 0, nextRetryAt: nextMailRetryAt(0) }
           : {}),
       },
     );
@@ -425,16 +337,19 @@ async function dispatchMail(input: {
  * up to 3 more tries, 5, 10 and 20 minutes apart. Called by the cron run.
  */
 export async function retryFailedEmails(now = new Date(), limit = 20) {
-  if (!mailProviderConfigured()) return { retried: 0, delivered: 0 };
+  if (!smtpConfigured()) return { retried: 0, delivered: 0 };
   let retried = 0;
   let deliveredCount = 0;
   for (; retried < limit; retried += 1) {
     const mail = await claimDueFailedEmail(now);
     if (!mail) break;
-    const delivered = await sendMail(
-      { from: mailFrom(), to: [mail.to], subject: mail.subject, html: mail.contentHtml, text: mail.contentText },
-      mail.liftSuppression === true,
-    );
+    const delivered = await sendBySmtp({
+      from: mailFrom(),
+      to: [mail.to],
+      subject: mail.subject,
+      html: mail.contentHtml,
+      text: mail.contentText,
+    });
     if (delivered) deliveredCount += 1;
     await finishEmailRetry(mail._id, delivered, mail.retryAttempts ?? 1, now);
   }
@@ -480,7 +395,6 @@ export async function sendClinicVerifyEmail(input: {
     to: input.to,
     subject,
     template: "verify_email",
-    liftSuppression: true,
     html,
     text,
     storeHtml: false,
@@ -501,7 +415,7 @@ export async function sendBookingCodeEmail(input: { to: string; clinicId: string
   <p style="color:#64748b;font-size:13px;">If you did not try to book a visit, you can ignore this email.</p>
 </body></html>`.trim();
   const text = `Your code to book a visit at ${clinicName}: ${code}\n\nType it on the booking page. It works for 10 minutes. Do not share it with anyone.`;
-  return dispatchMail({ clinicId: input.clinicId, to: input.to, subject, template: "booking_code", liftSuppression: true, html, text, storeHtml: false });
+  return dispatchMail({ clinicId: input.clinicId, to: input.to, subject, template: "booking_code", html, text, storeHtml: false });
 }
 
 /** A clinic the platform team set up: the owner chooses their own password from this link. */
@@ -531,7 +445,6 @@ export async function sendClinicInviteEmail(input: {
     to: input.to,
     subject,
     template: "clinic_invite",
-    liftSuppression: true,
     html,
     text,
     storeHtml: false,
@@ -559,7 +472,6 @@ export async function sendDoctorLoginEmail(input: {
 </body></html>`.trim();
   const text = `Hello ${doctorName},\n${clinicName} created your doctor login.\nEmail: ${input.to}\nPassword: ${input.password}\nSign in: ${input.loginUrl}\nChange this password after you sign in.`;
   return dispatchMail({
-    liftSuppression: true,
     clinicId: null,
     to: input.to,
     subject,
@@ -597,7 +509,7 @@ export async function sendLoginResetEmail(input: {
   <p>${escapeHtml(afterSignIn)}</p>
 </body></html>`.trim();
   const text = `Hello ${name},\nThe owner of ${clinicName} reset your ClinicTurn login.\nEmail: ${input.to}\nNew password: ${input.password}\nSign in: ${input.loginUrl}\n${afterSignIn}`;
-  return dispatchMail({ liftSuppression: true, clinicId: null, to: input.to, subject, template: "password_reset", html, text, storeHtml: false });
+  return dispatchMail({ clinicId: null, to: input.to, subject, template: "password_reset", html, text, storeHtml: false });
 }
 
 export async function sendPasswordResetEmail(input: { to: string; name: string; resetUrl: string }): Promise<boolean> {
@@ -613,7 +525,6 @@ export async function sendPasswordResetEmail(input: { to: string; name: string; 
 </body></html>`.trim();
   const text = `Hello ${name},\nUse this link within one hour to choose a new password:\n${input.resetUrl}\nIf you did not ask for this, ignore the email.`;
   return dispatchMail({
-    liftSuppression: true,
     clinicId: null,
     to: input.to,
     subject,
@@ -636,7 +547,6 @@ export async function sendClinicOpenedEmail(input: {
   const text = `${input.clinicName} is on the ${label} plan. Booking code: BOOK ${input.slug}. Desk: ${input.loginUrl}`;
   const html = `<p><strong>${escapeHtml(input.clinicName)}</strong> is on the <strong>${label}</strong> plan.</p><p>Booking code: <strong>BOOK ${escapeHtml(input.slug)}</strong></p><p><a href="${escapeHtml(input.loginUrl)}">Open the clinic desk</a></p>`;
   return dispatchMail({
-    liftSuppression: true,
     clinicId: null,
     to: input.to,
     subject,
@@ -693,7 +603,6 @@ export async function sendNewClinicSignupOpsEmail(input: {
 </body></html>`.trim();
   const text = `New clinic signup complete. ${statusLine} Clinic: ${input.clinicName} (${input.clinicSlug}). Owner: ${input.ownerName} <${input.ownerEmail}>. Mobile: ${input.phone || "not set"}. Plan: ${label}. Admin: ${input.adminUrl}`;
   return dispatchMail({
-    liftSuppression: true,
     clinicId: input.clinicId,
     to: input.to,
     subject,
@@ -713,7 +622,6 @@ const DEMO_KIND = { clinic: "Clinic", lab: "Pathology lab", dental_lab: "Dental 
 
 const demoMail = (input: { to: string; subject: string; lines: string[]; link?: { href: string; text: string } }) =>
   dispatchMail({
-    liftSuppression: true,
     clinicId: null,
     to: input.to,
     subject: singleLine(input.subject),
@@ -735,7 +643,6 @@ export function sendDemoCodeEmail(input: { to: string; code: string }): Promise<
     to: input.to,
     subject: `${input.code} is your ClinicTurn demo code`,
     template: "booking_code",
-    liftSuppression: true,
     html: `<!DOCTYPE html>
 <html lang="en"><body style="font-family: sans-serif; color: #0f172a;">
   <p>Your ClinicTurn demo code:</p>
@@ -813,7 +720,6 @@ export async function sendPlanRequestEmail(input: {
 </body></html>`.trim();
   const text = `${input.requestedByName} (${input.requestedByEmail}) asked to move ${input.clinicName} (${input.clinicSlug}) from ${input.currentPlan} to ${input.requestedPlan}. Mobile: ${input.phone || "not set"}. Accept it in admin: ${input.adminUrl}`;
   return dispatchMail({
-    liftSuppression: true,
     clinicId: null,
     to: input.to,
     subject,
@@ -841,7 +747,6 @@ export async function sendPlanDecisionEmail(input: {
     ? `Hello ${input.name}, ${input.clinicName} is now on the ${input.plan} plan.`
     : `Hello ${input.name}, the plan change for ${input.clinicName} was not accepted.`;
   return dispatchMail({
-    liftSuppression: true,
     clinicId: null,
     to: input.to,
     subject,

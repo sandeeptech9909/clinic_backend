@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { createServer, type Server } from "node:net";
 import { afterEach, describe, it } from "node:test";
-import { mailProviderConfigured, sendBySmtp, smtpConfigured } from "../services/email/smtp-mail.ts";
+import { sendBySmtp, smtpConfigured } from "../services/email/smtp-mail.ts";
 
-const KEYS = ["SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASSWORD", "RESEND_API_KEY"] as const;
+const KEYS = ["SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASSWORD"] as const;
 const before = Object.fromEntries(KEYS.map((key) => [key, process.env[key]]));
 let server: Server | null = null;
 
@@ -19,17 +19,14 @@ afterEach(() => {
 const mail = { from: "ClinicTurn <noreply@support.clinicturn.com>", to: ["a@b.test"], subject: "Hi", html: "<p>Hi</p>", text: "Hi" };
 
 describe("SMTP mail", () => {
-  it("needs host, user and password; Resend alone still counts as a provider", () => {
+  it("needs host, user and password", () => {
     for (const key of KEYS) delete process.env[key];
-    assert.equal(mailProviderConfigured(), false);
+    assert.equal(smtpConfigured(), false);
     process.env.SMTP_HOST = "127.0.0.1";
     process.env.SMTP_USER = "u";
     assert.equal(smtpConfigured(), false);
     process.env.SMTP_PASSWORD = "p";
     assert.equal(smtpConfigured(), true);
-    delete process.env.SMTP_HOST;
-    process.env.RESEND_API_KEY = "re_test";
-    assert.equal(mailProviderConfigured(), true);
   });
 
   it("never logs in or sends over a connection without TLS, and reports it as not sent", async () => {

@@ -1,13 +1,13 @@
 import { INVITE_TTL_MS, issueEmailVerification, markVerificationDelivered } from "../../repositories/email-verification.repository.ts";
 import { sendClinicInviteEmail, sendClinicVerifyEmail } from "../email/mail.service.ts";
-import { mailProviderConfigured } from "../email/smtp-mail.ts";
+import { smtpConfigured } from "../email/smtp-mail.ts";
 
 /**
  * Local development has no mail provider. There the code and link go to the API console and the
  * flow carries on, so registration can be tried end to end. Production never takes this path.
  */
 export function mailPreviewMode() {
-  return !mailProviderConfigured() && process.env.NODE_ENV !== "production";
+  return !smtpConfigured() && process.env.NODE_ENV !== "production";
 }
 
 function clinicAppBase() {

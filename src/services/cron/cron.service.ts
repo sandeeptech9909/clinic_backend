@@ -404,7 +404,7 @@ export function createCronService(
         console.error("cron purge unverified signups failed");
       }
       try {
-        // A Resend hiccup must not lose a signup alert or a reminder: try failed mails again.
+        // A mail server hiccup must not lose a signup alert or a reminder: try failed mails again.
         await retryFailedEmails(now);
       } catch {
         failures++;

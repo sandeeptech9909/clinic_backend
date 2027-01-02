@@ -17,8 +17,6 @@ export type OutboxEmailDoc = {
   retryAttempts?: number;
   /** When the next try is due; null once no more tries are left. */
   nextRetryAt?: string | null;
-  /** Ask Resend to lift an earlier bounce block on retry, as the first send did. */
-  liftSuppression?: boolean;
 };
 
 /** Tries after the first send. Waits 5, 10 and 20 minutes. */

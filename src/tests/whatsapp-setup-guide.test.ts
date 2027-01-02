@@ -4,6 +4,7 @@ import { closeDatabase, openDatabase, seedIfEmpty } from "../db/database.ts";
 import { findClinicBySlug, updateClinic } from "../repositories/clinic.repository.ts";
 import { sendMonthlyWhatsAppSetupGuide } from "../services/cron/whatsapp-setup-guide.ts";
 import { sendWhatsAppSetupGuideEmail } from "../services/email/mail.service.ts";
+import { fakeSmtp } from "./fake-smtp.ts";
 
 /** 23 Nov 2026 at the given India time, as a Date. */
 const india = (day: string, time: string) => new Date(`${day}T${time}:00+05:30`);
@@ -58,13 +59,7 @@ describe("monthly own-WhatsApp setup guide email", () => {
   });
 
   test("the email carries the PDF guide and Sandeep's number", async () => {
-    const realFetch = globalThis.fetch;
-    const bodies: Array<Record<string, unknown>> = [];
-    process.env.RESEND_API_KEY = "re_test";
-    globalThis.fetch = (async (url: string, init?: { body?: string }) => {
-      if (String(url).endsWith("/emails") && init?.body) bodies.push(JSON.parse(init.body) as Record<string, unknown>);
-      return new Response(JSON.stringify({}), { status: 200 });
-    }) as typeof fetch;
+    const { sent: bodies, restore } = fakeSmtp();
     try {
       await sendWhatsAppSetupGuideEmail({
         to: "owner@cityclinic.test",
@@ -75,11 +70,10 @@ describe("monthly own-WhatsApp setup guide email", () => {
         started: false,
       });
     } finally {
-      globalThis.fetch = realFetch;
-      delete process.env.RESEND_API_KEY;
+      restore();
     }
     const mail = bodies[0]!;
-    const attachments = mail.attachments as Array<{ filename: string; content: string }>;
+    const attachments = mail.attachments!;
     assert.equal(attachments[0]!.filename, "ClinicTurn-WhatsApp-setup-guide.pdf");
     assert.equal(Buffer.from(attachments[0]!.content, "base64").subarray(0, 5).toString(), "%PDF-");
     assert.match(String(mail.text), /Sandeep Prajapati/);

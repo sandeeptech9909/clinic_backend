@@ -49,7 +49,7 @@ Object.assign(process.env, {
   TRUST_PROXY: "false",
 });
 for (const key of Object.keys(process.env)) {
-  if (/^(WHATSAPP_|RAZORPAY_|RESEND_|SMTP_|R2_|BOOTSTRAP_ADMIN_|PROXY_SHARED_SECRET)/.test(key)) delete process.env[key];
+  if (/^(WHATSAPP_|RAZORPAY_|SMTP_|R2_|BOOTSTRAP_ADMIN_|PROXY_SHARED_SECRET)/.test(key)) delete process.env[key];
 }
 await import("../server.ts");
 const API = `http://localhost:${port}`;

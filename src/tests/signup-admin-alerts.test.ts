@@ -10,6 +10,7 @@ import { createAuthService } from "../services/clinic/auth.service.ts";
 import { retryFailedEmails } from "../services/email/mail.service.ts";
 import { clearRateLimits } from "../lib/rate-limit.ts";
 import type { StaffRecord } from "../domain.ts";
+import { fakeSmtp } from "./fake-smtp.ts";
 
 const auth = createAuthService("test-secret-test-secret-test-secret");
 const admin = createAdminClinicService();
@@ -96,14 +97,7 @@ describe("signup alerts for ClinicTurn admin", () => {
     await insertOutboxEmail({ ...base, _id: "retry-not-yet", retryable: true, retryAttempts: 0, nextRetryAt: new Date(now.getTime() + 60_000).toISOString() });
     await insertOutboxEmail({ ...base, _id: "retry-unsafe", nextRetryAt: due }); // old row / had a file: never resent
 
-    const previousKey = process.env.RESEND_API_KEY;
-    const previousFetch = globalThis.fetch;
-    const sent: string[] = [];
-    process.env.RESEND_API_KEY = "re_test_key";
-    globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
-      if (init?.method === "POST" && String(_url).endsWith("/emails")) sent.push(String(init.body ?? ""));
-      return new Response(JSON.stringify({ id: "x" }), { status: 200, headers: { "content-type": "application/json" } });
-    }) as typeof fetch;
+    const { sent, restore } = fakeSmtp();
     try {
       const first = await retryFailedEmails(now);
       assert.equal(first.delivered, 1);
@@ -112,9 +106,7 @@ describe("signup alerts for ClinicTurn admin", () => {
       const second = await retryFailedEmails(now);
       assert.equal(second.retried, 0);
     } finally {
-      globalThis.fetch = previousFetch;
-      if (previousKey === undefined) delete process.env.RESEND_API_KEY;
-      else process.env.RESEND_API_KEY = previousKey;
+      restore();
     }
     assert.equal((await outbox.findOne({ _id: "retry-ok" }))?.status, "delivered");
     assert.equal((await outbox.findOne({ _id: "retry-not-yet" }))?.status, "failed");

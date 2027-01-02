@@ -1,4 +1,4 @@
-import { mailProviderConfigured } from "../email/smtp-mail.ts";
+import { smtpConfigured } from "../email/smtp-mail.ts";
 import { collection, mongoOptions, transaction } from "../../db/database.ts";
 import { deposits, checkLimit, roleOf, operations, command, type Command } from "./production.ts";
 
@@ -451,7 +451,7 @@ export function createDentalLabService(notifications: NotificationService, secre
         attachment: message.attachment ?? null,
       }).catch(() => false);
       // Without a mail provider (local), the outbox stands in for the inbox.
-      if (sent || !mailProviderConfigured()) channel = "email";
+      if (sent || !smtpConfigured()) channel = "email";
     }
     return channel;
   }

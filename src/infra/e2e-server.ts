@@ -37,7 +37,7 @@ Object.assign(process.env, {
 });
 // No real WhatsApp, payment, or mail credentials, even if the shell has them.
 for (const key of Object.keys(process.env)) {
-  if (/^(WHATSAPP_|RAZORPAY_|RESEND_|R2_|ANTHROPIC_|AWS_|SMTP_|BOOTSTRAP_ADMIN_|PROXY_SHARED_SECRET)/.test(key)) delete process.env[key];
+  if (/^(WHATSAPP_|RAZORPAY_|R2_|ANTHROPIC_|AWS_|SMTP_|BOOTSTRAP_ADMIN_|PROXY_SHARED_SECRET)/.test(key)) delete process.env[key];
 }
 
 async function stop() {
